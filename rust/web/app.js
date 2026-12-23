@@ -1,0 +1,850 @@
+'use strict'
+const $ = (id) => document.getElementById(id)
+const names = {
+  openai: 'OpenAI',
+  claude: 'Claude',
+  grok: 'Grok',
+  gemini: 'Gemini',
+  ollama: 'Ollama',
+}
+let notes = {},
+  noteTags = {},
+  timer,
+  activeProvider,
+  activeSession,
+  currentWallet,
+  refreshId = 0,
+  poll
+const pendingRuns = new Set()
+function warn(error) {
+  if ($('upload').open) {
+    $('uploadError').textContent = error.message
+    return
+  }
+  $('alert').textContent = error.message
+  $('alert').hidden = false
+  clearTimeout(timer)
+  timer = setTimeout(() => ($('alert').hidden = true), 5000)
+}
+async function api(action, fields = {}) {
+  const response = await fetch('/api', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action, consoleId: activeSession, ...fields }),
+  })
+  if (response.status === 401) {
+    if (action !== 'login') await locked()
+    throw Error('Sign-in required. Check your wallet and setup code.')
+  }
+  if (response.status === 409) throw Error('The agent is busy. Try again shortly.')
+  if (response.status === 403) throw Error('Origin mismatch. Check SUPERCODE_ORIGIN.')
+  if (!response.ok) throw Error((await response.text()) || 'Request failed.')
+  return response.json()
+}
+async function locked() {
+  clearTimeout(poll)
+  refreshId++
+  activeSession = null
+  currentWallet = null
+  $('secret').value = ''
+  $('eventRows').replaceChildren()
+  $('tiles').replaceChildren()
+  window.lockVault()
+  window.closeSSH?.()
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close())
+  $('desk').hidden = $('logout').hidden = true
+  $('login').hidden = false
+  $('status').textContent = 'Private workspace'
+  const { setup } = await api('challenge')
+  $('pair').hidden = !setup
+  $('generate').hidden = !setup
+  $('welcome').textContent = setup ? 'Set up owner access' : 'Unlock workspace'
+  $('intro').textContent = setup
+    ? 'Register your signing keys for this server.'
+    : 'Sign a one-time challenge on this device.'
+}
+function row(kind, body, images = []) {
+  const el = document.createElement('article'),
+    title = document.createElement('div'),
+    text = document.createElement('pre')
+  el.className = kind
+  title.className = 'who'
+  title.textContent = { user: 'YOU', shell: 'OUTPUT', command: 'BASH', agent: 'SUPERCODE' }[kind]
+  text.textContent = body || 'No output'
+  el.append(title, text)
+  for (const url of images) {
+    const image = new Image()
+    image.src = url
+    image.alt = 'Attached image'
+    el.append(image)
+  }
+  $('introPanel')?.remove()
+  $('log').append(el)
+  $('log').scrollTop = $('log').scrollHeight
+}
+function edit(name = '') {
+  $('name').value = name
+  $('body').value = notes[name] || ''
+  $('noteTags').value = Object.hasOwn(noteTags, name) ? noteTags[name] : ''
+  $('remove').hidden = !Object.hasOwn(notes, name)
+}
+async function refresh(session = activeSession) {
+  const ticket = ++refreshId
+  clearTimeout(poll)
+  const data = await api('state', session ? { session, provider: activeProvider } : {})
+  if (ticket !== refreshId) return
+  await window.resumeVault(data.wallet, data.vaultSession)
+  if (ticket !== refreshId) return
+  const restore = currentWallet !== data.wallet && (await window.openSSH(data.wallet).catch(warn))
+  if (ticket !== refreshId) return
+  currentWallet = data.wallet
+  activeSession = data.active
+  renderSessions(data)
+  renderTeam(data)
+  if (data.busy || data.sessions.some((item) => item.busy))
+    poll = setTimeout(() => refresh().catch(warn), 2000)
+  $('desk').hidden = $('logout').hidden = false
+  $('login').hidden = true
+  if (restore) {
+    tab('shell', false)
+    window.showSSH()
+  }
+  activeProvider = data.provider
+  $('status').textContent = names[data.provider]
+  $('cwdButton').textContent = data.cwd
+  $('cwdButton').title = data.cwd
+  $('modelQuick').textContent = data.model + '  ⌄'
+  await window.workspace(data.cwd, data.provider, data.wallet, data.active)
+  if (ticket !== refreshId) return
+  $('log').replaceChildren()
+  if (data.busy) row('agent', 'Working…')
+  else if (!data.rows.length) window.welcomePanel()
+  for (const entry of data.rows) row(...entry)
+  notes = data.notes
+  noteTags = data.noteTags || {}
+  renderNotes()
+}
+$('noteSearch').oninput = renderNotes
+function renderNotes() {
+  const q = $('noteSearch').value.trim().toLowerCase()
+  $('list').replaceChildren()
+  for (const name of ['', ...Object.keys(notes)]) {
+    const button = document.createElement('button')
+    if (name && q && ![name, notes[name], noteTags[name]].join(' ').toLowerCase().includes(q))
+      continue
+    button.textContent = name ? [name, noteTags[name]].filter(Boolean).join('  ') : '+ New note'
+    button.onclick = () => edit(name)
+    $('list').append(button)
+  }
+}
+function bind(id, handler) {
+  $(id).onclick = async () => {
+    $(id).disabled = true
+    try {
+      await handler()
+    } catch (e) {
+      warn(e)
+    } finally {
+      $(id).disabled = false
+    }
+  }
+}
+bind('generate', () => {
+  $('backup').hidden = false
+  $('generate').hidden = true
+  $('phrase').textContent = $('words').value = window.newWallet()
+})
+bind('unlock', async () => {
+  const { challenge } = await api('challenge')
+  let signed, material
+  try {
+    signed = window.sign($('words').value, challenge, (address, key) => {
+      material = { address, key }
+    })
+  } finally {
+    $('words').value = ''
+  }
+  try {
+    await api('login', { ...signed, code: $('code').value })
+    window.stageVault(material)
+  } catch (e) {
+    material.key.fill(0)
+    throw e
+  }
+  $('code').value = ''
+  $('phrase').textContent = ''
+  $('backup').hidden = true
+  await refresh()
+  edit()
+  window.celebrate($('status'))
+})
+bind('logout', async () => {
+  window.lockVault()
+  window.closeSSH()
+  await window.clearDraft()
+  await api('logout')
+  location.reload()
+})
+let attachments = []
+function thumbnails() {
+  window.saveDraft()
+  $('attachments').replaceChildren()
+  attachments.forEach((url, i) => {
+    const button = document.createElement('button'),
+      image = new Image()
+    button.setAttribute('aria-label', 'Remove image ' + (i + 1))
+    image.src = url
+    image.alt = ''
+    button.append(image, ' ×')
+    button.onclick = () => {
+      attachments.splice(i, 1)
+      thumbnails()
+    }
+    $('attachments').append(button)
+  })
+}
+async function attach(files) {
+  for (const file of files) {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
+      throw Error('Choose PNG, JPEG or WebP.')
+    const url = await new Promise((resolve, reject) => {
+      const r = new FileReader()
+      r.onload = () => resolve(r.result)
+      r.onerror = () => reject(r.error)
+      r.readAsDataURL(file)
+    })
+    if (
+      attachments.length >= 4 ||
+      attachments.reduce((n, s) => n + s.split(',')[1].length * 0.75, file.size) > 8388608
+    )
+      throw Error('Limit of 4 images and 8 MiB per message.')
+    attachments.push(url)
+    thumbnails()
+  }
+}
+$('attach').onclick = () => $('files').click()
+$('files').onchange = (e) => {
+  attach([...e.target.files]).catch(warn)
+  e.target.value = ''
+}
+$('input').onpaste = (e) => {
+  const images = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'))
+  if (images.length) {
+    e.preventDefault()
+    attach(images).catch(warn)
+  }
+}
+$('send').onclick = async () => {
+  const session = activeSession
+  if (!session || pendingRuns.has(session)) return
+  const input =
+    $('input').value.trim() || (attachments.length ? 'Describe the attached image(s).' : '')
+  if (!input) return
+  $('input').value = ''
+  window.saveDraft()
+  if (!attachments.length && /^\/(?:search|library)(?: |$)/.test(input)) {
+    tab('records')
+    scope(input.startsWith('/library'))
+    $('query').value = input.replace(/^\/\w+/, '').trim()
+    $('kind').value = $('sessionId').value = ''
+    await search().catch(warn)
+    return
+  }
+  if (!attachments.length && input === '/memory') {
+    tab('notes')
+    await refresh().catch(warn)
+    return
+  }
+  const sent = attachments
+  attachments = []
+  thumbnails()
+  row('user', input, sent)
+  pendingRuns.add(session)
+  $('send').disabled = true
+  $('send').textContent = 'Working…'
+  try {
+    const result = await api('run', {
+      session,
+      provider: activeProvider,
+      input,
+      images: sent.map((s) => s.split(',')[1]),
+    })
+    if (session !== activeSession) return
+    await refresh(result.switched ? null : session)
+    if (result.switched) row('agent', result.output)
+    if (result.ok) window.celebrate($('send'))
+    else warn(Error('Command failed. See Bash output.'))
+  } catch (e) {
+    if (session !== activeSession) return
+    if (!$('input').value && !attachments.length) {
+      $('input').value = input
+      attachments = sent
+      thumbnails()
+    }
+    row('agent', e.message)
+    warn(e)
+  } finally {
+    pendingRuns.delete(session)
+    if (activeSession === session) {
+      $('send').disabled = false
+      $('send').textContent = 'Send ↑'
+    }
+  }
+}
+$('input').onkeydown = (e) => {
+  if (
+    e.key === 'Enter' &&
+    !e.isComposing &&
+    e.keyCode !== 229 &&
+    !e.shiftKey &&
+    !matchMedia('(pointer:coarse)').matches
+  ) {
+    e.preventDefault()
+    $('send').click()
+  }
+}
+function tab(active, save = true) {
+  if (save && (active === 'shell') === $('ssh').hidden)
+    api('ssh-view', { open: active === 'shell' }).catch(warn)
+  $('secret').value = ''
+  for (const [button, page] of Object.entries({
+    chat: 'console',
+    notes: 'notebook',
+    overview: 'dashboard',
+    records: 'browser',
+    setup: 'settings',
+    shell: 'ssh',
+    logs: 'events',
+    album: 'gallery',
+  })) {
+    if (!$(page)) continue
+    const entering = $(page).hidden && active === button
+    $(page).hidden = active !== button
+    if (entering) window.transitionPage($(page), $(button))
+    $(button).classList.toggle('active', active === button)
+  }
+}
+bind('chat', async () => {
+  tab('chat')
+  await refresh()
+})
+bind('notes', async () => {
+  tab('notes')
+  await refresh()
+})
+bind('save', async () => {
+  const name = $('name').value.trim()
+  if (!name) throw Error('Give this note a title.')
+  const tags = $('noteTags')
+    .value.split(/[\s,]+/)
+    .filter(Boolean)
+    .map((t) => (t.startsWith('#') ? t : '#' + t))
+    .join(' ')
+  await api('save', { name, body: $('body').value, tags })
+  await refresh()
+  edit(name)
+})
+bind('remove', async () => {
+  const name = $('name').value
+  if (Object.hasOwn(notes, name) && confirm('Delete ' + name + '?')) {
+    await api('delete', { name })
+    await refresh()
+    edit()
+  }
+})
+refresh()
+  .then(() => edit())
+  .catch((e) => {
+    if (!e.message.startsWith('Sign-in')) warn(e)
+  })
+
+let selected
+function showSettings(settings, chosen = settings.active) {
+  $('providers').replaceChildren()
+  for (const item of settings.providers) {
+    const button = document.createElement('button')
+    const label = document.createElement('strong'),
+      state = document.createElement('small')
+    label.textContent = names[item.name]
+    state.textContent =
+      item.name === settings.active
+        ? 'Active'
+        : item.name === 'ollama'
+          ? 'Local'
+          : item.configured
+            ? 'Key set'
+            : 'No key'
+    button.append(label, state)
+    button.onclick = () => {
+      selected = item.name
+      resetModels()
+      $('replaceKey').disabled = true
+      $('keySaved').hidden = true
+      for (const other of $('providers').children)
+        other.setAttribute('aria-pressed', String(button === other))
+      $('model').value = item.model
+      $('secret').value = ''
+      $('saved').textContent = ''
+      $('keyField').hidden = !item.keyName
+      $('keyName').textContent = item.keyName
+      $('secret').placeholder = item.configured ? 'Leave blank to keep saved key' : 'Paste API key'
+      $('providerTitle').textContent = names[selected]
+      $('keyStatus').textContent = !item.keyName
+        ? 'Local'
+        : item.configured
+          ? 'Key configured'
+          : 'Key needed'
+      $('keyHelp').textContent = !item.keyName
+        ? 'Start Ollama on the server and install this model first.'
+        : 'Saved keys are never displayed. The next request will use this configuration.'
+    }
+    $('providers').append(button)
+    if (item.name === chosen) button.click()
+  }
+  for (const b of $('providers').children)
+    if (!b.hasAttribute('aria-pressed')) b.setAttribute('aria-pressed', 'false')
+}
+bind('setup', async () => {
+  const settings = await api('settings')
+  tab('setup')
+  showSettings(settings)
+})
+$('replaceKey').onclick = async () => {
+  const provider = selected,
+    key = $('secret').value.trim()
+  if (!key) return
+  $('replaceKey').disabled = $('apply').disabled = $('secret').disabled = true
+  try {
+    const settings = await api('replace-key', { provider, key })
+    if (selected !== provider) return
+    const draft = $('model').value
+    showSettings(settings, provider)
+    $('model').value = draft
+    $('keySaved').hidden = false
+  } catch (e) {
+    warn(e)
+  } finally {
+    $('apply').disabled = $('secret').disabled = false
+    $('replaceKey').disabled = !$('secret').value.trim()
+  }
+}
+bind('apply', async () => {
+  const fields = {
+    provider: selected,
+    key: $('secret').value.trim(),
+    model: $('model').value.trim(),
+  }
+  $('secret').value = ''
+  $('replaceKey').disabled = true
+  resetModels()
+  const settings = await api('configure', fields)
+  showSettings(settings)
+  $('saved').textContent = names[settings.active] + ' saved'
+  await refresh(settings.active === activeProvider ? activeSession : null)
+  edit()
+})
+bind('shell', async () => {
+  tab('shell')
+  await window.openSSH(currentWallet)
+})
+
+function renderSessions(data) {
+  const list = $('sessions')
+  list.replaceChildren()
+  for (const item of data.sessions) {
+    const b = document.createElement('button')
+    b.className = 'chip' + (item.id === data.active ? ' chosen' : '') + (item.busy ? ' busy' : '')
+    b.setAttribute('aria-pressed', String(item.id === data.active))
+    b.textContent = item.title
+    b.title = '#' + item.id + ' · ' + item.title
+    b.onclick = async () => {
+      try {
+        await api('switch-session', { provider: activeProvider, id: item.id })
+        await refresh(item.id)
+        window.slideIn($('log'))
+      } catch (e) {
+        warn(e)
+      }
+    }
+    list.append(b)
+  }
+  list.querySelector('.chosen')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  $('send').disabled = !!data.busy || pendingRuns.has(data.active)
+  $('send').textContent = $('send').disabled ? 'Working…' : 'Send ↑'
+}
+let renaming, editingSession
+bind('master', async () => {
+  const result = await api('master', { provider: activeProvider })
+  await refresh(result.active)
+})
+function renderTeam(data) {
+  const team = $('team')
+  team.replaceChildren()
+  team.hidden = !data.sessions.find((s) => s.id === data.active)?.master
+  if (team.hidden) return
+  for (const s of data.sessions.filter((s) => !s.master)) {
+    const line = document.createElement('div'),
+      open = document.createElement('button'),
+      edit = document.createElement('button'),
+      send = document.createElement('button')
+    const title = document.createElement('strong'),
+      path = document.createElement('small')
+    open.append(title, path)
+    title.textContent = (s.busy ? '● ' : '○ ') + s.title
+    path.textContent = s.base || s.cwd
+    open.onclick = () => [...$('sessions').children][data.sessions.indexOf(s)].click()
+    edit.textContent = '•••'
+    edit.onclick = () => sessionDialog(true, s)
+    send.textContent = s.busy ? 'Running' : 'Send ↑'
+    send.disabled = s.busy
+    send.onclick = async () => {
+      const input = $('input').value.trim()
+      if (!input || attachments.length) {
+        $('input').focus()
+        return
+      }
+      const source = activeSession
+      $('input').value = ''
+      window.saveDraft()
+      send.disabled = true
+      send.textContent = 'Running'
+      try {
+        const result = await api('run', { provider: activeProvider, session: s.id, input })
+        if (activeSession === source) {
+          await refresh(source)
+          row('agent', s.title + ' · ' + result.output)
+        }
+      } catch (e) {
+        warn(e)
+        send.disabled = false
+        send.textContent = 'Send ↑'
+      }
+    }
+    line.append(open, edit, send)
+    team.append(line)
+  }
+}
+function sessionDialog(rename, item) {
+  folderRequest++
+  $('confirmSession').disabled = false
+  editingSession = item?.id || activeSession
+  renaming = rename
+  $('sessionHeading').textContent = rename ? 'Edit session' : 'New session'
+  $('folderError').textContent = ''
+  $('baseFolder').value = item?.base || item?.cwd || $('cwdButton').title
+  $('folders').replaceChildren()
+  $('sessionName').value = rename
+    ? item?.title || $('sessions').querySelector('.chosen').textContent
+    : ''
+  $('sessionSheet').showModal()
+  window.slideIn($('sessionSheet'))
+  $('sessionName').focus()
+}
+$('newSession').onclick = () => sessionDialog(false)
+$('renameSession').onclick = () => sessionDialog(true)
+$('cancelSession').onclick = () => $('sessionSheet').close()
+$('sessionName').onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) $('confirmSession').click()
+}
+bind('confirmSession', async () => {
+  const title = $('sessionName').value.trim()
+  const base = $('baseFolder').value.trim()
+  if (!base) {
+    $('baseFolder').reportValidity()
+    return
+  }
+  let result
+  try {
+    result = await api(renaming ? 'rename-session' : 'new-session', {
+      provider: activeProvider,
+      id: editingSession,
+      title: title || undefined,
+      base,
+    })
+  } catch (e) {
+    $('folderError').textContent = e.message
+    return
+  }
+  $('sessionSheet').close()
+  if (renaming && editingSession !== activeSession)
+    result = await api('switch-session', { id: activeSession, provider: activeProvider })
+  await refresh(result.active)
+  window.celebrate($('newSession'))
+})
+$('changeFolder').onclick = $('cwdButton').onclick = () => {
+  sessionDialog(true)
+  $('baseFolder').focus()
+  folders($('baseFolder').value)
+}
+let folderRequest = 0
+$('baseFolder').oninput = () => {
+  folderRequest++
+  $('confirmSession').disabled = false
+  $('folderError').textContent = ''
+  $('folders').replaceChildren()
+}
+async function folders(path) {
+  const request = ++folderRequest
+  $('confirmSession').disabled = true
+  const list = $('folders')
+  $('folderError').textContent = ''
+  try {
+    const result = await api('folders', { path, session: editingSession, provider: activeProvider })
+    if (request !== folderRequest) return
+    $('baseFolder').value = result.cwd
+    list.replaceChildren()
+    for (const name of result.dirs) {
+      const b = document.createElement('button')
+      b.textContent = '▱  ' + name
+      b.onclick = () => folders(result.cwd + '/' + name)
+      list.append(b)
+    }
+    list.scrollTop = 0
+  } catch (e) {
+    if (request === folderRequest) $('folderError').textContent = e.message
+  } finally {
+    if (request === folderRequest) $('confirmSession').disabled = false
+  }
+}
+$('folderParent').onclick = () => folders($('baseFolder').value + '/..')
+$('folderHome').onclick = () => folders('~')
+$('browseBase').onclick = () => folders($('baseFolder').value)
+$('baseFolder').onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault()
+    $('confirmSession').click()
+  }
+}
+$('modelQuick').onclick = () => $('setup').click()
+function resetModels() {
+  $('models').hidden = true
+  $('loadModels').setAttribute('aria-expanded', 'false')
+  $('modelResult').textContent = ''
+}
+$('models').onchange = () => {
+  $('model').value = $('models').value
+}
+$('secret').oninput = () => {
+  resetModels()
+  $('keySaved').hidden = true
+  $('replaceKey').disabled = !$('secret').value.trim()
+}
+bind('loadModels', async () => {
+  const provider = selected,
+    key = $('secret').value.trim()
+  resetModels()
+  $('modelResult').textContent = 'Working…'
+  try {
+    const { models } = await api('models', { provider, key })
+    if (provider !== selected || key !== $('secret').value.trim()) return
+    $('models').replaceChildren()
+    for (const name of models) $('models').add(new Option(name, name))
+    $('models').value = $('model').value
+    $('models').hidden = !models.length
+    $('loadModels').setAttribute('aria-expanded', String(!!models.length))
+    $('modelResult').textContent = models.length ? 'Select model' : 'No models available'
+    if (models.length) $('models').focus()
+  } catch (e) {
+    if (provider === selected && key === $('secret').value.trim())
+      $('modelResult').textContent = e.message
+  }
+})
+
+const protocol = performance.getEntriesByType('navigation')[0]?.nextHopProtocol || ''
+$('protocol').textContent = protocol.startsWith('h3')
+  ? 'HTTP/3'
+  : protocol === 'h2'
+    ? 'HTTP/2'
+    : protocol.toUpperCase()
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {})
+let captureTarget
+bind('capture', async () => {
+  const target = JSON.stringify([currentWallet, activeProvider, activeSession])
+  const { image } = await api('capture')
+  if (target !== JSON.stringify([currentWallet, activeProvider, activeSession])) return
+  captureTarget = target
+  $('screenPreview').src = 'data:image/png;base64,' + image
+  $('screenQuestion').value = $('input').value
+  $('screenSheet').showModal()
+  $('screenQuestion').focus()
+})
+$('dropScreen').onclick = () => $('screenSheet').close()
+$('screenSheet').onclose = () => {
+  $('screenPreview').removeAttribute('src')
+  $('screenQuestion').value = ''
+}
+bind('askScreen', async () => {
+  if (
+    captureTarget !== JSON.stringify([currentWallet, activeProvider, activeSession]) ||
+    pendingRuns.has(activeSession)
+  )
+    throw Error('Session busy or changed')
+  const url = $('screenPreview').src
+  if (
+    attachments.length >= 4 ||
+    [...attachments, url].reduce((n, s) => n + s.split(',')[1].length * 0.75, 0) > 8388608
+  )
+    throw Error('Limit of 4 images and 8 MiB per message.')
+  attachments.push(url)
+  $('input').value =
+    $('screenQuestion').value.trim() || 'Describe this screen and help diagnose visible problems.'
+  $('screenSheet').close()
+  $('send').click()
+})
+let events = []
+function drawLogs() {
+  const q = $('logQuery').value.trim().toLowerCase(),
+    filter = $('logFilter').value
+  $('eventRows').replaceChildren()
+  for (const r of events) {
+    if (!r.event.includes(q) || (filter && r.ok !== (filter === 'ok'))) continue
+    const line = document.createElement('div')
+    line.className = 'event ' + (r.ok ? 'ok' : 'fail')
+    for (const text of [new Date(r.time).toLocaleString(), r.event, r.status, r.ms + ' ms']) {
+      const part = document.createElement('span')
+      part.textContent = text
+      line.append(part)
+    }
+    $('eventRows').append(line)
+  }
+}
+async function loadLogs() {
+  events = (await api('logs')).rows
+  drawLogs()
+}
+bind('logs', async () => {
+  tab('logs')
+  await loadLogs()
+})
+bind('reloadLogs', loadLogs)
+$('logQuery').oninput = $('logFilter').onchange = drawLogs
+
+let asset,
+  albumTicket = 0,
+  albumDebounce
+async function gallery(more = false) {
+  const ticket = ++albumTicket
+  const grid = $('tiles')
+  const page = await api('album', {
+    q: $('albumSearch').value,
+    offset: more ? grid.childElementCount : 0,
+  })
+  if (ticket !== albumTicket) return
+  if (!more) grid.replaceChildren()
+  for (const item of page.rows) {
+    const b = document.createElement('button'),
+      name = document.createElement('strong'),
+      meta = document.createElement('small')
+    const url = '/album/' + item.id
+    name.textContent = item.name
+    meta.textContent = [sizeLabel(item.bytes), item.tags].join('  ')
+    if (item.mime.startsWith('image/')) {
+      const img = new Image()
+      img.loading = 'lazy'
+      img.alt = ''
+      img.src = url
+      b.append(img)
+    } else {
+      const cover = document.createElement('span')
+      cover.textContent = item.mime.startsWith('video/')
+        ? '▶  VIDEO'
+        : item.name.split('.').pop().toUpperCase().slice(0, 8)
+      b.append(cover)
+    }
+    b.append(name, meta)
+    b.onclick = async () => {
+      asset = item
+      $('assetTitle').textContent = item.name
+      $('editTags').value = item.tags
+      $('assetDownload').href = url
+      $('assetDownload').download = item.name
+      const view = $('assetView')
+      view.replaceChildren()
+      $('assetSheet').showModal()
+      if (item.mime.startsWith('video/') || item.mime.startsWith('image/')) {
+        const media = document.createElement(item.mime.startsWith('video/') ? 'video' : 'img')
+        media.controls = true
+        media.playsInline = true
+        media.src = url
+        view.append(media)
+      } else if (item.mime === 'text/plain') {
+        const preview = document.createElement('pre')
+        view.append(preview)
+        try {
+          preview.textContent = await (
+            await fetch(url, { headers: { Range: 'bytes=0-65535' } })
+          ).text()
+        } catch (e) {
+          warn(e)
+        }
+      } else {
+        const open = document.createElement('a')
+        open.href = url
+        open.target = '_blank'
+        open.rel = 'noopener'
+        open.textContent = 'Open'
+        view.append(open)
+      }
+    }
+    grid.append(b)
+  }
+  $('moreAssets').hidden = !page.more
+  $('albumStatus').textContent = grid.childElementCount + (page.more ? ' +' : '')
+}
+function sizeLabel(n) {
+  return n < 1024
+    ? n + ' B'
+    : n < 1048576
+      ? (n / 1024).toFixed(1) + ' KiB'
+      : (n / 1048576).toFixed(1) + ' MiB'
+}
+bind('album', async () => {
+  tab('album')
+  await gallery()
+})
+bind('moreAssets', () => gallery(true))
+$('albumSearch').oninput = () => {
+  clearTimeout(albumDebounce)
+  albumDebounce = setTimeout(() => gallery().catch(warn), 200)
+}
+$('closeAsset').onclick = () => $('assetSheet').close()
+$('assetSheet').onclose = () => {
+  $('assetView').replaceChildren()
+  asset = null
+}
+bind('saveTags', async () => {
+  await api('album-tag', { id: asset.id, tags: $('editTags').value })
+  $('assetSheet').close()
+  await gallery()
+})
+$('addAsset').onclick = () => $('assetFiles').click()
+$('assetFiles').onchange = async (e) => {
+  const progress = $('mediaProgress')
+  $('addAsset').disabled = true
+  progress.hidden = false
+  try {
+    for (const file of e.target.files) {
+      const params = new URLSearchParams({ name: file.name, tags: $('assetTags').value })
+      progress.value = 0
+      await new Promise((resolve, reject) => {
+        const req = new XMLHttpRequest()
+        req.open('POST', '/album?' + params)
+        req.upload.onprogress = (e) => {
+          if (e.lengthComputable) progress.value = e.loaded / e.total
+        }
+        req.onerror = req.onabort = () => reject(Error('Upload interrupted'))
+        req.onload = () =>
+          req.status === 200 ? resolve() : reject(Error(req.responseText || 'Upload failed'))
+        req.send(file)
+      })
+    }
+    $('albumSearch').value = ''
+    await gallery()
+  } catch (e) {
+    warn(e)
+  } finally {
+    progress.hidden = true
+    $('addAsset').disabled = false
+    e.target.value = ''
+  }
+}

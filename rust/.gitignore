@@ -1,0 +1,13 @@
+/target/
+.env
+.env.*
+!.env.example
+
+/node_modules/
+
+# Local development files
+.DS_Store
+__pycache__/
+*.py[cod]
+npm-debug.log*
+*.key

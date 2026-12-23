@@ -1,0 +1,401 @@
+use crate::auth::Auth;
+use anyhow::{Context, Result, ensure};
+use axum::extract::ws::{Message, WebSocket};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use serde_json::{Value, json};
+use std::{
+    io::{Read, Write},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{sync::mpsc, time::timeout};
+
+pub fn command(v: &Value) -> Result<CommandBuilder> {
+    let host = v["host"].as_str().context("host")?;
+    let user = v["user"].as_str().context("user")?;
+    let port = u16::try_from(v["port"].as_u64().context("port")?)?;
+    let valid = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && s.len() <= 253
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    ensure!(
+        port != 0
+            && !user.is_empty()
+            && user.len() <= 253
+            && !user.starts_with('-')
+            && user
+                .chars()
+                .all(|c| c.is_alphanumeric() || "._-".contains(c))
+            && (valid(host) || host.parse::<std::net::Ipv6Addr>().is_ok()),
+        "invalid SSH destination"
+    );
+    let mut cmd = CommandBuilder::new("/usr/bin/ssh");
+    cmd.env_clear();
+    for name in ["HOME", "USER", "SSH_AUTH_SOCK", "LANG"] {
+        if let Some(val) = std::env::var_os(name) {
+            cmd.env(name, val);
+        }
+    }
+    cmd.env("TERM", "xterm-256color");
+    let lang = std::env::var("LANG").unwrap_or_default();
+    if !lang.to_ascii_lowercase().replace('-', "").ends_with("utf8") {
+        cmd.env("LANG", "en_US.UTF-8");
+    }
+    cmd.arg("-oSendEnv=LANG");
+    // Use the host account's known_hosts even under a service-specific HOME.
+    let hosts = std::env::home_dir()
+        .context("HOME")?
+        .join(".ssh/known_hosts");
+    let path = hosts.to_str().context("invalid home directory")?;
+    ensure!(
+        !path.contains(['\n', '\r', '"', '%']),
+        "unsupported home path"
+    );
+    cmd.arg(format!("-oUserKnownHostsFile=\"{path}\""));
+    cmd.args([
+        "-F",
+        "/dev/null",
+        "-tt",
+        "-a",
+        "-x",
+        "-e",
+        "none",
+        "-oStrictHostKeyChecking=ask",
+        "-oConnectTimeout=15",
+        "-oServerAliveInterval=30",
+        "-oServerAliveCountMax=6",
+        "-p",
+        &port.to_string(),
+        "-l",
+        user,
+        "--",
+        host,
+    ]);
+    Ok(cmd)
+}
+fn size(v: &Value) -> PtySize {
+    PtySize {
+        rows: v["rows"].as_u64().unwrap_or(24).clamp(2, 200) as u16,
+        cols: v["cols"].as_u64().unwrap_or(80).clamp(10, 500) as u16,
+        ..Default::default()
+    }
+}
+
+struct Process(Box<dyn portable_pty::Child + Send + Sync>);
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+// OpenSSH invokes this executable with a prompt. Its reply goes only to ssh via a pipe.
+pub fn askpass() -> Result<()> {
+    let mut stream = std::os::unix::net::UnixStream::connect(
+        std::env::var_os("SUPERCODE_ASKPASS_SOCKET").context("missing socket")?,
+    )?;
+    let prompt = std::env::args().nth(1).context("missing prompt")?;
+    let kind = std::env::var("SSH_ASKPASS_PROMPT").unwrap_or_default();
+    stream.write_all(json!({"prompt":prompt,"kind":kind}).to_string().as_bytes())?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut answer = Vec::new();
+    stream.take(4097).read_to_end(&mut answer)?;
+    if answer.is_empty() {
+        std::process::exit(1)
+    }
+    std::io::stdout().write_all(&answer)?;
+    Ok(())
+}
+
+// The server owns the PTY. Browsers subscribe to a bounded, memory-only replay.
+use std::collections::{HashMap, VecDeque};
+use tokio::sync::broadcast;
+type Rooms = HashMap<String, Arc<Room>>;
+static ROOMS: std::sync::LazyLock<Mutex<Rooms>> = std::sync::LazyLock::new(Default::default);
+struct Screen {
+    output: VecDeque<u8>,
+    prompt: Option<Message>,
+}
+struct Room {
+    input: mpsc::Sender<Message>,
+    output: broadcast::Sender<Message>,
+    screen: Mutex<Screen>,
+    stop: tokio_util::sync::CancellationToken,
+}
+impl Room {
+    fn emit(&self, msg: Message) {
+        let mut screen = self.screen.lock().unwrap();
+        match &msg {
+            Message::Binary(bytes) => {
+                const LIMIT: usize = 4 * 1024 * 1024;
+                let remove = (screen.output.len() + bytes.len()).saturating_sub(LIMIT);
+                screen.output.drain(..remove);
+                screen.output.extend(bytes);
+            }
+            Message::Text(_) => screen.prompt = Some(msg.clone()),
+            _ => {}
+        }
+        let _ = self.output.send(msg);
+    }
+    fn answered(&self) {
+        self.screen.lock().unwrap().prompt = None;
+        let _ = self
+            .output
+            .send(Message::Text(r#"{"kind":"answered"}"#.into()));
+    }
+}
+pub fn live(id: &str) -> bool {
+    ROOMS.lock().unwrap().contains_key(id)
+}
+pub fn stop(id: &str) {
+    if let Some(room) = ROOMS.lock().unwrap().remove(id) {
+        room.stop.cancel()
+    }
+}
+pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String) -> Result<()> {
+    let Some(Ok(Message::Text(first))) = timeout(Duration::from_secs(10), socket.recv()).await?
+    else {
+        return Ok(());
+    };
+    let msg: Value = serde_json::from_str(&first)?;
+    let id = msg["id"].as_str().context("tab")?.to_string();
+    let room = {
+        let guard = auth.lock().unwrap();
+        ensure!(guard.valid(&token), "expired");
+        let tabs = guard
+            .workspace()?
+            .context("owner")?
+            .ssh(&json!({"action":"tabs"}))?;
+        let mut dest = tabs["rows"]
+            .as_array()
+            .context("tabs")?
+            .iter()
+            .find(|t| t["id"] == id)
+            .context("unknown tab")?
+            .clone();
+        dest["cols"] = msg["cols"].clone();
+        dest["rows"] = msg["rows"].clone();
+        let mut rooms = ROOMS.lock().unwrap();
+        if let Some(room) = rooms.get(&id) {
+            room.clone()
+        } else {
+            ensure!(msg["resume"] != true, "session ended");
+            let (input, rx) = mpsc::channel(64);
+            let room = Arc::new(Room {
+                input,
+                output: broadcast::channel(512).0,
+                screen: Mutex::new(Screen {
+                    output: VecDeque::new(),
+                    prompt: None,
+                }),
+                stop: Default::default(),
+            });
+            rooms.insert(id.clone(), room.clone());
+            let worker = room.clone();
+            tokio::spawn(async move {
+                let mut event = crate::audit::Event::start("ssh-session");
+                let result = run(dest, &worker, rx).await;
+                event.status(i32::from(result.is_err()));
+                worker.stop.cancel();
+                let mut rooms = ROOMS.lock().unwrap();
+                if rooms.get(&id).is_some_and(|r| Arc::ptr_eq(r, &worker)) {
+                    rooms.remove(&id);
+                }
+            });
+            room
+        }
+    };
+    let (mut out, history, prompt) = {
+        let screen = room.screen.lock().unwrap();
+        (
+            room.output.subscribe(),
+            screen.output.iter().copied().collect::<Vec<u8>>(),
+            screen.prompt.clone(),
+        )
+    };
+    for chunk in history.chunks(65536) {
+        socket
+            .send(Message::Binary(bytes::Bytes::copy_from_slice(chunk)))
+            .await?;
+    }
+    socket
+        .send(Message::Text(r#"{"kind":"live"}"#.into()))
+        .await?;
+    if let Some(p) = prompt {
+        socket.send(p).await?;
+    }
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
+    let mut pong = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            _=room.stop.cancelled()=>break,
+            _=tick.tick()=>if !auth.lock().unwrap().valid(&token){break},
+            _=heartbeat.tick()=>{
+                if pong.elapsed()>=Duration::from_secs(75){break}
+                timeout(Duration::from_secs(5),socket.send(Message::Ping(bytes::Bytes::new()))).await??;
+            }
+            data=out.recv()=>{
+                let Ok(data)=data else{break};
+                timeout(Duration::from_secs(5),socket.send(data)).await??;
+            },
+            frame=socket.recv()=>{
+                let data=match frame{
+                    Some(Ok(Message::Pong(_)))=>{pong=tokio::time::Instant::now();continue},
+                    Some(Ok(Message::Ping(_)))=>continue,
+                    Some(Ok(data @ (Message::Binary(_)|Message::Text(_))))=>data,
+                    _=>break
+                };
+                ensure!(auth.lock().unwrap().valid(&token),"expired");
+                room.input.send(data).await?;
+            }
+        }
+    }
+    Ok(())
+}
+async fn run(dest: Value, room: &Room, mut incoming: mpsc::Receiver<Message>) -> Result<()> {
+    let mut cmd = command(&dest)?;
+    let private = tempfile::Builder::new()
+        .prefix("sc-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let path = private.path().join("ask");
+    let prompts = tokio::net::UnixListener::bind(&path)?;
+    cmd.env("SSH_ASKPASS_REQUIRE", "force");
+    cmd.env("SSH_ASKPASS", std::env::current_exe()?);
+    cmd.env("SUPERCODE_ASKPASS_SOCKET", &path);
+    cmd.env("DISPLAY", ":0");
+    let mut sudo = crate::ssh_prompt::Sudo::new();
+    let mut deadline = None;
+    let mut expiry = tokio::time::interval(Duration::from_secs(1));
+    let mut admin_marker = None;
+    if dest["admin"] == true {
+        let marker = format!("SC-SUDO-{:032x}:", rand::random::<u128>());
+        cmd.arg(format!("exec /usr/bin/sudo -p '{marker}' -i"));
+        admin_marker = Some(marker);
+    }
+    let mut tail = Vec::new();
+    let mut admin_pending: Option<String> = None;
+    let mut pending: Option<(String, tokio::net::UnixStream)> = None;
+
+    let pair = native_pty_system().openpty(size(&dest))?;
+    let mut reader = pair.master.try_clone_reader()?;
+    let mut writer = pair.master.take_writer()?;
+    let _process = Process(pair.slave.spawn_command(cmd)?);
+    drop(pair.slave);
+    let (tx, mut output) = mpsc::channel(16);
+    let (input, mut rx) = mpsc::channel::<bytes::Bytes>(16);
+    std::thread::spawn(move || {
+        let mut buf = [0; 8192];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0
+                || tx
+                    .blocking_send(bytes::Bytes::copy_from_slice(&buf[..n]))
+                    .is_err()
+            {
+                break;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        while let Some(data) = rx.blocking_recv() {
+            if writer.write_all(&data).is_err() {
+                break;
+            }
+        }
+    });
+
+    loop {
+        tokio::select! {
+            _=crate::STOP.cancelled()=>break,
+            _=room.stop.cancelled()=>break,
+            _=expiry.tick(),if deadline.is_some()=>{
+                if deadline.is_some_and(|at|tokio::time::Instant::now()>=at){
+                    room.answered();admin_pending=None;deadline=None;
+                }
+            },
+            answer=prompts.accept(),if pending.is_none()=>{
+                let (mut pipe,_)=answer?;
+                let mut raw=Vec::new();
+                timeout(Duration::from_secs(3),(&mut pipe).take(16384).read_to_end(&mut raw)).await??;
+                let msg:Value=serde_json::from_slice(&raw)?;
+                let prompt=msg["prompt"].as_str().context("prompt")?;
+                let expected=format!("{}@{}'s password:",dest["user"].as_str().unwrap(),dest["host"].as_str().unwrap());
+                let kind=if msg["kind"]=="confirm" || prompt.contains("yes/no"){ "confirm" }
+                    else if prompt.trim().eq_ignore_ascii_case(&expected) {"password"}else{"manual"};
+                let id=format!("{:032x}",rand::random::<u128>());
+                room.emit(Message::Text(json!({"id":id,"prompt":prompt,"kind":kind}).to_string().into()));
+                pending=Some((id,pipe));
+            },
+            data=output.recv()=>{
+                let Some(data)=data else {break};
+                if admin_pending.is_some() && data.iter().any(|&c|c!=b' '){
+                    room.answered();admin_pending=None;deadline=None;
+                }
+                if pending.is_none() && admin_pending.is_none() &&
+                   let Some(cmd)=sudo.output(&data,dest["user"].as_str().unwrap_or_default()){
+                    let id=format!("{:032x}",rand::random::<u128>());
+                    room.emit(Message::Text(json!({"id":id,"kind":"sudo","prompt":cmd,"interactive":true}).to_string().into()));
+                    admin_pending=Some(id);
+                    deadline=Some(tokio::time::Instant::now()+Duration::from_secs(30));
+                }
+                if let Some(marker)=&admin_marker{
+                    tail.extend_from_slice(&data);
+                    if tail.windows(marker.len()).any(|s|s==marker.as_bytes()){
+                        let id=format!("{:032x}",rand::random::<u128>());
+                        room.emit(Message::Text(json!({"id":id,"kind":"sudo","prompt":"sudo -i"}).to_string().into()));
+                        deadline=Some(tokio::time::Instant::now()+Duration::from_secs(30));
+                        admin_pending=Some(id);
+                        admin_marker=None;
+                        tail.clear();
+                    }else if tail.len()>marker.len(){tail.drain(..tail.len()-marker.len());}
+                }
+                room.emit(Message::Binary(data));
+            },
+            msg=incoming.recv()=>match msg.map(Ok::<_,()>){
+                Some(Ok(Message::Binary(data)))=>{if admin_pending.is_none() && pending.is_none(){sudo.input(&data);input.try_send(data)?;}},
+                Some(Ok(Message::Text(frame)))=>{
+                    let v:Value=serde_json::from_str(&frame)?;
+                    if let Some(id)=v["reply"].as_str(){
+
+                        if admin_pending.as_deref()==Some(id){
+                            room.answered();admin_pending=None;
+                            if deadline.take().is_none_or(|at|tokio::time::Instant::now()>=at)||v["manual"]==true{continue}
+                            let value=v["value"].as_str().context("missing approval")?;
+                            ensure!(!value.is_empty() && value.len()<=4096 && !value.chars().any(char::is_control),"invalid reply");
+                            input.try_send(bytes::Bytes::from(format!("{value}\n")))?;
+                            continue;
+                        }
+                        if pending.as_ref().is_none_or(|(expected,_)|expected!=id){continue}
+                        room.answered();
+                        let (expected,mut pipe)=pending.take().context("no prompt")?;
+                        ensure!(id==expected,"wrong prompt");
+                        if let Some(value)=v["value"].as_str(){
+                            ensure!(value.len()<=4096&&!value.contains(['\n','\r','\0']),"invalid reply");
+                            pipe.write_all(value.as_bytes()).await?;
+                            pipe.write_all(b"\n").await?;
+                        }
+                    }else{pair.master.resize(size(&v))?;}
+                },
+                Some(Ok(Message::Pong(_)|Message::Ping(_)))=>{},
+                _=>break
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ssh_destination_is_data() {
+    use serde_json::json;
+    for host in ["example.com", "::1", "127.0.0.1"] {
+        assert!(command(&json!({"host":host,"user":"dev","port":22})).is_ok())
+    }
+    for host in ["", "-V", "host extra", "user@host", "a\nb"] {
+        assert!(command(&json!({"host":host,"user":"dev","port":22})).is_err())
+    }
+}

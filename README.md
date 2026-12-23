@@ -1,0 +1,119 @@
+<p align="center">
+  <img src="assets/supercode.png" width="540" alt="Supercode — Autonomous Coding Agent">
+</p>
+
+Supercode is a Rust coding agent that works in your project directory. Give it a task in the terminal or web console. It runs Bash commands, reads their output, and uses the results to decide what to do next.
+
+Run a single task from the command line, resume a project session, or start a server to share a workspace across the terminal and browser. The web console includes SSH tabs, image attachments, and searchable project history.
+
+> [!WARNING]
+> **Supercode can run unrestricted Bash commands without approval.** It can read credentials, change or delete files, and access the network with your account's permissions. Commands and output enter local history and may be sent to your model provider. Use a disposable account or container for unfamiliar projects.
+
+## Install from source
+
+You need a recent stable Rust toolchain with Rust 2024 support, Bash, Make, C build tools, and the Cap’n Proto compiler. The web console also uses OpenSSL 3 for certificate setup. Browser bundles are included, so building the executable does not require Node.js.
+
+On macOS, install the Cap’n Proto compiler with `brew install capnp`. From the repository root, run
+
+```bash
+make -C rust install
+export PATH="$HOME/bin:$PATH"
+supercode --help
+```
+
+The executable is installed at `~/bin/supercode`. Run it from the directory you want it to work in.
+
+## Quick start with OpenAI
+
+### What to prepare
+
+- An OpenAI API key for model requests.
+- For web access, the public `0x` address of a dedicated, unfunded [Cronos EVM Mainnet](https://github.com/cronos-labs/cronos-mainnet) wallet. Supercode signs a login challenge locally. You do not need CRO or an on-chain transaction.
+
+The web console derives the first EVM account (`m/44'/60'/0'/0/0`) from an English BIP-39 recovery phrase. Use a wallet created only for Supercode. If you do not have one, omit `OWNER_WALLET` and generate a wallet during [web setup](#use-the-web-console).
+
+### Configure `~/.supercode/.env`
+
+Create or edit the private configuration file in your home directory. These commands preserve existing settings.
+
+```bash
+mkdir -p ~/.supercode
+chmod 700 ~/.supercode
+touch ~/.supercode/.env
+chmod 600 ~/.supercode/.env
+nano ~/.supercode/.env
+```
+
+Add or update the following lines in the file. Replace the placeholders before saving. Supercode reads this file directly, so you do not need to source it.
+
+```dotenv
+export OPENAI_API_KEY=
+export OWNER_WALLET=0x...
+```
+
+- **`OPENAI_API_KEY`** — paste your API key after `=`. Keep this file private and outside your repository.
+- **`OWNER_WALLET`** — replace `0x...` with your Cronos EVM Mainnet public address (`0x` followed by 40 hexadecimal digits). Never put a recovery phrase or private key in this file.
+- **`OWNER_PQ_KEY`** is set automatically. Leave it out on first setup. After the first verified web login, Supercode saves the owner address and the SHA3-256 fingerprint of the wallet’s ML-DSA-65 public key. Preserve both values when editing an existing configuration.
+
+From a trusted project directory, run a task without starting the server.
+
+```bash
+supercode run --provider openai "Run the tests and explain the first failure."
+```
+
+For browser access, follow [Use the web console](#use-the-web-console). Setting `OWNER_WALLET` changes the default listener to all IPv4 interfaces, so specify `--bind 127.0.0.1:8743` to keep the server local.
+
+## Run locally with Ollama
+
+With [Ollama](https://ollama.com/) running locally, try a task without a cloud API key.
+
+```bash
+ollama pull qwen3:1.7b
+supercode run --local "Find the test commands for this project and explain what each one checks."
+```
+
+To continue the conversation interactively, run `supercode run --local --resume`. Local inference still gives Bash access to your files and network.
+
+Supercode supports OpenAI, Claude, Grok, Gemini, and Ollama. See [provider configuration](rust/README.md#providers) for environment variables, model selection, and where saved keys are stored.
+
+## Use the web console
+
+Start a server that listens only on this machine.
+
+```bash
+supercode --bind 127.0.0.1:8743
+```
+
+1. Follow the [certificate and sign-in instructions](rust/README.md#web-console) before opening `https://127.0.0.1:8743`.
+2. On first use, enter the one-time setup code from the server terminal. If you set `OWNER_WALLET`, sign in with the matching dedicated wallet. Otherwise, generate one and back up its recovery phrase privately. Never use a wallet that holds funds.
+3. Open **Setup** to choose a provider and model. To connect from a second terminal, run `supercode client`.
+
+**Keep the explicit loopback address for local use.** Once an owner is registered, starting the server without a bind override listens on all IPv4 interfaces by default. Anyone with authenticated access can run commands as the server account.
+
+## Guides
+
+- [Interactive commands and coding workflows](rust/README.md#interactive-commands)
+- [Images, clipboard input, and screenshots](rust/README.md#terminal-and-images)
+- [Sessions and project directories](rust/README.md#wallet-workspace)
+- [Web preferences and SSH](rust/README.md#web-preferences-and-ssh)
+- [Local history and storage](rust/README.md#memory-and-the-bash-loop)
+
+## Development
+
+Use Node.js 22 or newer for web development and integration tests.
+
+```bash
+cd rust
+npm ci
+make test
+```
+
+Run `make format` from the repository root or `rust/` with rustfmt, Ruff, and the npm dependencies installed. It formats Rust, JavaScript, HTML, CSS, Python, and Bash sources and skips generated bundles.
+
+Run `make web` after changing bundled JavaScript or CSS. Run `make test-browser` with Chrome installed to exercise the web console and a disposable SSH server. See the [development guide](rust/README.md#development) for additional tests.
+
+## License
+
+Copyright 2026 Supercode contributors. Supercode is licensed under the [Apache License, Version 2.0](LICENSE).
+
+Bundled third-party components retain their own licenses. See the notices for [xterm.js](rust/web/XTERM-LICENSE.txt), [Motion and Three.js](rust/web/MOTION-THREE-LICENSE.txt), and [fonts](rust/web/fonts/CREDITS.txt).

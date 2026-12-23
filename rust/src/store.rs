@@ -1,0 +1,255 @@
+use crate::{
+    event_capnp::event,
+    files,
+    library::{self, Library},
+};
+use anyhow::{Context, Result, ensure};
+use capnp::{message, serialize_packed};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::PathBuf,
+    time::SystemTime,
+};
+
+pub struct Session {
+    pub library: Library,
+    path: PathBuf,
+    pub id: i64,
+    pub items: Vec<Value>,
+}
+
+fn unpack(data: &[u8]) -> Result<(u64, Value)> {
+    let msg = serialize_packed::read_message(data, Default::default())?;
+    let e = msg.get_root::<event::Reader>()?;
+    Ok((
+        e.get_unix_time(),
+        serde_json::from_str(e.get_item()?.to_str()?)?,
+    ))
+}
+
+fn pack(time: u64, item: &Value) -> Result<Vec<u8>> {
+    let mut msg = message::Builder::new_default();
+    let mut e = msg.init_root::<event::Builder>();
+    e.set_unix_time(time);
+    e.set_item(item.to_string().as_str());
+    let mut bytes = vec![];
+    serialize_packed::write_message(&mut bytes, &msg)?;
+    Ok(bytes)
+}
+pub fn migrate(tx: &rusqlite::Transaction, migrations: &[&str]) -> Result<usize> {
+    let version: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    ensure!(
+        version as usize <= migrations.len(),
+        "database requires a newer supercode"
+    );
+    for sql in &migrations[version as usize..] {
+        tx.execute_batch(sql)?;
+    }
+    if version as usize != migrations.len() {
+        tx.pragma_update(None, "user_version", migrations.len() as u32)?;
+    }
+    Ok(version as usize)
+}
+impl Library {
+    pub fn open(dir: &std::path::Path, cwd: &str) -> Result<Self> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let mut db = Connection::open(dir.join("history.db"))?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let migrations = [
+            "CREATE TABLE sessions(id INTEGER PRIMARY KEY, cwd TEXT NOT NULL);
+            CREATE TABLE events(session INTEGER NOT NULL REFERENCES sessions, data BLOB NOT NULL);
+            CREATE INDEX by_session ON events(session);",
+            "CREATE TABLE notes(cwd TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(cwd,name));",
+            include_str!("library.sql"),
+            include_str!("tags.sql"),
+            include_str!("files.sql"),
+        ];
+        let old = migrate(&tx, &migrations)?;
+        if old < 5 {
+            files::migrate(&tx)?;
+            let mut query = tx.prepare("SELECT rowid,data FROM events")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let (time, mut item) = unpack(row.get_ref(1)?.as_blob()?)?;
+                if files::images(&tx, &mut item, false)? {
+                    tx.execute(
+                        "UPDATE events SET data=? WHERE rowid=?",
+                        (pack(time, &item)?, row.get::<_, i64>(0)?),
+                    )?;
+                }
+            }
+        }
+        {
+            let mut query=tx.prepare("SELECT s.cwd,e.session,e.data FROM pending_events pending JOIN events e ON pending.event_id=e.rowid JOIN sessions s ON e.session=s.id ORDER BY pending.event_id")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let (time, mut item) = unpack(row.get_ref(2)?.as_blob()?)?;
+                files::images(&tx, &mut item, true)?;
+                library::index(&tx, row.get_ref(0)?.as_str()?, row.get(1)?, time, &item)?;
+            }
+        }
+        tx.execute("DELETE FROM pending_events", [])?;
+        tx.commit()?;
+        Ok(Self {
+            db,
+            cwd: cwd.into(),
+        })
+    }
+}
+
+impl Session {
+    pub fn by_id(dir: PathBuf, cwd: &str, id: i64) -> Result<Self> {
+        let library = Library::open(&dir, cwd)?;
+        ensure!(
+            library.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE cwd=? AND id=?)",
+                (cwd, id),
+                |r| r.get::<_, bool>(0)
+            )?,
+            "unknown project session"
+        );
+        Ok(Self {
+            library,
+            path: dir.join(format!("{id}.jsonl")),
+            id,
+            items: vec![],
+        })
+    }
+    pub fn bind_transcript(&mut self, dir: &std::path::Path, p: crate::Provider) -> Result<()> {
+        self.path = dir.join(format!("{}-{}.jsonl", p.name(), self.id));
+        self.export()
+    }
+
+    pub fn open(dir: PathBuf, cwd: &str, resume: bool) -> Result<Self> {
+        let library = Library::open(&dir, cwd)?;
+        let tx = &library.db;
+        let id = if resume {
+            tx.query_row("SELECT id FROM sessions WHERE cwd=? AND EXISTS (SELECT 1 FROM events WHERE session=sessions.id) ORDER BY id DESC LIMIT 1", [cwd], |r| r.get(0)).context("no saved session in this directory")?
+        } else {
+            tx.execute("INSERT INTO sessions(cwd) VALUES (?)", [cwd])?;
+            tx.last_insert_rowid()
+        };
+        let mut s = Self {
+            library,
+            path: dir.join(format!("{id}.jsonl")),
+            id,
+            items: vec![],
+        };
+        if resume {
+            s.export()?;
+        }
+        Ok(s)
+    }
+
+    pub fn save(&mut self, start: usize) -> Result<()> {
+        let mut lines = Vec::new();
+        let tx = self.library.db.transaction()?;
+        for item in &self.items[start..] {
+            let time = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)?
+                .as_secs();
+            library::index(&tx, &self.library.cwd, self.id, time, item)?;
+            let mut item = item.clone();
+            files::images(&tx, &mut item, false)?;
+            writeln!(lines, "{}", json!({"time":time,"item":item}))?;
+            let bytes = pack(time, &item)?;
+            tx.execute("INSERT INTO events VALUES (?,?)", (self.id, bytes))?;
+            tx.execute(
+                "DELETE FROM pending_events WHERE event_id=last_insert_rowid()",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        if start > 0 && !self.path.exists() {
+            return self.export();
+        }
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&self.path)?
+            .write_all(&lines)?;
+        Ok(())
+    }
+
+    fn export(&mut self) -> Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
+        let mut query = self
+            .library
+            .db
+            .prepare("SELECT data FROM events WHERE session=? ORDER BY rowid")?;
+        let mut rows = query.query([self.id])?;
+        self.items.clear();
+        while let Some(row) = rows.next()? {
+            let (time, mut item) = unpack(row.get_ref(0)?.as_blob()?)?;
+            writeln!(file, "{}", json!({"time":time,"item":item}))?;
+            files::images(&self.library.db, &mut item, true)?;
+            self.items.push(item);
+        }
+        file.persist(&self.path)?;
+        Ok(())
+    }
+}
+
+impl Library {
+    pub fn notes(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        let mut q = self.db.prepare("SELECT name,body FROM notes WHERE cwd=?")?;
+        Ok(q.query_map([&self.cwd], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn note_tags(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        let mut q = self
+            .db
+            .prepare("SELECT title,tags FROM records WHERE cwd=? AND kind='note'")?;
+        Ok(q.query_map([&self.cwd], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn save_note(&self, name: &str, body: &str, tags: Option<&str>) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        self.note(name, Some(body))?;
+        if let Some(tags) = tags {
+            let id = tx.query_row(
+                "SELECT id FROM records WHERE cwd=? AND kind='note' AND title=?",
+                (&self.cwd, name),
+                |row| row.get(0),
+            )?;
+            self.tag(id, tags)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn note(&self, name: &str, body: Option<&str>) -> Result<()> {
+        ensure!(
+            !name.trim().is_empty() && name.len() <= 256,
+            "invalid note name"
+        );
+        if let Some(text) = body {
+            self.db.execute(
+                "INSERT INTO notes(name,body,cwd) VALUES(?,?,?) ON CONFLICT(cwd,name) DO UPDATE SET body=excluded.body",
+                (name,text,&self.cwd),
+            )?;
+        } else {
+            self.db.execute(
+                "DELETE FROM notes WHERE name=? AND cwd=?",
+                (name, &self.cwd),
+            )?;
+        }
+        Ok(())
+    }
+    pub fn memory(&self, args: &[String]) -> Result<()> {
+        match args {
+            [] => println!("{}", serde_json::to_string_pretty(&self.notes()?)?),
+            [key] => println!("{}", self.notes()?.get(key).context("unknown note")?),
+            [key, body] => self.note(key, Some(body))?,
+            _ => anyhow::bail!("usage: --memory [NAME [TEXT]]"),
+        }
+        Ok(())
+    }
+}

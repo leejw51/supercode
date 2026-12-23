@@ -1,0 +1,449 @@
+# SUPERCODE
+
+A Rust CLI with one tool, Bash. The model writes a command, sees the result,
+and repeats until it answers. No command allowlist, approval prompts, or turn limit.
+
+**Run only in a trusted environment.** Commands can change or delete anything
+your account can access, use the network, and read credentials including
+`.env`. The CLI removes the four provider API key variables from the Bash environment, but
+that does not isolate files. Commands and results go to the selected model and local history. Use a disposable account or container for unfamiliar projects.
+
+**Network access** depends on the owner in `~/.supercode/.env`. With an owner,
+the default listener is **0.0.0.0:8743**. Without one, only loopback is allowed.
+Use `supercode --bind 127.0.0.1:8743` to stay local after owner setup.
+Keep this service on a trusted private network. Both web and native clients can run unrestricted Bash.
+
+## Run
+
+Use a recent stable Rust toolchain, Bash, Make, C build tools, and Cap’n Proto (`brew install capnp` on macOS). From this directory:
+
+```bash
+make install
+# Server with an editable prompt
+supercode
+# Optional second terminal
+supercode client
+# Or work without a server
+supercode run "Inspect this project and run its tests"
+supercode run --resume
+```
+
+Run `make install` to copy the release executable to `~/bin/supercode`.
+Launch it from the project you want to edit. The foreground server opens
+an editable prompt on a terminal. It shares the session with native and web
+clients. Use `--headless` to disable input. Redirected stdin also leaves
+the server headless. Answers go to stdout. The editor uses stderr and
+defers background diagnostics while you type. `client` and `run` also
+open the editor when no prompt is supplied. Use `/quit` or Ctrl+D to exit.
+
+## Providers
+
+Choose **Setup** in the authenticated web console or use a command such as
+`supercode run --provider claude "Check the tests"`. OpenAI is the initial
+default. Use `supercode --provider gemini` to start a Gemini server.
+Changing provider in Setup restores its last active session for this project
+or creates a new one. Wait for running tasks to finish before changing provider.
+
+| Provider | API key | Model override |
+| --- | --- | --- |
+| openai | OPENAI_API_KEY | OPENAI_MODEL |
+| claude | ANTHROPIC_API_KEY | ANTHROPIC_MODEL |
+| grok | XAI_API_KEY | XAI_MODEL |
+| gemini | GEMINI_API_KEY | GEMINI_MODEL |
+| ollama | No key | OLLAMA_MODEL |
+
+Provider selection uses `--provider` or `--local`, then saved Setup, then
+`SUPERCODE_PROVIDER` in the global .env. For keys the order is saved Setup, exported
+variables, project .env, global .env. Use **Save key only** to replace a
+provider's key without switching provider or model, even during a task.
+Running turns finish with their original key. Leave the field blank when
+changing only the model. For model IDs, Setup takes priority over
+the shell and global .env. Choose **Load models** after entering a key to
+query the provider before saving, or enter an ID manually. Click the model
+in the console to change it for subsequent turns. Web setup stores keys and
+preferences in a private plaintext `~/.supercode/settings.jsonl` file.
+The API returns configuration status only. The next model call uses the
+new settings. Listing models does not guarantee tool or vision support.
+OpenAI and Ollama use Responses. Claude, Grok and Gemini use their
+Chat Completions compatibility endpoints. Choose models supporting tools
+and, for image work, vision.
+
+## Terminal and images
+
+Run `supercode --help` or `supercode client --help` for the Clap options.
+The client checks the server with `GET /v1/status` before opening the UI.
+Use `--url` or `SUPERCODE_URL` to override the local client address.
+
+```bash
+supercode client --image screen.png "Review this layout"
+supercode run --paste "Explain this error"
+supercode client -i before.jpg -i after.webp "Compare these screenshots"
+```
+
+Copy an image and press Ctrl+V in the terminal, or enter `/paste`.
+Use `/image PATH` to attach a file. Numbered badges show pending images.
+Backspace with an empty prompt removes the last image. `/clear` removes all.
+Ctrl+J inserts a newline, ↑ and ↓ browse history, and `/help` lists shortcuts.
+In the web console, paste into the composer or choose **＋ Image**.
+Click a thumbnail to remove it.
+
+The client reads attachments locally and sends the image bytes to the server
+with your prompt. Up to four PNG, JPEG or WebP files totaling 8 MiB are
+accepted. The client sends images to the selected model. SQLite and JSONL
+store references to private GUID files in the provider's files directory. Use a vision-capable model. The default local Qwen3
+model is text-only. Avoid sending screenshots containing secrets.
+
+In **Vibe Coding**, **Capture server** takes a screenshot of the server
+desktop. Review it before sending a question. Cancel discards the preview.
+On macOS grant Screen Recording to the launching application. Linux requires
+a graphical session with grim (Wayland) or gnome-screenshot. Capturing a
+headless host without a display is unsupported.
+
+For visual debugging, the existing Bash tool sets `SUPERCODE_SCREENSHOT`
+to a private temporary PNG path for each model command. For example, in
+a Playwright script called by Bash use
+`await page.screenshot({path: process.env.SUPERCODE_SCREENSHOT})`.
+The next inference receives the image, and the temporary file is discarded.
+The agent can send these images automatically. Use only trusted workspaces.
+
+## Interactive commands
+
+```text
+> ls -la
+> pwd
+> git status --short
+> !rg 'TODO' src | head
+> Explain the TODOs and fix the first one
+```
+
+`ls`, `pwd`, and `git status` with simple flags run directly in Bash.
+Prefix any other command with `!` to run it directly. These commands need
+no model connection. Their output is saved in history and sent as context
+on the next model turn, so avoid printing secrets. Ordinary requests go
+to the coding agent, which can run Bash repeatedly to inspect, edit and test.
+
+Each command uses a fresh `bash -c` in the session base folder with stdin closed.
+Use `cd subdir && ...` within one command. The model receives the exit status
+and last 32 KiB of combined output. Commands print to stderr, answers to
+stdout. There is no command timeout. Ctrl+C and Ctrl+Z both close Supercode and restore the terminal.
+Closing a client leaves the server and its accepted work running. Closing the
+server or standalone agent stops its active Bash process group. Completed
+steps remain in history. Unsent drafts are discarded.
+
+### Coding workflows
+
+- `/status` and `/diff` show the current directory’s Git state, tracked
+  changes and untracked names. Direct commands need no model.
+- `/plan TASK` sends Git status and up to 400 paths. `/review` sends the
+  tracked diff and untracked names. Snapshots use the Bash output limit.
+  Both modes disable model tools.
+- `/compact` asks the model to summarize its working context. Subsequent
+  requests use the completed summary while SQLite and JSONL retain history.
+- Each model turn reads project guidance from the nearest Git root down
+  to the session base folder. The first nonempty regular file at each level wins
+  in the order `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`. The combined
+  budget is 32 KiB. Outside Git only the session base folder is checked.
+
+## Run without a key
+
+With Ollama running and a local tool-capable model installed:
+
+```bash
+ollama pull qwen3:1.7b
+supercode run --local "Run the tests and explain any failures"
+supercode run --local --resume
+```
+
+The local client skips .env and OpenAI entirely and connects to
+`127.0.0.1:11434/v1/responses`. Set OLLAMA_MODEL to choose another installed
+model. Use a local model for offline inference. Local sessions live in
+`~/.supercode/local/` to keep them separate from OpenAI sessions. Bash
+still has filesystem and network access in both modes.
+
+## Server, web console and remote client
+
+Use OpenSSL 3 for the one-time certificate setup. Start the server in the
+project you want to control. It stays in the foreground until Ctrl+C or Ctrl+Z.
+
+```bash
+# Bare supercode starts this server too. First loopback launch creates TLS files.
+supercode server                  # add --local for Ollama, --resume to continue
+```
+
+Without an owner the default is `127.0.0.1:8743`. Remote bind overrides
+are rejected. Once the owner is registered, restart for the default
+`0.0.0.0:8743` listener. Use `--bind` or `SUPERCODE_BIND` to override it. Anyone who
+can authenticate can run unrestricted commands as the server account.
+Run one server per project. Sessions can point at the same directory, so concurrent
+tasks can edit the same files. Avoid overlapping writes across sessions.
+
+### Wallet workspace
+
+Once an owner is configured, use **＋** above the composer for a new session
+and **•••** to edit its name and base folder. Click the current path to browse
+server directories. Saving a new path creates missing directories, as does an explicit session directory change. Browsing leaves the filesystem unchanged. New sessions default to the selected folder. Each session
+keeps its own working directory across restarts under the same launch project.
+Use `/rename NAME`, `/cd PATH` or standalone `cd PATH` and check with `pwd`.
+Wait for an active task to finish before moving its working directory.
+A folder change preserves conversation history and imposes no sandbox. The server prompt
+and HTTP/3 clients support `/sessions`, `/new NAME` and `/switch ID`. These
+commands use the server's current session. Each browser pins its requests
+to its selected session. Already accepted web tasks continue after the
+browser disconnects. New logins and restarts resume the last selected
+session for the active project and provider. A server restart stops running
+commands. It never automatically replays them.
+
+Use **Master** or `/master` for the management session for this project
+and provider. Open any session from its list, edit its name and folder,
+or type a task in the composer and press **Send** on the target row.
+Work runs in that session. Its transcript retains the result. Concurrent
+sessions can modify the same files, so choose separate working trees
+for independent edits.
+
+SUPERCODE creates `~/.supercode/user/<lowercase-wallet-address>/` using
+the authenticated owner. `sessions.jsonl` records titles and session IDs.
+Provider-prefixed JSONL files mirror session events. The existing SQLite
+databases remain authoritative for replay, records and search. Back up the
+entire `~/.supercode` directory privately. The wallet directory organizes
+state on this server. The deployment still has one owner with unrestricted
+host access.
+
+### Tailscale HTTPS for iPad and other browsers
+
+After setting up the owner, connect this host to Tailscale with MagicDNS and
+HTTPS certificates enabled. Run `make install`, then `make cert` once and
+restart `supercode`. Open the printed **Tailscale HTTPS** URL on a device
+connected to the same tailnet with access to TCP 443. Use the DNS name
+without port 8743. When MagicDNS resolves the Tailscale IPv4 address,
+startup also prints its IP URL for diagnostics. Direct IP access can fail
+during TLS negotiation. Use the DNS URL for login. Tailscale Serve manages the browser certificate. No
+device CA installation is needed.
+
+The private Serve route proxies HTTPS to the self-signed loopback upstream
+at 127.0.0.1:8743. It does not enable Funnel. While
+`~/.supercode/tailscale.jsonl` exists, the server uses this local bind
+instead of the normal bind options and accepts the saved web origin for
+owner login. Without an owner, setup remains local. Run `make cert` again
+after a machine rename. To undo this setup, confirm the 443 mapping with
+`tailscale serve status`, run `tailscale serve --https=443 off`, then move
+the JSONL file aside and restart. The default owner bind exposes the server
+on all IPv4 interfaces, so use `--bind 127.0.0.1:8743` for local use.
+
+### Web console
+
+Open `https://127.0.0.1:8743` after verifying and trusting the server
+certificate. After owner registration and restart, choose a printed LAN
+URL from another device. The managed localhost certificate setup uses
+OpenSSL 3 and its CA key to issue a 30-day in-memory certificate covering
+local addresses. Custom certificates or an offline CA require a certificate
+with the right subject alternative names. To provision one before first
+launch, use e.g. `supercode init IP:192.168.1.10`.
+
+For DNS use `init DNS:host.example` and set
+`SUPERCODE_ORIGIN=https://host.example:8743` to the exact browser origin.
+The certificate script refuses to overwrite an existing TLS directory.
+Transfer the public CA certificate only over a trusted channel. Protect
+the CA key offline. Do not bypass browser certificate warnings.
+
+1. On first setup, use the single-use code printed in the server terminal.
+   With stderr redirected the server reports a private temporary file
+   containing the code. The file is removed after enrollment. Generate
+   a dedicated signing wallet in the browser and back up the words privately.
+   Never enter a funded wallet phrase. The browser runs code supplied by
+   your server, so only use a server and device you control.
+2. The browser derives account zero at `m/44'/60'/0'/0/0` and an ML-DSA-65
+   key using FruitNationMessenger2's root and login derivation labels.
+   It signs an origin-bound 120-second challenge locally with both keys.
+   The Supercode signature context is separate. The application sends the
+   proofs, public key and setup code. It does not send the phrase.
+3. The first verified owner is recorded in `~/.supercode/.env` as
+   `OWNER_WALLET` and `OWNER_PQ_KEY` (a SHA3-256 public-key fingerprint).
+   A preconfigured address must match. Later logins require both signatures.
+   Sessions expire after an hour, on logout or when the server stops.
+4. The browser uses HTTPS over TCP with JSON. Browser TLS negotiation
+   depends on the device. The login signatures are hybrid, while the session
+   uses an ordinary secure cookie. This implementation has not been audited.
+
+The header shows the transport negotiated for the browser navigation.
+The built-in web server offers HTTP/2 and HTTP/1.1 over TLS. A compatible
+HTTP/3 reverse proxy may provide HTTP/3 to the browser. Native clients use
+HTTP/3 directly. To install the PWA on iPhone open the trusted HTTPS origin
+in Safari, choose Share, then Add to Home Screen. A live server is required.
+The service worker provides a reconnect page and does not cache private data.
+
+Notes accept hashtags separated by spaces or commas. Filter notes by title, body or tag.
+
+### Web preferences and SSH
+
+The header controls language, light or dark theme and horizontal or vertical
+layout. Vertical places the navigation above the workspace and horizontal puts it on the left. The browser uses localStorage first and syncs preferences to
+the signed-in owner’s settings. IndexedDB stores unsent text and images by
+wallet, project, provider and session on this device. Sending clears that draft. Signing out
+clears the browser’s draft store. Use a private browser profile on trusted
+devices. System reduced-motion preferences disable animated effects.
+
+Use **Setup → Web font** to choose a family and preview the size. In
+**SSH**, **Aa** controls the monospace font independently. Both follow the
+theme. The terminal streams UTF-8 and uses xterm's Unicode grapheme addon.
+Compose text directly in the terminal or use **IME** and select **Insert** (text only) or **Enter** (text plus Return). **Exit full screen** returns to the workspace.
+Set a UTF-8 locale on the remote machine for correct character handling.
+
+**SSH** supports multiple live connections. Select **＋ Connection**,
+enter the destination and optionally select **Save to favorites**. Each tab
+uses its own WebSocket and PTY. Favorites and tab destinations sync through
+`ssh-favorites.jsonl` and `ssh-tabs.jsonl` in the wallet directory. Rename a tab
+with **•••**. Refreshing, losing the network, signing out or switching
+devices detaches the browser. On login, live tabs reattach to the running
+server PTYs with the last 4 MiB of output per connection held in RAM.
+Multiple browsers share input and output. The terminal replays recent bytes,
+so full-screen applications may need a redraw. The backend continues to
+run disconnected shells, including administrator shells. **Disconnect**
+or close the tab to end one. A server restart or a lost upstream SSH
+connection ends the shell. Reconnect manually in that case.
+
+The server sends SSH keepalives after 30 seconds of inactivity and checks the
+browser connection every 25 seconds. The last SSH view is saved in `view.jsonl`.
+Shell integrations reporting OSC 7 or OSC 1337 CurrentDir update the saved
+folder. Otherwise click **pwd** at a shell prompt or edit the path manually.
+Click **cd** at a shell prompt to return to that directory after reconnecting.
+
+OpenSSH runs on the server using its keys, SSH agent or interactive login.
+Verify new host fingerprints independently. SSH config aliases, agent
+forwarding and X11 forwarding are disabled. The OpenSSH askpass helper
+sends prompts separately from terminal output. Use **Save to encrypted wallet vault**
+to save a login or separate administrator password. Older browser passwords
+can be migrated on approval. Each use requires approval. **Admin** opens
+a separate sudo login shell. In a regular terminal, typing `sudo su`, `sudo su -`, `sudo -i` or `sudo -s`
+can also offer approval for 30 seconds on a matching password prompt.
+Terminal output can be imitated by remote programs. Approve only when you
+expect the prompt and trust the host. Enter passphrases and OTPs manually.
+
+The browser derives a separate vault key from the mnemonic. Each entry uses
+a random AES-GCM key wrapped with AES-KW. The server stores encrypted records
+in `vault.jsonl`. Sign in with the same words on another device to recover them.
+There is no reset for lost words. The browser caches encrypted copies in
+localStorage using a non-exportable IndexedDB key and keeps a wrapped vault
+key in sessionStorage. Sign out to clear these caches. **Forget password**
+and **Forget sudo** remove the corresponding synced record. Rotate a password
+at the remote host to revoke it.
+
+Trust the browser, the SUPERCODE server and the destination. On approval the
+password passes through the live server to OpenSSH. Encryption at rest cannot
+protect against compromised scripts or hosts. Use a verified HTTPS origin.
+SSH scrollback grows in memory during the connection. Full screen expands
+the current terminal. AI Assist sends the question and reviewed excerpt to
+the selected model only on submission. Check for secrets first. It has no
+command tools and does not append to the coding transcript.
+
+### Native HTTP/3
+
+```bash
+supercode client ls
+supercode client --url https://127.0.0.1:8743
+```
+
+The CLI uses UDP on the same port. TLS 1.3 requires X25519MLKEM768 key
+exchange and client certificates. Native authentication is independent of
+the web owner login. Possession of a trusted client key grants Bash access.
+Provision only `ca.pem`, `client.pem` and `client.key` on the client under
+`~/.supercode/tls` or `SUPERCODE_TLS`. Keep the server key on the server.
+The certificate signatures are classical. The server and client use
+packed Cap’n Proto (`event.capnp`) for `POST /v1/turn`, media type
+`application/x-capnp-packed`. A `Turn` contains a prompt up to 32 KiB and an optional list of image bytes.
+A `Reply` returns output, success and working directory. No TCP fallback
+is used for native remote calls. Check history before retrying interrupted
+commands as the server might already have run them.
+
+## Album and logs
+
+**Album** is wallet-wide across providers. Files stream to the host, up to
+8 GiB per upload. Images, video, PDF, other binary files and large books
+use GUID filenames under `~/.supercode/user/<wallet>/files/`. The adjacent
+`album.db` holds names, MIME types, sizes, hashtags, a contentless FTS5
+index of UTF-8 text and small text bodies (up to 1 MiB). Search by filename,
+tags or indexed words. Byte ranges support video seeking. Playback depends
+on browser codecs. PDF and scanned pages have no OCR. Both album and history
+databases use transactional schema migrations with SQLite user_version.
+Back up the entire directory before upgrading. File extraction during
+migration can require extra space. Stop older servers before upgrading.
+
+**Logs** displays the latest operational events from the private
+`~/.supercode/logs/events.jsonl` file. Rust tracing records fixed event types,
+timestamps, numeric outcomes and durations. Inputs, raw errors, credentials,
+command bodies, SSH frames and model responses are excluded. Coding history,
+notes, uploaded files and model context are separate and retain content you
+submit. Never put passwords or recovery phrases in prompts, commands or notes.
+Monitor disk usage and archive logs while the server is stopped.
+
+## Library
+
+Dashboard shows counts, storage and session activity. Library searches
+prompts, responses, Bash calls, output, notes, captions, and UTF-8 text.
+Upload a file up to 8 MiB. Binary files and text over 1 MiB are stored
+under the provider's files directory. Large library text uses an 8192-character
+search preview. Use Album to index long books. There is no image OCR.
+
+```bash
+supercode store --caption '#design landing page' screen.png
+supercode search '#design'
+supercode search --all '#design landing'
+supercode search --all --provider openai --id 42
+supercode search --all --provider openai --id 42 --tags '#design #approved'
+supercode search --all --provider openai --id 42 --output restored.png
+```
+
+`/search TERMS` searches the current project and provider. `/library TERMS`
+or **All projects** searches all provider databases. Results include their
+project and provider. IDs are local to each provider database. Text uses
+FTS5 word prefixes. Hashtags match whole labels. Use space-separated
+hashtags in text or add them manually on a record. Changing manual tags
+leaves embedded tags intact. The agent uses these same commands through
+Bash. Cross-project results can become context for the active provider.
+
+## Memory and the Bash loop
+
+```bash
+supercode memory plan 'Run tests before changing the parser'
+supercode memory plan
+supercode memory
+```
+
+Use `memory --local` for the Ollama database. In the console use
+`/memory` or the Notes tab. Notes are arbitrary text scoped by
+project directory and provider. The browser accepts up to 12 MiB per request.
+The first 16,000 characters of serialized notes go to the model. The agent
+can read or save more through `"$SUPERCODE" memory` in Bash. Keep secrets out.
+
+- Bash is the only model tool. Each call returns status and output for the
+  next iteration. The model is instructed to inspect project instructions,
+  plan, act, test, and record progress. Recent turns are retained and older
+  tool results shortened on the wire. This is not a hard token budget.
+- OpenAI Responses uses JSON with `store: false`. A three-second HTTP/3
+  probe selects QUIC or HTTPS over TCP. Transient 429/502/503/504 responses
+  retry up to three times. The Makefile sets the reqwest HTTP/3 build flag.
+- SQLite stores sessions, packed Cap’n Proto events and project notes in
+  `~/.supercode/history.db` for OpenAI, `~/.supercode/local/history.db` for Ollama or
+  `~/.supercode/<provider>/history.db` for the other services. Migrations
+  run transactionally on startup. Each turn appends timestamped JSONL
+  events beside the database. Resume rebuilds the transcript from SQLite.
+
+## Development
+
+Run `make` for help. Use Node 22+ and `npm ci` before testing.
+The browser bundles are checked in. Run `make web` after editing the bundle sources.
+
+- `make test` runs Rust unit tests, a mock model, disposable HTTP/3 and web
+  integration tests, schema migrations, credential checks and signal tests.
+- `SUPERCODE_TEST_LARGE=1 make test` adds a 500 MiB streamed upload and seek.
+- `TEST_WEBKIT=1 node scripts/test-ime.mjs` checks the xterm composition overlay
+  in Chrome and WebKit with simulated delayed SSH echo and CJK candidate events.
+- `make test-browser` uses local Chrome, Playwright and a disposable SSH
+  server to verify two browser contexts, fonts, Korean input, light mode,
+  session restore, approval prompts and a simulated screen capture.
+  The test uses temporary credentials and does not call paid model APIs.
+
+## License
+
+Supercode is licensed under the [Apache License, Version 2.0](LICENSE).
+Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
+[Motion and Three.js](web/MOTION-THREE-LICENSE.txt) retain their own licenses.

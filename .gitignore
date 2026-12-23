@@ -1,0 +1,14 @@
+# Local configuration and Supercode state
+.env
+.env.*
+!.env.example
+.supercode/
+.DS_Store
+
+# Private keys and local TLS files
+*.key
+*.pem
+*.p12
+*.pfx
+id_rsa
+id_ed25519

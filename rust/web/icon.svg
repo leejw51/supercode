@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+<defs><linearGradient id="night" x2=".75" y2="1"><stop stop-color="#193748"/><stop offset="1" stop-color="#070b18"/></linearGradient>
+<linearGradient id="signal" x2=".55" y2="1"><stop stop-color="#e5fff9"/><stop offset=".44" stop-color="#76ffce"/><stop offset="1" stop-color="#38c7ff"/></linearGradient></defs>
+<rect width="128" height="128" rx="27" fill="url(#night)"/>
+<path d="M95 28H51L24 55l17 17h31l-12 12H33L18 100h49l28-28-17-17H47l12-12h21z" fill="url(#signal)"/>
+<path d="M86 88h23l-5 12H75z" fill="#93fdda"/>
+</svg>

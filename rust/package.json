@@ -1,0 +1,28 @@
+{
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": {
+    "format": "prettier --plugin=prettier-plugin-sh --write --single-quote --no-semi --print-width 100 'web/*.{js,mjs,css,html}' '!web/*.bundle.*' 'scripts/*.{cjs,mjs,sh}' certs.sh",
+    "build": "esbuild web/signer.js web/terminal.js web/ui.js web/sparks.js --bundle --minify --outdir=web --entry-names=[name].bundle"
+  },
+  "dependencies": {
+    "@noble/curves": "2.0.1",
+    "@noble/hashes": "2.0.1",
+    "@noble/post-quantum": "0.5.4",
+    "@scure/bip32": "2.0.1",
+    "@scure/bip39": "2.0.1",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-unicode-graphemes": "0.4.0",
+    "@xterm/xterm": "6.0.0",
+    "motion": "15.0.3",
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.3",
+    "playwright": "1.65.1",
+    "prettier": "3.7.4",
+    "prettier-plugin-sh": "0.18.0",
+    "ssh2": "2.0.0"
+  }
+}

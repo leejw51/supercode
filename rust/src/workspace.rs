@@ -1,0 +1,433 @@
+// Only verified addresses are used to choose a directory. Never accept a path from the client.
+use crate::{Provider, remote::Agent, store::Session};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap, fs, io::Write, os::unix::fs::DirBuilderExt, path::PathBuf, sync::Arc,
+};
+use tokio::sync::Mutex;
+
+#[derive(Clone)]
+pub struct Workspace {
+    pub address: String,
+    pub(crate) dir: PathBuf,
+}
+impl Workspace {
+    pub fn new(owner: alloy_primitives::Address) -> Result<Self> {
+        let address = format!("{owner:#x}");
+        let dir = std::env::home_dir()
+            .context("HOME")?
+            .join(".supercode/user")
+            .join(&address);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        Ok(Self { address, dir })
+    }
+    fn read(&self, file: &str) -> Result<Vec<Value>> {
+        let path = self.dir.join(file);
+        if !path.try_exists()? {
+            return Ok(vec![]);
+        }
+        Ok(fs::read_to_string(path)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<serde_json::Result<_>>()?)
+    }
+    fn edit(
+        &self,
+        file: &str,
+        f: impl FnOnce(&mut Vec<Value>) -> Result<()>,
+    ) -> Result<Vec<Value>> {
+        let lock = fs::File::open(&self.dir)?;
+        lock.lock()?;
+        let mut rows = self.read(file)?;
+        f(&mut rows)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
+        for row in &rows {
+            writeln!(tmp, "{row}")?
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(self.dir.join(file))?;
+        Ok(rows)
+    }
+    pub fn vault(&self, v: &Value) -> Result<Value> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        if v["action"] == "vault-list" {
+            return Ok(json!({"entries":self.read("vault.jsonl")?}));
+        }
+        let slot = v["slot"].as_str().context("missing slot")?;
+        ensure!(
+            slot.len() == 64 && slot.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid vault slot"
+        );
+        let file = "vault.jsonl";
+        if v["action"] == "vault-read" {
+            let entry = self.read(file)?.into_iter().find(|r| r["slot"] == slot);
+            return Ok(json!({"entry":entry}));
+        }
+        let mut result = Value::Null;
+        self.edit(file,|rows|{
+            let old=rows.iter().position(|r|r["slot"]==slot);
+            ensure!(old.map(|i|&rows[i]["version"]).unwrap_or(&Value::Null)==&v["version"],"vault changed, reopen SSH");
+            if let Some(i)=old{ rows.remove(i); }
+            if v["action"]=="vault-write"{
+                ensure!(rows.len()<2048,"vault full");
+                let field=|key:&str,min:usize,max:usize|->Result<&str>{
+                    let value=v[key].as_str().context("invalid vault entry")?;
+                    ensure!(value.len()<=max.div_ceil(3)*4 && (min..=max).contains(&STANDARD.decode(value)?.len()),"invalid encrypted field");
+                    Ok(value)
+                };
+                result=json!({"slot":slot,"format":1,"version":format!("{:032x}",rand::random::<u128>()),
+                    "wrapped":field("wrapped",40,40)?,"iv":field("iv",12,12)?,"ciphertext":field("ciphertext",17,4112)?});
+                rows.push(result.clone());
+            }else{ensure!(v["action"]=="vault-delete","invalid request")}
+            Ok(())
+        })?;
+        Ok(json!({"entry":result}))
+    }
+    pub fn ssh(&self, v: &Value) -> Result<Value> {
+        let action = v["action"].as_str().context("action")?;
+        if action == "ssh-view" {
+            let open = v["open"] == true;
+            self.edit("view.jsonl", |rows| {
+                *rows = vec![json!({"ssh":open})];
+                Ok(())
+            })?;
+            return Ok(json!({}));
+        }
+        let file = if action.contains("favorite") {
+            "ssh-favorites.jsonl"
+        } else {
+            "ssh-tabs.jsonl"
+        };
+        let rows = if matches!(action, "favorites" | "tabs") {
+            self.read(file)?
+        } else {
+            self.edit(file,|rows|{
+                let id=v["id"].as_str().unwrap_or("");
+                if action=="tab-folder"{
+                    let cwd=v["cwd"].as_str().context("missing path")?;
+                    ensure!(cwd.starts_with('/')&&cwd.len()<=4096&&!cwd.chars().any(char::is_control),"invalid remote folder");
+                    rows.iter_mut().find(|r|r["id"]==id).context("unknown tab")?["cwd"]=json!(cwd);
+                }else if action=="rename-tab"{
+                    let label=v["label"].as_str().context("label")?.trim();
+                    ensure!(!label.is_empty()&&label.chars().count()<=64&&!label.chars().any(char::is_control),"invalid name");
+                    rows.iter_mut().find(|r|r["id"]==id).context("unknown tab")?["label"]=json!(label);
+                }else if matches!(action,"unfavorite"|"close-tab"|"select-tab"){
+                    let i=rows.iter().position(|r|r["id"]==id).context("unknown connection")?;
+                    let row=rows.remove(i);
+                    if action=="select-tab"{rows.insert(0,row)}
+                }else{
+                    ensure!(matches!(action,"favorite"|"open-tab"),"unknown action");
+                    crate::ssh::command(v)?;
+                    let label=v["label"].as_str().unwrap_or("").trim();
+                    ensure!(label.chars().count()<=64&&!label.chars().any(char::is_control),"invalid label");
+                    let mut item=json!({"id":format!("{:032x}",rand::random::<u128>()),"host":v["host"],"port":v["port"],"user":v["user"],"label":label});
+                    if action=="open-tab" && v["admin"]==true{item["admin"]=json!(true);}
+                    if action=="favorite" && let Some(i)=rows.iter().position(|r|r["host"]==v["host"] && r["user"]==v["user"] && r["port"]==v["port"]){
+                            item["id"]=rows.remove(i)["id"].clone();
+                    }
+                    ensure!(rows.len()<if action=="favorite"{256}else{32},"connection list full");
+                    rows.insert(0,item)
+                }
+                Ok(())
+            })?
+        };
+        let restore = action == "tabs"
+            && self
+                .read("view.jsonl")?
+                .first()
+                .is_some_and(|v| v["ssh"] == true);
+        Ok(json!({"rows":rows,"restore":restore}))
+    }
+    fn sessions(&self, p: Provider, cwd: &str) -> Result<Vec<Value>> {
+        Ok(self
+            .read("sessions.jsonl")?
+            .into_iter()
+            .filter(|v| v["provider"] == p.name() && v["cwd"] == cwd)
+            .collect())
+    }
+    fn select(
+        &self,
+        p: Provider,
+        cwd: &str,
+        id: i64,
+        title: Option<&str>,
+        base: Option<&str>,
+    ) -> Result<()> {
+        self.edit("sessions.jsonl", |rows| {
+            let mut entry = if let Some(i) = rows
+                .iter()
+                .position(|v| v["provider"] == p.name() && v["cwd"] == cwd && v["id"] == id)
+            {
+                rows.remove(i)
+            } else {
+                json!({"id":id,"provider":p.name(),"cwd":cwd,"title":format!("Session {id}")})
+            };
+            if let Some(t) = title {
+                let t = t.trim();
+                ensure!(
+                    !t.is_empty() && t.chars().count() <= 80 && !t.chars().any(char::is_control),
+                    "invalid session name"
+                );
+                entry["title"] = json!(t)
+            }
+            if let Some(path) = base {
+                entry["base"] = json!(path)
+            }
+            if entry.get("base").is_none() {
+                entry["base"] = json!(cwd)
+            }
+            rows.insert(0, entry);
+            Ok(())
+        })?;
+        Ok(())
+    }
+}
+
+pub type Live = Arc<Mutex<Agent>>;
+pub struct Hub {
+    pub provider: Provider,
+    pub active: i64,
+    cwd: String,
+    local_base: String,
+    owner: Option<Workspace>,
+    agents: HashMap<i64, Live>,
+}
+impl Hub {
+    pub fn new(session: Session, provider: Provider) -> Self {
+        let mut hub = Self {
+            active: session.id,
+            cwd: session.library.cwd.clone(),
+            local_base: session.library.cwd.clone(),
+            provider,
+            owner: None,
+            agents: HashMap::new(),
+        };
+        hub.insert(session);
+        hub
+    }
+    fn insert(&mut self, session: Session) {
+        // Persisted idle sessions can be reopened by ID without retaining their image buffers.
+        if self.agents.len() >= 8 {
+            self.agents.retain(|id, agent| {
+                *id == self.active || Arc::strong_count(agent) > 1 || agent.try_lock().is_err()
+            });
+        }
+        self.agents.insert(
+            session.id,
+            Arc::new(Mutex::new(Agent {
+                session,
+                provider: self.provider,
+                api: None,
+            })),
+        );
+    }
+    pub fn attached(&self) -> bool {
+        self.owner.is_some()
+    }
+    pub fn attach(&mut self, owner: Workspace) -> Result<()> {
+        let mut guard = self.current()?.try_lock_owned().context("agent busy")?;
+        guard.session.library.cwd = owner
+            .sessions(self.provider, &self.cwd)?
+            .iter()
+            .find(|r| r["id"] == self.active)
+            .and_then(|r| r["base"].as_str())
+            .unwrap_or(&self.local_base)
+            .to_string();
+        guard.session.bind_transcript(&owner.dir, self.provider)?;
+        owner.select(
+            self.provider,
+            &self.cwd,
+            self.active,
+            None,
+            Some(&guard.session.library.cwd),
+        )?;
+        drop(guard);
+        self.owner = Some(owner);
+        Ok(())
+    }
+    pub fn restore(owner: &Workspace, p: Provider) -> Result<Option<Session>> {
+        let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
+        let sessions = owner.sessions(p, &cwd)?;
+        let Some(first) = sessions.first() else {
+            return Ok(None);
+        };
+        Ok(Some(Session::by_id(
+            crate::directory(p)?,
+            &cwd,
+            first["id"].as_i64().context("invalid session")?,
+        )?))
+    }
+    fn owner(&self) -> Result<&Workspace> {
+        self.owner.as_ref().context("set up an owner first")
+    }
+    fn list(&self) -> Result<Vec<Value>> {
+        let mut rows = self.owner()?.sessions(self.provider, &self.cwd)?;
+        for row in &mut rows {
+            let id = row["id"].as_i64().context("session id")?;
+            row["busy"] = json!(self.agents.get(&id).is_some_and(|a| a.try_lock().is_err()));
+        }
+        Ok(rows)
+    }
+    pub fn base(&self, id: i64) -> Result<String> {
+        if !self.attached() && id == self.active {
+            return Ok(self.local_base.clone());
+        }
+        let rows = self.list()?;
+        let row = rows
+            .iter()
+            .find(|r| r["id"] == id)
+            .context("unknown session")?;
+        Ok(row["base"].as_str().unwrap_or(&self.cwd).to_string())
+    }
+    pub fn snapshot(&self) -> Result<Value> {
+        Ok(
+            json!({"active":self.active,"sessions":self.list()?,"wallet":self.owner()?.address,"provider":self.provider.name(),"cwd":self.base(self.active)?,"model":self.provider.model()}),
+        )
+    }
+    pub fn current(&self) -> Result<Live> {
+        self.agents
+            .get(&self.active)
+            .cloned()
+            .context("missing active session")
+    }
+    pub fn get(&mut self, id: i64) -> Result<Live> {
+        if let Some(a) = self.agents.get(&id) {
+            return Ok(a.clone());
+        }
+        ensure!(
+            self.list()?.iter().any(|v| v["id"] == id),
+            "unknown session"
+        );
+        let mut session = Session::by_id(crate::directory(self.provider)?, &self.cwd, id)?;
+        session.library.cwd = self.base(id)?;
+        session.bind_transcript(&self.owner()?.dir, self.provider)?;
+        self.insert(session);
+        Ok(self.agents[&id].clone())
+    }
+    pub fn choose(
+        &mut self,
+        id: Option<i64>,
+        title: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<Value> {
+        let owner = self.owner()?.clone();
+        let original = self.base(id.unwrap_or(self.active))?;
+        let base = if let Some(path) = path {
+            crate::project::workspace_dir(&original, path)?
+        } else {
+            original.clone()
+        };
+        let id = if let Some(id) = id {
+            self.get(id)?;
+            id
+        } else {
+            let mut s = crate::session(self.provider, false)?;
+            s.bind_transcript(&owner.dir, self.provider)?;
+            let id = s.id;
+            self.insert(s);
+            id
+        };
+        let mut agent = self.agents[&id].try_lock().ok();
+        ensure!(
+            agent.is_some() || base == original,
+            "wait for the running task to finish"
+        );
+        owner.select(self.provider, &self.cwd, id, title, Some(&base))?;
+        if let Some(agent) = agent.as_mut() {
+            agent.session.library.cwd = base;
+        }
+        drop(agent);
+        self.active = id;
+        self.snapshot()
+    }
+    pub fn master(&mut self) -> Result<Value> {
+        if let Some(row) = self.list()?.into_iter().find(|row| row["master"] == true) {
+            return self.choose(
+                Some(row["id"].as_i64().context("invalid master")?),
+                None,
+                None,
+            );
+        }
+        self.choose(None, Some("Master"), Some(&self.cwd.clone()))?;
+        self.owner()?.edit("sessions.jsonl", |rows| {
+            let row = rows
+                .iter_mut()
+                .find(|r| {
+                    r["id"] == self.active
+                        && r["provider"] == self.provider.name()
+                        && r["cwd"] == self.cwd
+                })
+                .context("master session")?;
+            row["master"] = json!(true);
+            Ok(())
+        })?;
+        self.snapshot()
+    }
+    pub fn configure(&mut self, p: Provider, v: &Value) -> Result<()> {
+        if p == self.provider {
+            return p.save(v);
+        }
+        ensure!(
+            self.agents
+                .values()
+                .all(|a| Arc::strong_count(a) == 1 && a.try_lock().is_ok()),
+            "wait for active sessions to finish"
+        );
+        let owner = self.owner()?.clone();
+        let mut s = if let Some(s) = Self::restore(&owner, p)? {
+            s
+        } else {
+            crate::session(p, false)?
+        };
+        s.library.cwd = owner
+            .sessions(p, &self.cwd)?
+            .iter()
+            .find(|r| r["id"] == s.id)
+            .and_then(|r| r["base"].as_str())
+            .unwrap_or(&self.cwd)
+            .to_string();
+        s.bind_transcript(&owner.dir, p)?;
+        p.save(v)?;
+        owner.select(p, &self.cwd, s.id, None, None)?;
+        self.agents.clear();
+        self.provider = p;
+        self.active = s.id;
+        self.insert(s);
+        Ok(())
+    }
+    pub fn route(&mut self, input: &str, session: i64) -> Result<Option<String>> {
+        if let Some(path) = crate::project::cd(input) {
+            let base = crate::project::workspace_dir(&self.base(session)?, &path)?;
+            if self.attached() {
+                self.choose(Some(session), None, Some(&base))?;
+            } else {
+                self.current()?.try_lock_owned()?.session.library.cwd = base.clone();
+                self.local_base = base.clone();
+            }
+            return Ok(Some(base));
+        }
+        let state = if input == "/master" {
+            self.master()?
+        } else if input == "/sessions" {
+            self.snapshot()?
+        } else if let Some(title) = input.strip_prefix("/rename ") {
+            self.choose(Some(session), Some(title), None)?
+        } else if input == "/new" {
+            self.choose(None, None, None)?
+        } else if let Some(title) = input.strip_prefix("/new ") {
+            self.choose(None, Some(title), None)?
+        } else if let Some(id) = input.strip_prefix("/switch ") {
+            self.choose(Some(id.trim().parse()?), None, None)?
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(
+            serde_json::to_string_pretty(&state["sessions"])?
+                + &format!("\nActive session #{}", self.active),
+        ))
+    }
+}

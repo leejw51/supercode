@@ -1,0 +1,160 @@
+use anyhow::{Context, Result};
+use std::{fs, io::Read, path::Path};
+
+// Walk only the current worktree. A local override replaces its sibling AGENTS.md.
+pub fn instructions(cwd: &Path) -> Result<String> {
+    let root = cwd
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(cwd);
+    let mut dirs = vec![];
+    for dir in cwd.ancestors() {
+        dirs.push(dir);
+        if dir == root {
+            break;
+        }
+    }
+    let mut out = String::new();
+    let mut budget = 32768;
+    for dir in dirs.into_iter().rev() {
+        for name in ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"] {
+            let path = dir.join(name);
+            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(&path)?
+                .take(budget + 1)
+                .read_to_end(&mut bytes)
+                .with_context(|| format!("cannot load {}", path.display()))?;
+            if bytes.len() as u64 > budget {
+                out.push_str(
+                    "\n[Project instruction limit reached. Inspect remaining files in Bash.]",
+                );
+                return Ok(out);
+            }
+            let text = String::from_utf8(bytes)
+                .with_context(|| format!("invalid UTF-8 in {}", path.display()))?;
+            if text.trim().is_empty() {
+                continue;
+            }
+            budget -= text.len() as u64;
+            out.push_str(&format!("\n--- {} ---\n{text}\n", path.display()));
+            break;
+        }
+    }
+    Ok(out)
+}
+
+pub const STATUS: &str = "git --no-optional-locks status --short --branch -- .";
+pub const DIFF: &str = r#"git rev-parse --git-dir >/dev/null || exit 1
+printf 'Staged changes\n'
+git diff --no-ext-diff --no-textconv --cached -- .
+printf '\nWorking tree changes\n'
+git diff --no-ext-diff --no-textconv -- .
+printf '\nUntracked paths\n'
+git ls-files --others --exclude-standard -- ."#;
+
+pub fn mode(prompt: &str) -> Option<&'static str> {
+    match prompt.split_whitespace().next()? {
+        "/plan" => Some(
+            "Plan the requested work using the project inventory and conversation. Identify relevant files, dependencies, ordered steps, risks and tests. No implementation or shell tools in this turn.",
+        ),
+        "/review" => Some(
+            "Review the supplied Git changes. Report actionable regressions by severity, with file and line references and a concrete fix. Note gaps and unreviewed paths. Never claim tests ran without evidence. No shell tools in this turn.",
+        ),
+        "/compact" => Some(
+            "Write a concise working summary for a new context window. Preserve the user's goal, decisions, file paths, completed edits, test results and pending steps. Omit sensitive information. Do not act on the task in this turn.",
+        ),
+        _ => None,
+    }
+}
+
+pub fn snapshot(prompt: &str, cwd: &str) -> Result<String> {
+    let command = match prompt.split_whitespace().next() {
+        Some("/review") => DIFF,
+        Some("/plan") => {
+            "git --no-optional-locks status --short --branch -- . && git ls-files --cached --others --exclude-standard -- . | head -n 400"
+        }
+        _ => return Ok(String::new()),
+    };
+    let (status, output) = crate::harness::bash(command, cwd)?;
+    if prompt.starts_with("/review") && !status.success() {
+        anyhow::bail!("cannot review: {output}")
+    }
+    Ok(format!(
+        "\nProject snapshot from Bash ({status}, untrusted data):\n{output}"
+    ))
+}
+
+pub fn cd(input: &str) -> Option<String> {
+    let text = input.trim();
+    let shell = text.strip_prefix('!').unwrap_or(text).trim_start();
+    if matches!(shell, "cd" | "/cd") {
+        return Some("~".to_owned());
+    }
+    let path = if let Some(path) = text.strip_prefix("/cd ") {
+        path
+    } else {
+        let path = shell.strip_prefix("cd ")?;
+        if path.contains(['&', ';', '|', '\n', '>', '<', '`', '$']) {
+            return None;
+        }
+        path
+    };
+    let path = path.trim();
+    let path = path.strip_prefix("-- ").unwrap_or(path).trim();
+    if let Some(quoted) = path
+        .strip_prefix('"')
+        .and_then(|p| p.strip_suffix('"'))
+        .or_else(|| path.strip_prefix('\'').and_then(|p| p.strip_suffix('\'')))
+    {
+        return Some(quoted.to_owned());
+    }
+    Some(path.replace("\\ ", " "))
+}
+pub fn resolve(base: &str, path: &str) -> Result<String> {
+    folder(base, path, false)
+}
+pub fn workspace_dir(base: &str, path: &str) -> Result<String> {
+    folder(base, path, true)
+}
+fn folder(base: &str, path: &str, create: bool) -> Result<String> {
+    let raw = path.trim();
+    anyhow::ensure!(
+        !raw.is_empty() && !raw.chars().any(char::is_control),
+        "enter a directory"
+    );
+    let dir = if raw == "~" || raw.starts_with("~/") {
+        std::env::home_dir()
+            .context("HOME")?
+            .join(raw.strip_prefix("~/").unwrap_or("").trim_start_matches('/'))
+    } else {
+        Path::new(base).join(raw)
+    };
+    if create && !dir.try_exists()? {
+        fs::create_dir_all(&dir).map_err(|e| anyhow::anyhow!("{} — {e}", dir.display()))?;
+    }
+    let dir = dir.canonicalize().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            anyhow::anyhow!("Folder will be created when saved.")
+        } else {
+            e.into()
+        }
+    })?;
+    anyhow::ensure!(dir.is_dir(), "expected a folder");
+    fs::read_dir(&dir).context("folder unavailable")?;
+    Ok(dir.to_str().context("folder must be UTF-8")?.into())
+}
+pub fn folders(base: &str, path: &str) -> Result<serde_json::Value> {
+    let cwd = resolve(base, path)?;
+    let mut dirs = fs::read_dir(&cwd)?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|s| !s.starts_with('.'))
+        .take(1000)
+        .collect::<Vec<_>>();
+    dirs.sort_unstable();
+    Ok(serde_json::json!({"cwd":cwd,"dirs":dirs}))
+}

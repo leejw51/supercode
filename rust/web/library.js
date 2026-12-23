@@ -1,0 +1,242 @@
+'use strict'
+let all = false
+function scope(global) {
+  all = global
+  $('here').classList.toggle('active', !all)
+  $('everywhere').classList.toggle('active', all)
+}
+for (const name of ['here', 'everywhere'])
+  bind(name, async () => {
+    scope(name === 'everywhere')
+    $('sessionId').value = ''
+    await search()
+  })
+const kinds = {
+  prompt: 'Prompts',
+  answer: 'Answers',
+  command: 'Commands',
+  output: 'Output',
+  note: 'Notes',
+  text: 'Text files',
+  image: 'Images',
+  file: 'Other files',
+}
+for (const [code, title] of Object.entries(kinds)) $('kind').add(new Option(title, code))
+const date = (t) =>
+  new Date(t * 1000).toLocaleString(document.documentElement.lang, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+const size = (b) =>
+  b < 1024
+    ? b + ' B'
+    : b < 1048576
+      ? (b / 1024).toFixed(1) + ' KiB'
+      : (b / 1048576).toFixed(1) + ' MiB'
+const sum = (group) => Object.values(group).reduce((a, b) => a + b, 0)
+function element(tag, text, cls) {
+  const el = document.createElement(tag)
+  el.textContent = text
+  if (cls) el.className = cls
+  return el
+}
+function actionButton(cls, fn) {
+  const button = element('button', '', cls)
+  button.onclick = () => fn().catch(warn)
+  return button
+}
+function renderRows(target, rows) {
+  const list = $(target)
+  list.replaceChildren()
+  if (!rows.length)
+    list.append(
+      element(
+        'p',
+        target === 'hits'
+          ? 'No matches. Change the search or reset filters.'
+          : 'Run a command, save a note or add a file to get started.',
+        'empty',
+      ),
+    )
+  for (const r of rows) {
+    const button = actionButton('record', () => inspect(r.id, r.provider))
+    const info = element('span', '', 'recordText')
+    const primary = ['prompt', 'answer', 'command', 'output'].includes(r.kind) ? r.preview : r.title
+    if (r.provider) info.append(element('small', names[r.provider] + ' · ' + r.project))
+    info.append(
+      element('strong', primary || r.title),
+      element(
+        'small',
+        '#' +
+          r.id +
+          ' · ' +
+          size(r.bytes) +
+          (r.session ? ' · Session ' + r.session : '') +
+          (r.title === primary && r.preview ? ' · ' + r.preview : ''),
+      ),
+    )
+    if (r.tags || r.hashtags)
+      info.append(element('small', [r.tags, r.hashtags].join(' '), 'tagLine'))
+    button.append(
+      element('span', kinds[r.kind] || r.kind, 'badge ' + r.kind),
+      info,
+      element('time', date(r.time)),
+    )
+    list.append(button)
+  }
+}
+async function dashboard() {
+  tab('overview')
+  const [stats, latest] = await Promise.all([api('dashboard'), api('search', { limit: 5 })])
+  $('metrics').replaceChildren()
+  for (const [label, value, kind] of [
+    ['Sessions', stats.sessions],
+    ['Records', sum(stats.counts), ''],
+    ['Images', stats.counts.image || 0, 'image'],
+    ['Content size', size(sum(stats.sizes))],
+  ]) {
+    const card =
+      kind === undefined ? element('div', '', 'metric') : actionButton('metric', () => browse(kind))
+    card.append(element('span', label), element('strong', value.toLocaleString()))
+    $('metrics').append(card)
+  }
+  const dist = $('distribution')
+  dist.replaceChildren()
+  for (const [kind, count] of Object.entries(stats.counts).sort((a, b) => b[1] - a[1])) {
+    const b = actionButton('bar', () => browse(kind))
+    const meter = document.createElement('progress')
+    meter.max = sum(stats.counts)
+    meter.value = count
+    b.append(element('span', kinds[kind]), meter, element('span', count))
+    dist.append(b)
+  }
+  if (!dist.childElementCount) dist.append(element('p', 'No records yet.'))
+  $('recent').replaceChildren()
+  for (const r of stats.recent) {
+    const b = actionButton('session', () => browse('', r.id))
+    b.append(
+      element('strong', r.title || 'Session ' + r.id),
+      element('small', '#' + r.id + ' · ' + r.count + ' · ' + date(r.time)),
+    )
+    $('recent').append(b)
+  }
+  if (!stats.sessions) $('recent').append(element('p', 'Start a conversation to see it here.'))
+  renderRows('latest', latest.rows)
+  window.revealMetrics()
+}
+const pageSize = 15
+let offset = 0,
+  request = 0,
+  debounce
+async function search(start = 0) {
+  const current = ++request
+  const data = await api('search', {
+    all,
+    q: $('query').value.trim(),
+    kind: $('kind').value,
+    session: Number($('sessionId').value) || null,
+    limit: pageSize,
+    offset: start,
+  })
+  if (current !== request) return
+  offset = start
+  $('range').textContent = data.total
+    ? start + 1 + '–' + (start + data.rows.length) + ' / ' + data.total
+    : '0'
+  $('prev').disabled = !start
+  $('next').disabled = start + pageSize >= data.total
+  renderRows('hits', data.rows)
+  $('browser').scrollTop = 0
+}
+function browse(kind = '', session = '') {
+  scope(false)
+  tab('records')
+  $('kind').value = kind
+  $('sessionId').value = session
+  $('query').value = ''
+  return search()
+}
+async function inspect(id, provider) {
+  const ref = { id, provider, all: !!provider }
+  const r = await api('record', ref)
+  $('tags').value = r.tags
+  bind('tagRecord', async () => {
+    await api('tag', { ...ref, tags: $('tags').value })
+    $('inspect').close()
+    if (!$('browser').hidden) await search(offset)
+    else await dashboard()
+  })
+  $('detailTitle').textContent = r.title
+  $('detailMeta').textContent =
+    '#' +
+    id +
+    ' · ' +
+    r.kind +
+    ' · ' +
+    new Date(r.time * 1000).toLocaleString() +
+    (r.session ? ' · Session ' + r.session : '')
+  const box = $('detailBody')
+  box.replaceChildren()
+  if (r.kind === 'image') {
+    const img = new Image()
+    img.src = 'data:' + r.mime + ';base64,' + r.data
+    img.alt = r.title
+    box.append(img)
+  }
+  if (r.body) box.append(element('pre', r.body))
+  $('sessionLink').hidden = !r.session || !!provider
+  $('sessionLink').onclick = () => {
+    $('inspect').close()
+    browse('', r.session).catch(warn)
+  }
+  $('download').onclick = () => {
+    const bytes = r.data === null ? r.body : Uint8Array.from(atob(r.data), (x) => x.charCodeAt(0))
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download =
+      r.data === null
+        ? 'record-' + id + '.txt'
+        : r.session
+          ? 'image-' + id + '.' + r.mime.split('/')[1]
+          : r.title
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 10000)
+  }
+  $('inspect').showModal()
+}
+bind('overview', dashboard)
+bind('reloadStats', dashboard)
+bind('records', () => browse())
+bind('allRecords', () => browse())
+bind('resetQuery', () => browse())
+$('prev').onclick = () => search(Math.max(0, offset - pageSize)).catch(warn)
+$('next').onclick = () => search(offset + pageSize).catch(warn)
+for (const id of ['query', 'kind', 'sessionId'])
+  $(id).oninput = () => {
+    clearTimeout(debounce)
+    debounce = setTimeout(() => search().catch(warn), 180)
+  }
+$('closeDetail').onclick = () => $('inspect').close()
+$('addFile').onclick = () => {
+  $('uploadError').textContent = ''
+  $('upload').showModal()
+}
+$('cancelUpload').onclick = () => $('upload').close()
+bind('saveFile', async () => {
+  const file = $('asset').files[0]
+  if (!file || file.size > 8388608) throw Error('Select a file up to 8 MiB.')
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result.split(',')[1])
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+  await api('upload', { name: file.name, caption: $('caption').value, data })
+  $('asset').value = ''
+  $('caption').value = ''
+  $('upload').close()
+  await browse()
+})

@@ -1,0 +1,426 @@
+const { chromium } = require('playwright')
+const fs = require('node:fs')
+const assert = require('node:assert')
+;(async () => {
+  const browser =
+    process.env.BROWSER_CHANNEL === 'webkit'
+      ? await require('playwright').webkit.launch()
+      : await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome', headless: true })
+  try {
+    const ctx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 390, height: 844 },
+    })
+    const p = await ctx.newPage()
+    const errors = []
+    p.on('pageerror', (e) => errors.push(e.message))
+    const webkit = browser.browserType().name() === 'webkit'
+    p.setDefaultTimeout(webkit ? 20000 : 8000)
+    await p.goto('https://127.0.0.1:18845')
+    await p.waitForSelector('#login')
+    let { generateMnemonic } = await import(process.cwd() + '/node_modules/@scure/bip39/index.js')
+    let { wordlist } = await import(
+      process.cwd() + '/node_modules/@scure/bip39/wordlists/english.js'
+    )
+    const words = generateMnemonic(wordlist)
+    const code = fs
+      .readFileSync(
+        fs
+          .readFileSync(process.env.HOME + '/server.log', 'utf8')
+          .match(/Owner setup file: (.+)/)[1],
+        'utf8',
+      )
+      .trim()
+    let proof
+    p.on('request', (r) => {
+      if (r.postData()?.includes(words)) throw Error('unexpected secret')
+      if (r.url().endsWith('/api') && r.postDataJSON?.()?.action === 'login')
+        proof = r.postDataJSON()
+    })
+    await p.click('#generate')
+    assert.equal((await p.textContent('#phrase')).split(' ').length, 24)
+    await p.fill('#code', code)
+    await p.fill('#words', words)
+    await p.click('#unlock')
+    await p.waitForSelector('#desk')
+    assert.equal(
+      await p.evaluate(
+        async (proof) =>
+          (
+            await fetch('/api', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(proof),
+            })
+          ).status,
+        proof,
+      ),
+      401,
+    )
+    assert((await p.textContent('#log')).includes('demo.txt'))
+
+    if (!webkit) {
+      await p.click('#modelQuick')
+      await p.fill('#secret', 'test-replacement')
+      await p.click('#replaceKey')
+      await p.waitForSelector('#keySaved')
+      await p.click('#webChoose')
+      assert.equal(await p.locator('#webFont option').count(), 53)
+      const missing = await p.evaluate(async () => {
+        const missing = []
+        for (const opt of document.querySelectorAll('#webFont option')) {
+          if (!opt.value) continue
+          try {
+            if (!(await document.fonts.load('16px "' + opt.value + '"', 'W한')).length)
+              missing.push(opt.value)
+          } catch {
+            missing.push(opt.value)
+          }
+        }
+        return missing
+      })
+      assert.deepEqual(missing, [])
+      console.log('PASS all fonts')
+      await p.selectOption('#webFont', 'Nanum Gothic')
+      await p.click('#webSave')
+      await p.click('#providers button:has-text("Ollama")')
+      await p.route('**/api', (route) =>
+        route.request().postDataJSON().action === 'models'
+          ? route.fulfill({ json: { models: ['qwen3:1.7b', 'test-model'] } })
+          : route.continue(),
+      )
+      await p.click('#loadModels')
+      await p.waitForSelector('#models')
+      await p.unroute('**/api')
+      await p.selectOption('#models', 'qwen3:1.7b')
+      assert.equal(await p.inputValue('#model'), 'qwen3:1.7b')
+      await p.click('#logs')
+      await p.waitForSelector('.event')
+      console.log('PASS PWA', await p.textContent('#protocol'), 'key, font, models, logs')
+      await p.click('#notes')
+      await p.fill('#name', 'Notes')
+      await p.fill('#noteTags', '한글, #東京')
+      await p.fill('#body', 'Test')
+      await p.click('#save')
+      await p.click('#list button:has-text("#東京")')
+      assert((await p.inputValue('#noteTags')).includes('#한글'))
+      await p.click('#overview')
+      await p.waitForSelector('#metrics .metric')
+      await p.click('#records')
+      await p.waitForSelector('#hits button')
+      await p.click('#album')
+      await p.fill('#assetTags', '#자료')
+      await p.setInputFiles('#assetFiles', 'web/icon-192.png')
+      await p.waitForSelector('#tiles button')
+      await p.click('#tiles button')
+      await p.waitForFunction(() => document.querySelector('#assetView img')?.naturalWidth === 192)
+      await p.click('#closeAsset')
+      await p.click('#chat')
+      const image = fs.readFileSync('web/icon-192.png', 'base64')
+      let asked = false
+      await p.route('**/api', (route) => {
+        const body = route.request().postDataJSON()
+        if (body.action === 'capture') return route.fulfill({ json: { image } })
+        if (body.action === 'run' && body.input === 'check-screen') {
+          asked = body.images[0] === image
+          return route.fulfill({ json: { ok: true, output: 'test' } })
+        }
+        return route.continue()
+      })
+      await p.click('#capture')
+      await p.waitForSelector('#screenPreview')
+      await p.fill('#screenQuestion', 'check-screen')
+      await p.click('#askScreen')
+      for (let i = 0; i < 50 && !asked; i++) await p.waitForTimeout(100)
+      assert(asked)
+      await p.unroute('**/api')
+      console.log('PASS album and synthetic screen question')
+
+      await p.click('#newSession')
+      await p.fill('#sessionName', 'Network review')
+      await p.click('#confirmSession')
+      await p.waitForSelector('#sessions .chosen:text("Network review")')
+      await p.fill('#input', '!echo Coding-Test')
+      await p.click('#send')
+      await p.waitForSelector('.shell pre:text("Coding-Test")')
+      await p.click('#sessions button:last-child')
+      await p.waitForSelector('.shell pre:text("demo.txt")')
+      assert(!(await p.textContent('#log')).includes('Coding-Test'))
+      await p.click('#sessions button:first-child + button')
+      await p.waitForSelector('.shell pre:text("Coding-Test")')
+      await p.waitForTimeout(450)
+      console.log('PASS separate session histories')
+      await p.click('#cwdButton')
+      await p.waitForSelector('#folderParent')
+      await p.fill('#sessionName', 'Network review 2')
+      await p.fill('#baseFolder', '..')
+      await p.click('#confirmSession')
+      await p.waitForFunction(
+        () => document.querySelector('#cwdButton').title.endsWith('/project') === false,
+      )
+      await p.reload()
+      await p.waitForSelector('#sessions .chosen:text("Network review 2")')
+      await p.fill('#input', '!pwd')
+      await p.click('#send')
+      await p.waitForFunction(() =>
+        [...document.querySelectorAll('.shell pre')].some((el) =>
+          el.textContent.trim().endsWith(document.querySelector('#cwdButton').title),
+        ),
+      )
+      console.log('PASS renamed session + pwd')
+      await p.click('#changeFolder')
+      await p.fill('#baseFolder', 'missing/새 폴더')
+      await p.click('#confirmSession')
+      await p.waitForFunction(() =>
+        document.querySelector('#cwdButton').title.normalize().endsWith('/missing/새 폴더'),
+      )
+      await p.click('#master')
+      await p.waitForSelector('#team>div')
+      await p.fill('#input', '!echo MasterJob')
+      await p.click('#team>div:first-child button:last-child')
+      await p.waitForSelector('.agent pre:text("MasterJob")')
+      await p.click('#team>div:first-child button:first-child')
+      await p.waitForSelector('.shell pre:text("MasterJob")')
+      console.log('PASS master dispatch')
+    }
+    await p.click('#shell')
+    await p.click('#addHost')
+    await p.fill('#hostLabel', 'Build machine')
+    await p.check('#starHost')
+    await p.fill('#host', '127.0.0.1')
+    await p.fill('#sshUser', 'dev')
+    require('./mock-ssh.cjs').unref()
+    await p.fill('#port', '18849')
+    await p.click('#openHost')
+    await p.waitForTimeout(750)
+    await p.waitForSelector('#verifyHost:visible')
+    await p.click('#approvePrompt')
+    await p.waitForSelector('#rememberRow:visible')
+    await p.fill('#sshSecret', 'test-only-42')
+    await p.check('#rememberSSH')
+    await p.click('#approvePrompt')
+    const waitText = (text) =>
+      p.waitForFunction(
+        (t) =>
+          document
+            .querySelector('.terminalPanel:not([hidden]) .xterm-rows')
+            ?.textContent.includes(t),
+        text,
+      )
+    await waitText('Welcome to disposable')
+    await p.waitForSelector('#remotePath:text("/tmp/demo folder")')
+    await p.click('#renameTab')
+    await p.fill('#tabLabel', '한글 SSH')
+    await p.click('#hostNameForm .primary')
+    await p.click('#sshChoose')
+    await p.selectOption('#sshFont', 'GalmuriMono11')
+    await p.click('#sshSave')
+    await p.click('#theme')
+    await p.click('.terminalPanel:not([hidden]) .xterm-screen')
+    await p.keyboard.insertText('안녕하세요 🌐')
+    await waitText('한글 정상')
+    const area = p.locator('.terminalPanel:not([hidden]) .xterm-helper-textarea')
+    await area.focus()
+    if (browser.browserType().name() === 'chromium') {
+      const cdp = await ctx.newCDPSession(p)
+      for (const text of ['한', '글', '中文', '日本語', '하이']) {
+        for (const part of text === '하이'
+          ? ['ㅎ', '하', '항', '하이']
+          : [text[0] === '한' ? 'ㅎ' : text[0], text])
+          await cdp.send('Input.imeSetComposition', {
+            text: part,
+            selectionStart: part.length,
+            selectionEnd: part.length,
+          })
+        await cdp.send('Input.insertText', { text })
+      }
+    } else {
+      await area.evaluate(async (el) => {
+        for (const text of ['한', '글', '中文', '日本語', '하이']) {
+          for (const [type, data] of [
+            ['compositionstart', ''],
+            ['compositionupdate', text[0]],
+            ['compositionend', text],
+          ]) {
+            if (type === 'compositionend') el.value += text
+            el.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }))
+          }
+          el.dispatchEvent(
+            new InputEvent('input', {
+              data: text,
+              inputType: 'insertFromComposition',
+              bubbles: true,
+            }),
+          )
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        }
+      })
+    }
+    await area.press('Space')
+    // Verify replacement edits in the connected SSH panel, including a repeated
+    // final input event. The mock server checks the exact bytes before accepting.
+    await area.evaluate((el) => {
+      const prefix = el.value
+      for (const value of ['ㅎ', '하', '항', '하', '하이', '하이']) {
+        el.value = prefix + value
+        el.dispatchEvent(
+          new InputEvent('input', { inputType: 'insertText', data: value.at(-1), bubbles: true }),
+        )
+        const preview = el.closest('.xterm').querySelector('.composition-view.active')
+        if (preview?.textContent !== value) throw Error('Incorrect SSH composition preview')
+      }
+    })
+    await area.press('Space')
+    await p.click('#toggleIME')
+    await p.fill('#imeText', 'Español العربية हिन्दी 🌏')
+    await p.click('#imeInsert')
+    await waitText('Unicode OK')
+    await p.click('#toggleIME')
+    await area.focus()
+    await p.keyboard.press('Enter')
+    await p.waitForTimeout(200)
+    await p.keyboard.insertText('sudo su')
+    await p.keyboard.press('Enter')
+    await p.click('#loginForSudo')
+    await waitText('Approved login')
+    await area.focus()
+    await p.keyboard.type('a')
+    await waitText('Verified input')
+    await p.click('#favorites button:first-child')
+    await p.waitForSelector('#approvePrompt:text("Use saved password")')
+    await p.waitForTimeout(500)
+    assert(!(await p.evaluate(() => JSON.stringify(localStorage))).includes('test-only-42'))
+    assert.equal(await p.locator('.terminalPanel').count(), 2)
+    await p.click('#approvePrompt')
+    await waitText('Welcome to disposable')
+    await p.click('#connections .chip:first-child')
+    await waitText('Verified input')
+    await p.waitForTimeout(600)
+    assert(
+      await p.evaluate(() =>
+        [...document.querySelectorAll('.terminalPanel .xterm-rows')].every(
+          (x) => getComputedStyle(x).color === 'rgb(22, 39, 56)',
+        ),
+      ),
+    )
+    console.log('PASS two simultaneous SSH connections, manual and approved local password fill')
+    const other = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1200, height: 870 },
+    })
+    const q = await other.newPage()
+    q.setDefaultTimeout(webkit ? 20000 : 8000)
+    await q.goto('https://127.0.0.1:18845')
+    await q.fill('#words', words)
+    await q.click('#unlock')
+    await q.waitForSelector('#ssh:visible')
+    await q.waitForSelector('#connections .chip:has-text("한글 SSH")')
+    assert.equal(await q.locator('#connections .chip').count(), 2)
+    assert.equal(await q.locator('#favorites span').count(), 1)
+    await q.waitForFunction(() =>
+      document
+        .querySelector('.terminalPanel:not([hidden]) .xterm-rows')
+        ?.textContent.includes('Welcome to disposable'),
+    )
+    // Private WebKit contexts can reject IndexedDB CryptoKey persistence.
+    if (webkit) await q.waitForSelector('#vaultStatus:text("Vault unlocked")')
+    else
+      await q.waitForFunction(() =>
+        Object.keys(localStorage).some((k) => k.startsWith('supercode.vault.cache.')),
+      )
+    assert(!(await q.evaluate(() => JSON.stringify(localStorage).includes('test-only-42'))))
+    console.log('PASS cross device')
+    await q.click('#expand')
+    await q.waitForSelector('#ssh.expanded')
+    await q.click('#assist')
+    await q.click('#includeScreen')
+    assert((await q.inputValue('#excerpt')).includes('Welcome to disposable'))
+    await q.click('#closeAssist')
+    assert((await q.locator('#pty').boundingBox()).height > 710)
+    await q.click('#exitSSH')
+    await q.waitForSelector('#ssh:not(.expanded)')
+    for (let i = 0; i < 2; i++) {
+      const side = await q.locator('aside').boundingBox()
+      const panel = await q.locator('#ssh').boundingBox()
+      const mode = await q.getAttribute('html', 'data-layout')
+      assert(
+        mode === 'vertical'
+          ? side.y + side.height <= panel.y + 1
+          : side.x + side.width <= panel.x + 1,
+      )
+      await q.click('#layout')
+    }
+    await q.setViewportSize({ width: 1920, height: 980 })
+    if ((await q.getAttribute('html', 'data-layout')) !== 'horizontal') await q.click('#layout')
+    const sidebar = await q.locator('aside').boundingBox()
+    for (const id of ['chat', 'overview', 'shell']) {
+      await q.click('#' + id)
+      assert.deepStrictEqual(await q.locator('aside').boundingBox(), sidebar)
+    }
+    await q.waitForSelector('#ssh:visible')
+    await q.waitForFunction(() =>
+      document
+        .querySelector('.terminalPanel:not([hidden]) .xterm-rows')
+        ?.textContent.includes('Verified input'),
+    )
+    console.log('PASS fullscreen, AI preview and fixed sidebar on wide screens')
+    await q.reload()
+    await q.waitForSelector('#desk')
+    await q.waitForSelector('#ssh:visible')
+    await q.waitForFunction(() =>
+      document
+        .querySelector('.terminalPanel:not([hidden]) .xterm-rows')
+        ?.textContent.includes('Verified input'),
+    )
+    await Promise.all([q.waitForEvent('domcontentloaded'), q.click('#logout')])
+    await q.waitForSelector('#words')
+    await q.fill('#words', words)
+    await q.click('#unlock')
+    await q.waitForSelector('#ssh:visible')
+    await q.waitForFunction(() =>
+      document
+        .querySelector('.terminalPanel:not([hidden]) .xterm-rows')
+        ?.textContent.includes('Verified input'),
+    )
+    console.log('PASS reload vault and re-login')
+
+    await q.click('#favorites button:first-child')
+    await q.waitForSelector('#approvePrompt:text("Use saved password")')
+    await q.click('#approvePrompt')
+    await q.waitForFunction(() =>
+      document
+        .querySelector('.terminalPanel:not([hidden]) .xterm-rows')
+        ?.textContent.includes('Welcome to disposable'),
+    )
+    await other.close()
+    for (let i = 0; i < 2; i++) {
+      p.once('dialog', (d) => d.accept())
+      await p.click('#admin')
+      await p.waitForSelector('#approvePrompt:text("Use saved password")')
+      await p.click('#approvePrompt')
+      if (!i) {
+        await p.waitForSelector('#rememberRow:visible')
+        await p.fill('#sshSecret', 'admin-only-42')
+        await p.check('#rememberSSH')
+      } else await p.waitForSelector('#approvePrompt:text("Approve sudo")')
+      await p.click('#approvePrompt')
+      await waitText('Admin verified')
+    }
+    console.log('PASS sudo')
+    p.once('dialog', (d) => d.accept())
+    await p.click('#forget')
+    await p.evaluate(async () => {
+      for (const t of (await api('tabs')).rows) await api('disconnect', { id: t.id })
+    })
+    await p.click('#logout')
+    await p.waitForSelector('#words')
+    assert.deepEqual(errors, [])
+  } finally {
+    await browser.close()
+  }
+})()
+  .then(() => process.exit(0))
+  .catch((e) => {
+    console.error(e.stack)
+    process.exit(1)
+  })
