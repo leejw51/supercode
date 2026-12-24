@@ -746,7 +746,7 @@ fn Ssh() -> impl IntoView {
                 </div>
                 <div id="vibeView" tabindex="0" aria-label="SSH sessions">
                     <div class="vsMaster">
-                        <strong>"⚡ MASTER"</strong>
+                        <button id="vibeMasterZoom" type="button">"⚡ MASTER"</button>
                         <div id="vibeHistory" role="log" aria-label="Master history" hidden=true></div>
                         <textarea id="vibeGoal" aria-label="Master prompt" maxlength="8192"></textarea>
                         <div class="row">

@@ -16,6 +16,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     page = $('vibe'),
     world = node('div', 'vsWorld')
   const master = view.querySelector('.vsMaster'),
+    masterZoom = $('vibeMasterZoom'),
     goal = $('vibeGoal'),
     run = $('vibeRun'),
     notice = $('vibeNotice')
@@ -33,7 +34,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     'click',
     (e) => {
       const tile = e.target.closest('.vsNode,.vsMaster')
-      if (!tile || reduced.matches || dragged) return
+      if (!tile || reduced.matches || dragged || e.target === goal) return
       springs.get(tile)?.cancel()
       springs.set(tile, tile.animate(press, { duration: 600 }))
     },
@@ -727,6 +728,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     $('vibeExit').textContent = ko ? 'SSH 화면으로' : 'Back to SSH'
     const label = ko ? 'SSH ' + n + '개 · 자동 배분' : n + ' SSH · Auto assign'
     if (notice.textContent !== label) notice.textContent = label
+    masterZoom.title = ko ? '마스터 확대' : 'Zoom in on Master'
     goal.placeholder = ko
       ? '무엇을 할까요?\n각 프로젝트를 실행하고 오류가 있으면 고쳐줘'
       : 'What should the team do?\nRun each project and fix any errors'
@@ -736,14 +738,13 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       : 'An empty prompt or run executes make in each node folder'
     run.disabled = !n || busy || !$('vibeStop').hidden
   }
-  goal.onfocus = () => frameNode(master)
+  // Keep the textarea stationary throughout native focus, selection and IME input.
+  masterZoom.onclick = () => frameNode(master)
   document.addEventListener('click', (e) => {
+    if (master.contains(e.target)) return
     if (framed && !framed.contains(e.target) && !inline?.host.contains(e.target)) frameNode()
   })
-  master.onclick = (e) => {
-    if (!run.contains(e.target) && !history.contains(e.target)) goal.focus()
-  }
-  goal.onkeydown = (e) => {
+  master.onkeydown = (e) => {
     if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault()
       e.stopPropagation()
@@ -751,7 +752,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       view.focus()
       return
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    if (e.target === goal && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault()
       if (!e.repeat && goal.value.trim()) run.click()
     }

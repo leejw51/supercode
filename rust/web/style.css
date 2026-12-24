@@ -2400,7 +2400,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 10px;
-  cursor: text;
+  cursor: default;
   user-select: text;
   background: #123633;
   color: var(--vs);
@@ -2499,6 +2499,21 @@ body,
 #vibe .vsMaster:focus-within {
   border-color: #94ffe0;
   box-shadow: 0 0 24px #45fed844;
+}
+#vibe #vibeMasterZoom {
+  margin: -14px -14px -10px;
+  padding: 14px 14px 10px;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 800;
+  text-align: left;
+  cursor: zoom-in;
+}
+#vibe #vibeMasterZoom:hover {
+  color: #ccfff0;
 }
 #vibe .vsMaster .row {
   justify-content: space-between;

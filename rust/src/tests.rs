@@ -627,6 +627,111 @@ async fn followup_resumes_without_replaying_an_incomplete_call() -> Result<()> {
 }
 
 #[tokio::test]
+async fn rust_make_project_recovers_from_cargo_suggestion() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    std::fs::write(
+        dir.path().join("Makefile"),
+        "# built with rustc\nrun:\n\t@cat main.rs\ntest:\n\t@test -s main.rs\n",
+    )?;
+    let mut session = store::Session::open(dir.path().into(), cwd, false)?;
+    let (api, mock) = scripted_model(vec![
+        step("edit", "edit", "echo 'fn main() {}' > main.rs"),
+        step("wrong", "verify", "cargo test"),
+        reply("Verified"),
+        reply("DONE"),
+    ])?;
+    api.turn(&mut session, "run hello world in rust", &vec![])
+        .await?;
+    mock.join().unwrap()?;
+    assert!(
+        session.items[3]["arguments"]
+            .as_str()
+            .unwrap()
+            .contains("make test && make")
+    );
+    assert!(
+        session.items[4]["output"]
+            .as_str()
+            .unwrap()
+            .contains("fn main()")
+    );
+    Ok(())
+}
+
+#[test]
+fn mixed_make_probe_requests_a_standalone_check() -> Result<()> {
+    let mut task = task::Task::new("run a Rust program", &[]);
+    task.command("sed -n l Makefile; make; echo status")?;
+    task.result("mixed", "verify", true, "Hello, world!", false);
+    let mut input = vec![];
+    task.feedback(&mut input);
+    assert!(
+        input[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("make test && make")
+    );
+    assert!(task.needs_standalone_check());
+    task.command("make test && make")?;
+    task.result("clean", "verify", true, "Hello, world!", false);
+    assert!(task.has_verification());
+    assert!(!task.needs_standalone_check());
+    Ok(())
+}
+
+#[test]
+fn alternating_bash_loop_stops_and_accepts_a_new_approach() -> Result<()> {
+    let mut task = task::Task::new("write a Rust program", &[]);
+    for _ in 0..3 {
+        assert!(task.command("cargo test")?);
+        task.result(
+            "check",
+            "verify",
+            false,
+            "could not find `Cargo.toml`",
+            false,
+        );
+        let mut input = vec![];
+        task.feedback(&mut input);
+        assert!(input[0]["content"].as_str().unwrap().contains("make test"));
+        assert!(task.command("cat main.rs")?);
+    }
+    assert!(!task.command("cargo test")?);
+    assert!(task.command("make test")?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_success_requests_review_and_resumes_for_a_real_gap() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut session = store::Session::open(dir.path().into(), dir.path().to_str().unwrap(), false)?;
+    let (api, mock) = scripted_model(vec![
+        step("edit", "edit", "echo hello > result"),
+        step("check", "verify", "test -s result"),
+        step("again", "verify", "test -f result"),
+        reply("Created result"),
+        reply("MORE Check the contents"),
+        step(
+            "contents",
+            "verify",
+            "test -s result && grep -qx hello result",
+        ),
+        reply("Verified contents"),
+        reply("DONE"),
+    ])?;
+    assert_eq!(
+        api.turn(&mut session, "write hello in result", &vec![])
+            .await?,
+        "Verified contents"
+    );
+    let requests = mock.join().unwrap()?;
+    assert!(requests[3].get("tools").is_none());
+    assert!(requests[5].get("tools").is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn repeated_bash_does_not_leave_orphaned_calls() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut s = store::Session::open(dir.path().into(), dir.path().to_str().unwrap(), false)?;

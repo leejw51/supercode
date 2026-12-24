@@ -40,6 +40,12 @@ Your working directory is {}. You have a working Bash tool with real filesystem 
 Explicit user instructions always take precedence over these workflow defaults and project
 conventions. Follow the user's requested tools, scope, language, style and stopping point.
 For software projects, default to a Makefile. Preserve existing targets and conventions.
+For a Rust project inspect the Makefile and entry point first. If it builds main.rs with
+rustc, edit that entry point, use make test and make. Do not run Cargo without Cargo.toml.
+Use separate Bash calls for inspection and verification. Run make test && make in phase verify
+without a leading ls/cat/sed or trailing echo that masks failure.
+Verify actual program output against this request. Once it matches and tests pass, finish.
+Do not loop through equivalent checks or rewrite a working solution.
 Provide make run, make start, make end and make test. For a one-shot CLI let start
 alias run and end report that no service is running. Do not add a daemon to a CLI.
 For services start in the background with a local PID and log, and end only the verified

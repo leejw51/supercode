@@ -581,13 +581,14 @@ const assert = require('node:assert')
         })
         let output
         if (!body.tools) {
-          assert(JSON.stringify(body.input).includes('test passed'))
+          assert(/test passed|Demo output/.test(JSON.stringify(body.input)))
           phases.push('review')
           output = answer('DONE')
-        } else if (last?.output.includes('test passed')) {
+        } else if (last && /test passed|Demo output/.test(last.output)) {
           output = answer('Verified the project.')
         } else {
           const repair = last?.output.includes('fixture failed')
+          const cargo = JSON.stringify(body.input.at(-1)).includes('run hello world in rust')
           const phase = repair ? 'edit' : 'verify'
           phases.push(phase)
           output = {
@@ -596,7 +597,7 @@ const assert = require('node:assert')
             call_id: require('node:crypto').randomUUID(),
             arguments: JSON.stringify({
               phase,
-              command: repair ? 'make fix' : 'make test',
+              command: repair ? 'make fix' : cargo ? 'cargo test' : 'make test',
             }),
           }
         }
@@ -631,16 +632,27 @@ const assert = require('node:assert')
         assert(Math.abs(master.y + master.height / 2 - board.y - board.height / 2) < 2)
       } else assert(Math.abs(master.x + master.width / 2 - board.x - board.width / 2) < 2)
       const initialScale = await p.innerText('#vibeScale')
-      await p.click('.vsMaster')
-      await p.waitForFunction(
-        (initial) => parseInt(document.querySelector('#vibeScale').textContent) > parseInt(initial),
-        initialScale,
-      )
-      await p.press('#vibeGoal', 'Escape')
+      await p.click('#vibeGoal')
+      await p.keyboard.insertText('01: hello')
+      assert.equal(await p.inputValue('#vibeGoal'), '01: hello')
       assert.equal(await p.innerText('#vibeScale'), initialScale)
-      await p.click('.vsMaster')
+      await p.click('#vibeMasterZoom')
+      const expanded = await p.innerText('#vibeScale')
+      assert(parseInt(expanded) > parseInt(initialScale))
+      assert(!(await p.evaluate(() => document.activeElement.id === 'vibeGoal')))
+      await p.click('#vibeMasterZoom')
+      assert.equal(await p.innerText('#vibeScale'), expanded)
+      await p.click('#vibeGoal')
+      await p.keyboard.press('End')
+      await p.keyboard.insertText(' 한글')
+      assert.equal(await p.inputValue('#vibeGoal'), '01: hello 한글')
+      assert.equal(await p.innerText('#vibeScale'), expanded)
+      await p.keyboard.press('Escape')
+      assert.equal(await p.innerText('#vibeScale'), initialScale)
+      await p.click('#vibeGoal')
       assert.equal(await p.locator('dialog[open]').count(), 0)
       assert(await p.evaluate(() => document.activeElement.id === 'vibeGoal'))
+      console.log('PASS Master inline typing and independent title zoom')
       assert(Math.abs(master.width - master.height) < 1)
       await p.fill('#vibeGoal', '두 노드를 골라 프로젝트를 검사하고 오류가 있으면 고쳐줘')
       await p.press('#vibeGoal', 'Enter')
@@ -867,6 +879,13 @@ const assert = require('node:assert')
         assert.equal(await nodes.nth(i).locator('.vsReplay,.vsRain').count(), 0)
       }
       console.log('PASS Quick Start followed by 01: qsort, 02: bubble sort')
+      await p.fill('#vibeGoal', '01: run hello world in rust')
+      await p.click('#vibeRun')
+      await p.waitForSelector('#vibeStatus:text("1/1 verified")', { timeout: 16000 })
+      const rustRun = await p.evaluate(() => api('vibe-status'))
+      assert.equal(rustRun.rows[0].id, four[0])
+      assert.equal(rustRun.rows[0].preview.command, 'make test && make')
+      console.log('PASS Rust Makefile overrides mistaken Cargo check on node 01')
       await p.click('#vibeHome')
       await p.waitForFunction(async (ids) => {
         const { rows } = await api('tabs')

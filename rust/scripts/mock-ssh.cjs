@@ -55,6 +55,12 @@ const server = new Server(
                 stream.end()
                 return
               }
+              if (body.includes("run='test ! -e Cargo.toml")) {
+                stream.exit(0)
+                stream.end()
+                return
+              }
+              if (body.includes("run='cargo test'")) throw Error('No Cargo manifest in this project')
               if (body.includes("run='inspect'")) throw Error('Phase name reached SSH')
               if (body.includes("run='pwd'") || body.includes("run='pwd && ls -la'")) {
                 stream.write('project')

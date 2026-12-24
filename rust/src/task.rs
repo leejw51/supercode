@@ -195,7 +195,9 @@ pub struct Task {
     pending: Option<Vec<String>>,
     retries: usize,
     last_command: String,
-    repeats: usize,
+    recent_commands: std::collections::VecDeque<String>,
+    checks_since_review: usize,
+    ambiguous_checks: usize,
     feedback: Option<String>,
 }
 
@@ -345,18 +347,37 @@ impl Task {
         crate::activity::show(format!("#{} · {label}  {summary}", self.steps + 1));
     }
     pub fn command(&mut self, cmd: &str) -> Result<bool> {
-        if self.last_command == cmd {
-            self.repeats += 1;
-        } else {
-            self.repeats = 1;
-            self.last_command = cmd.to_owned();
+        // Bound identical and alternating action cycles, including edit/test loops.
+        // Rejected proposals do not reset retries or count as work.
+        const WINDOW: usize = 8;
+        let recent = &mut self.recent_commands;
+        let n = recent.len();
+        let cycle = (1..=WINDOW.min(n / 3)).any(|width| {
+            recent[n - width] == cmd && (n - 2 * width..n).all(|i| recent[i] == recent[i - width])
+        });
+        if cycle {
+            return Ok(false);
         }
-        ensure!(
-            self.repeats <= 6,
-            "Task stalled after repeated identical commands and recovery attempts. Progress saved."
-        );
-        Ok(self.repeats <= 3)
+        if n == WINDOW * 3 {
+            recent.pop_front();
+        }
+        recent.push_back(cmd.to_owned());
+        self.last_command = cmd.to_owned();
+        Ok(true)
     }
+
+    pub fn needs_standalone_check(&self) -> bool {
+        self.ambiguous_checks > 0 && !self.has_verification()
+    }
+
+    pub fn review_due(&mut self) -> bool {
+        if self.has_verification() && self.checks_since_review >= 2 {
+            self.checks_since_review = 0;
+            return true;
+        }
+        false
+    }
+
     pub fn advice_reason(&self) -> Option<&'static str> {
         if self.failed_checks >= 2 {
             Some(self.failure_type)
@@ -370,7 +391,7 @@ impl Task {
         self.verified && self.failed_checks == 0
     }
     pub fn used_bash(&self) -> bool {
-        self.repeats > 0
+        !self.recent_commands.is_empty()
     }
     pub fn result(
         &mut self,
@@ -381,12 +402,17 @@ impl Task {
         screenshot: bool,
     ) {
         self.steps += 1;
-        self.retries = 0;
+        if !self.needs_standalone_check() || phase == "edit" {
+            self.retries = 0;
+        }
         if matches!(phase, "edit" | "artwork") {
             self.edited = true;
             self.verified = false;
         }
         if !success {
+            if output.contains("could not find `Cargo.toml`") {
+                self.feedback=Some("Cargo found no manifest. Inspect the existing Makefile and source entry point. For a rustc project, use make test and make. Do not retry Cargo without a manifest.".into());
+            }
             if matches!(phase, "verify" | "playtest") {
                 self.verified = false;
                 self.failed_checks += 1;
@@ -418,6 +444,10 @@ impl Task {
         .any(|prefix| cmd.starts_with(prefix))
             || cmd.contains("|| true")
             || cmd.contains("--version");
+        if listing && phase == "verify" && !self.has_verification() {
+            self.ambiguous_checks += 1;
+            self.feedback = Some("The last command mixed inspection or masked status with verification. Run a standalone check now in phase verify. For an existing Makefile use make test && make unless instructed otherwise. No leading ls, cat, sed or echo. Do not append diagnostics or change files in this check.".into());
+        }
         // The reviewer checks actual behavior. A runtime check can also be
         // launched through a wrapper or under a debugger.
         if !listing
@@ -425,6 +455,8 @@ impl Task {
             && (!self.game || screenshot || !output.trim().is_empty() || phase == "playtest")
         {
             self.verified = true;
+            self.ambiguous_checks = 0;
+            self.checks_since_review += 1;
             self.failed_checks = 0;
             self.planned_at = 0;
         }

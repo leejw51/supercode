@@ -642,6 +642,12 @@ pub(crate) struct RemoteShell<'a> {
 }
 
 impl RemoteShell<'_> {
+    pub(crate) async fn rust_makefile(&self) -> Result<bool> {
+        let probe = "test ! -e Cargo.toml && test ! -L Makefile && test -f Makefile && grep -q rustc Makefile";
+        let (status, _) = timeout(Duration::from_secs(15), execute(self.target, probe)).await??;
+        Ok(status == 0)
+    }
+
     pub(crate) fn thinking(&self) -> Result<()> {
         self.batch.mark(&self.target.id, "thinking", self.step + 1)
     }
