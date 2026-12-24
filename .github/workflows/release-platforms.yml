@@ -1,8 +1,7 @@
 name: Release Windows and Linux
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
+  workflow_call:
 
 permissions:
   contents: read
@@ -88,4 +87,5 @@ jobs:
             rust/dist/supercode-cli-*.zip
             rust/dist/Supercode-*.tar.gz
             rust/dist/supercode-cli-*.tar.gz
+            rust/dist/SHA256SUMS
           if-no-files-found: error

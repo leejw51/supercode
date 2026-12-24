@@ -1,7 +1,17 @@
 name: Release macOS
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
+    secrets:
+      APPLE_ID:
+        required: true
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: true
+      TEAM_ID:
+        required: true
+      MACOS_CERTIFICATE_P12_BASE64:
+        required: true
+      MACOS_CERTIFICATE_PASSWORD:
+        required: true
   workflow_dispatch:
 
 permissions:
@@ -66,9 +76,7 @@ jobs:
         working-directory: rust
         run: |
           node scripts/test-desktop.cjs desktop/target/release/bundle/macos/Supercode.app/Contents/MacOS/supercode
-          tar -C desktop/target/release/bundle/macos/Supercode.app/Contents/MacOS -czf "$PWD/dist/supercode-cli-macos-arm64.tar.gz" supercode -C "$PWD" LICENSE README.md
           cd dist
-          shasum -a 256 supercode-cli-macos-arm64.tar.gz >> SHA256SUMS
           shasum -a 256 -c SHA256SUMS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

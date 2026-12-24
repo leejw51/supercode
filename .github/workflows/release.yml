@@ -1,0 +1,86 @@
+name: Publish release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  check-tag:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a version tag on main
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")"
+
+  macos:
+    needs: check-tag
+    uses: ./.github/workflows/release-macos.yml
+    secrets:
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      TEAM_ID: ${{ secrets.TEAM_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+
+  platforms:
+    needs: check-tag
+    uses: ./.github/workflows/release-platforms.yml
+
+  publish:
+    needs: [macos, platforms]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          path: artifacts
+      - name: Verify and collect only expected packages
+        run: |
+          mkdir release
+          collect() {
+            local dir="artifacts/$1"
+            shift
+            for file in "$@"; do
+              test -s "$dir/$file"
+              hash=$(sha256sum "$dir/$file" | cut -d' ' -f1)
+              grep -Fxq "$hash  $file" "$dir/SHA256SUMS"
+              cp "$dir/$file" release/
+            done
+          }
+          collect Supercode-macOS-arm64 Supercode.app.zip Supercode.dmg supercode-cli-macos-arm64.tar.gz
+          for arch in x86_64 arm64; do
+            collect "windows-$arch" "Supercode-windows-$arch.zip" "supercode-cli-windows-$arch.zip"
+            collect "linux-$arch" "Supercode-linux-$arch.tar.gz" "supercode-cli-linux-$arch.tar.gz"
+          done
+          cd release
+          sha256sum *.zip *.dmg *.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publish desktop and CLI packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          cat > notes.md <<EOF
+          Choose **Supercode** for desktop or **supercode-cli** for terminal use. Check your download against **SHA256SUMS**.
+
+          - macOS 14+ Apple Silicon — signed and notarized app (DMG or ZIP)
+          - Windows 11 x86_64 and ARM64 — unsigned ZIP, requires WebView2 and Git for Windows
+          - Ubuntu 24.04 x86_64 and ARM64 — unsigned tar.gz, requires WebKitGTK 4.1 for desktop
+
+          Extract the whole desktop archive. The app starts a local session without login. See the [quick start](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/README.md#quick-start-with-openai).
+
+          **Warning** — Supercode can run unrestricted Bash commands with your account's permissions. Use an isolated account for unfamiliar projects.
+          EOF
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Supercode $GITHUB_REF_NAME" --notes-file notes.md release/*

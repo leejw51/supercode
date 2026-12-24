@@ -1,4 +1,4 @@
-name: Integration
+name: Tests
 on:
   push:
     branches: [main]
@@ -29,8 +29,10 @@ jobs:
           npx --no-install playwright install webkit
       - name: Build Leptos and browser integrations
         run: make web
-      - name: Rust, Python, HTTP/3 and shutdown tests
-        run: make test
+      - name: Unit tests (Rust and Python)
+        run: make test-unit
+      - name: Integration tests (HTTP/3, remote sessions and shutdown)
+        run: make test-integration
       - name: Login-free desktop console in WebKit
         run: make -C rust test-desktop
       - name: Chrome, IME and disposable SSH server

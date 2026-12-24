@@ -41,7 +41,7 @@ npm ci --prefix rust
 make package
 ```
 
-The local build is ad-hoc signed for the build machine’s architecture. Find `Supercode.dmg`, `Supercode.app.zip`, and `SHA256SUMS` in `rust/dist/`. Both packages include the Tauri shell and Rust backend with the Leptos WebAssembly console embedded. No separate server process needs to be started manually.
+The local build is ad-hoc signed for the build machine’s architecture. Find `Supercode.dmg`, `Supercode.app.zip`, `supercode-cli-macos-arm64.tar.gz` (Apple Silicon), and `SHA256SUMS` in `rust/dist/`. The desktop packages include the Tauri shell and Rust backend with the Leptos WebAssembly console embedded. No separate server process needs to be started manually.
 
 ## Install the CLI from source
 
@@ -150,9 +150,11 @@ Run `make web` after changing bundled JavaScript or CSS. Run `make test-browser`
 
 ## CI and release builds
 
-[Integration](.github/workflows/ci.yml) runs for pull requests and pushes to `main`. It builds the Rust/Leptos frontend and tests the backend, WebKit desktop flow, Chrome web console, and disposable SSH server. Tests use temporary homes and require no provider keys.
+Run `make test` from the repository root to run both `make test-unit` and `make test-integration`. [GitHub Actions](.github/workflows/ci.yml) reports these steps separately for pull requests and pushes to `main`. It also tests WebKit desktop startup, Chrome, IME input and a disposable SSH server. Tests use temporary homes and require no provider keys.
 
-[Release macOS](.github/workflows/release-macos.yml) runs manually on `main` or for a `v*` tag. It runs integration tests before building the Apple Silicon package. Signing and notarization use repository Actions secrets only in the release job. The workflow uploads the ZIP, DMG and checksums as Actions artifacts. [Windows and Linux packages](.github/workflows/release-platforms.yml) build the CLI and portable Tauri app on native x86_64 and ARM64 runners. Publishing a GitHub Release is a separate step.
+Run `make package` to build the Tauri desktop app and standalone CLI for the host system in `rust/dist/`. Install the Rust, Trunk, Node.js and Cap’n Proto tools listed above and run `npm ci --prefix rust` first. Windows builds use GNU Make in Git Bash with the MSVC toolchain. Linux builds require the WebKitGTK development packages listed in the [Windows and Linux workflow](.github/workflows/release-platforms.yml). Local macOS builds also require the Tauri CLI.
+
+Pushing a version tag such as `v0.1.0` on a commit reachable from `main` starts the [release workflow](.github/workflows/release.yml). It runs the tests, builds on native runners for all five targets, and verifies the package checksums before publishing a public GitHub Release. The [macOS workflow](.github/workflows/release-macos.yml) uses Apple credentials only during signing and notarization. Running either platform workflow manually produces Actions artifacts without publishing.
 
 ## License
 

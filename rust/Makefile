@@ -3,7 +3,7 @@ export RUSTFLAGS := --cfg reqwest_unstable
 .PHONY: help cert build web format test test-unit test-integration test-remote test-shutdown test-browser install wasm package package-build package-bundle test-desktop
 
 help:
-	@printf '%s\n' 'SUPERCODE' '  make cert              Configure private Tailscale HTTPS (port 443)' '  make build             Build the debug binary' '  make package           Build a macOS Tauri app and DMG' '  make web               Bundle the web client (npm ci first)' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-unit         Run Rust tests' '  make test-integration  Test HTTP/3, web, SQLite and shutdown' '  make test-browser      Run Playwright and local mock SSH (Chrome)' '  make install           Install release to ~/bin/supercode'
+	@printf '%s\n' 'SUPERCODE' '  make cert              Configure private Tailscale HTTPS (port 443)' '  make build             Build the debug binary' '  make package           Package Tauri desktop and supercode CLI for this host' '  make web               Bundle the web client (npm ci first)' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-unit         Run Rust tests' '  make test-integration  Test HTTP/3, web, SQLite and shutdown' '  make test-browser      Run Playwright and local mock SSH (Chrome)' '  make install           Install release to ~/bin/supercode'
 
 cert:
 	python3 scripts/tailscale-cert.py
@@ -46,6 +46,10 @@ test-desktop: build
 TRIPLE = $(shell rustc -vV | sed -n 's/^host: //p')
 BUNDLE = desktop/target/release/bundle
 APP = $(BUNDLE)/macos/Supercode.app
+ARCH = $(subst aarch64,arm64,$(firstword $(subst -, ,$(TRIPLE))))
+CLI_ARCHIVE = supercode-cli-macos-$(ARCH).tar.gz
+
+ifeq ($(findstring apple-darwin,$(TRIPLE)),apple-darwin)
 package: package-build
 	$(MAKE) package-bundle
 
@@ -65,4 +69,11 @@ package-bundle:
 	mkdir -p dist
 	ditto -c -k --norsrc --keepParent "$(APP)" dist/Supercode.app.zip
 	cp $(BUNDLE)/dmg/Supercode_*.dmg dist/Supercode.dmg
-	cd dist && shasum -a 256 Supercode.app.zip Supercode.dmg > SHA256SUMS
+	COPYFILE_DISABLE=1 tar -czf "$(CURDIR)/dist/$(CLI_ARCHIVE)" -C "$(APP)/Contents/MacOS" supercode -C "$(CURDIR)" LICENSE README.md
+	cd dist && shasum -a 256 Supercode.app.zip Supercode.dmg $(CLI_ARCHIVE) > SHA256SUMS
+else
+package: export RUSTFLAGS += --remap-path-prefix=$(HOME)=/builder
+package: WEB_FLAGS := --remap-path-prefix=$(HOME)=/builder
+package: web
+	python3 scripts/package.py
+endif
