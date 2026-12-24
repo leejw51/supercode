@@ -42,6 +42,7 @@ use shutdown::STOP;
 mod store;
 mod stream;
 mod terminal;
+mod vibe;
 mod web;
 mod workspace;
 mod event_capnp {

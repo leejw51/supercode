@@ -348,6 +348,10 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
     }
+    if matches!(action, "vibe-status" | "vibe-start" | "vibe-stop") {
+        let owner = app.auth.lock().unwrap().workspace();
+        return respond(owner.and_then(|w| crate::vibe::handle(w.context("no owner")?, &v)));
+    }
     if action == "disconnect" {
         if let Some(id) = v["id"].as_str() {
             crate::ssh::stop(id)
@@ -363,6 +367,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             | "favorites"
             | "unfavorite"
             | "tabs"
+            | "duplicate-tab"
             | "open-tab"
             | "select-tab"
             | "close-tab"

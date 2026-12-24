@@ -139,6 +139,19 @@ supercode --bind 127.0.0.1:8743
 
 **Keep the explicit loopback address for local use.** Once an owner is registered, starting the server without a bind override listens on all IPv4 interfaces by default. Anyone with authenticated access can run commands as the server account.
 
+## Vibe Shell preview
+
+Open **SSH → Vibe Shell** for a live grid of up to 64 SSH tabs. Click a square to type directly in the selected terminal. **Grid** returns to the overview. **Duplicate** opens a separate standard login on the same machine. It copies the folder bookmark but never runs a directory change or inherits administrator privileges.
+
+1. On a Unix Supercode server, choose an installed local Ollama model in **Setup**. Connect to each trusted machine through SSH first.
+2. Click **Master**, select the participating sessions and enter an absolute, physical project path on each machine. Use separate disposable checkouts without secrets. Avoid aliases for the same host or shared storage.
+3. Describe the end result once. **Assign & run** authorizes autonomous edits and tests in those projects without per-command confirmation. The planner distributes assignments and runs up to eight workers concurrently, with a 32-step limit per worker. Each command starts in the approved folder.
+4. Watch the command replay, exit codes and verification states. **Stop** interrupts one worker and **Stop all** interrupts the batch. Check remote state after an interruption before retrying. Closing an SSH channel cannot guarantee that every remote process stopped.
+
+Workers reuse an authenticated OpenSSH connection through independent channels. The remote machine needs Bash and either Linux Bubblewrap or macOS sandbox-exec. Unsupported machines keep manual SSH access. Model inference stays on the server. The agent sees command output, so keep credentials outside the projects. No remote agent installation is needed.
+
+Each account has one `vibeshell/queue.sqlite` under its workspace. The database tracks batch IDs, terminal IDs and state transitions. Prompts, command previews and output stay out of the queue database. After restart, unfinished batches require review and are never silently replayed.
+
 ## Guides
 
 - [Implementation plan](plan.md)

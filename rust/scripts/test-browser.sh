@@ -2,7 +2,7 @@
 set -euo pipefail
 bin="$PWD/target/debug/supercode"
 root=$(mktemp -d)
-export HOME="$root"
+export HOME="$root" SUPERCODE_VIBE_OLLAMA_PORT=18850 OLLAMA_MODEL=vibe-fixture
 unset SUPERCODE_ORIGIN SUPERCODE_TLS OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY XAI_API_KEY
 export SUPERCODE_BIND=127.0.0.1:18845 SUPERCODE_URL=https://127.0.0.1:18845
 mkdir "$root/project" "$root/.ssh"

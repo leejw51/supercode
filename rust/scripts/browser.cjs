@@ -562,6 +562,84 @@ const assert = require('node:assert')
       await waitText('Admin verified')
     }
     console.log('PASS sudo')
+    const phases = []
+    let inFlight = 0,
+      parallel = 0
+    const planner = require('node:http').createServer(async (req, res) => {
+      if (req.url === '/api/tags')
+        return res.end(JSON.stringify({ models: [{ name: 'vibe-fixture', size: 2000000 }] }))
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      const item = JSON.parse(JSON.parse(raw).messages[1].content)
+      let decision
+      if (item.slots) decision = { tasks: item.slots.map((s) => 'Test ' + s.project) }
+      else if (item.verified && item.history.at(-1).output.includes('test passed'))
+        decision = { phase: 'done' }
+      else if (item.history.at(-1)?.output.includes('fixture failed'))
+        decision = { phase: 'edit', command: 'make fix' }
+      else decision = { phase: 'verify', command: 'make test' }
+      if (decision.phase) phases.push(decision.phase)
+      parallel = Math.max(++inFlight, parallel)
+      await new Promise((resolve) => setTimeout(resolve, 450))
+      inFlight--
+      res.end(JSON.stringify({ message: { content: JSON.stringify(decision) } }))
+    })
+    await new Promise((resolve) => planner.listen(18850, '127.0.0.1', resolve))
+    try {
+      await p.click('#vibeOpen')
+      await p.waitForSelector('.vsNode')
+      const nodes = p.locator('.vsNode')
+      const rect = await nodes.first().boundingBox()
+      assert(Math.abs(rect.width - rect.height) < 1)
+      const master = await p.locator('.vsMaster').boundingBox()
+      const board = await p.locator('#vibeView').boundingBox()
+      assert(Math.abs(master.x + master.width / 2 - board.x - board.width / 2) < 2)
+      await p.click('.vsMaster')
+      for (let i = 0; i < 2; i++) {
+        const row = p.locator('.vsTarget').nth(i)
+        await row.locator('input[type=checkbox]').check()
+        await row.locator('input:last-child').fill('/project-' + i)
+      }
+      await p.fill('#vibeGoal', 'Verify both projects')
+      await p.click('#vibeRun')
+      await p.waitForSelector('.vsReplay', { timeout: 8000 })
+      await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 16000 })
+      assert.equal(phases.filter((s) => s === 'edit').length, 1)
+      assert.equal(phases.filter((s) => s === 'verify').length, 3)
+      assert.equal(parallel, 2)
+      if (process.env.VIBE_SCREENSHOT) {
+        await p.setViewportSize({ width: 1200, height: 940 })
+        await p.waitForTimeout(700)
+        await p.locator('#vibe').screenshot({ path: 'target/vibe-shell-preview/live.png' })
+      }
+      await p.click('.vsMaster')
+      await p.fill('#vibeGoal', 'Cancel this batch')
+      await p.click('#vibeRun')
+      await p.click('#vibeStop')
+      await p.waitForSelector('#vibeStatus:text("Review required")')
+      const report = await p.evaluate(() => api('vibe-status'))
+      assert(report.rows.every((r) => r.state === 'interrupted'))
+
+      await nodes.first().click()
+      await p.waitForSelector('#ssh.expanded')
+      assert(
+        await p.evaluate(() => document.activeElement.classList.contains('xterm-helper-textarea')),
+      )
+      const oldCount = await p.locator('#connections .chip').count()
+      await p.click('#duplicateTab')
+      await p.waitForSelector('#approvePrompt:text("Use saved password")')
+      await p.click('#approvePrompt')
+      await waitText('Welcome to disposable')
+      await p.click('#exitSSH')
+      await p.waitForSelector('#vibe:visible')
+      const ids = await nodes.evaluateAll((list) => list.map((n) => n.title))
+      assert.equal(new Set(ids).size, oldCount + 1)
+      await p.click('#vibeExit')
+      console.log('PASS Vibe Shell grid, parallel dispatch, verification and duplication')
+    } finally {
+      planner.close()
+    }
+
     p.once('dialog', (d) => d.accept())
     await p.click('#forget')
     await p.evaluate(async () => {

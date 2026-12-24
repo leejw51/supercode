@@ -4,6 +4,7 @@ const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const server = new Server(
   { hostKeys: [privateKey.export({ format: 'pem', type: 'pkcs1' })] },
   (client) => {
+    let repaired = false
     client.on('authentication', (ctx) =>
       ctx.method === 'password' && ctx.password === 'test-only-42'
         ? ctx.accept()
@@ -13,6 +14,29 @@ const server = new Server(
       client.on('session', (accept) => {
         const session = accept()
         session.on('exec', (a, r, info) => {
+          if (info.command === 'exec /bin/bash --noprofile --norc -s') {
+            const stream = a()
+            let body = ''
+            stream.on('data', (buf) => (body += buf.toString()))
+            stream.on('end', () => {
+              if (body.includes("work='/project-0'") && !repaired) {
+                repaired = body.includes("run='make fix'")
+                stream.write(repaired ? 'fixed' : 'fixture failed')
+                stream.exit(repaired ? 0 : 1)
+                stream.end()
+                return
+              }
+              const ok =
+                body.includes('sandbox-exec') &&
+                body.includes('bwrap') &&
+                body.includes("run='make test'") &&
+                /work='\/project-[01]'/.test(body)
+              stream.write(ok ? 'test passed' : 'unexpected worker input')
+              stream.exit(ok ? 0 : 1)
+              stream.end()
+            })
+            return
+          }
           const marker = info.command.match(/SC-SUDO-[a-f0-9]+:/)?.[0]
           if (!marker) return r()
           const c = a()

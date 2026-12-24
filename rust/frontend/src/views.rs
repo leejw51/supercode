@@ -717,10 +717,39 @@ fn Ssh() -> impl IntoView {
                         "SSH"
                     </h1>
                 </div>
+                <button id="vibeOpen">"⚡ Vibe Shell"</button>
                 <button id="addHost" class="primary">
                     "＋ Connection"
                 </button>
             </div>
+            <section id="vibe" hidden=true aria-label="Vibe Shell">
+                <div class="vibeBar">
+                    <strong>"⚡ VIBE SHELL"</strong>
+                    <span id="vibeCount"></span>
+                    <button id="vibeStop" hidden=true>"Stop all"</button>
+                    <button id="vibeAdd">"＋ SSH"</button>
+                    <button id="vibeExit">"Exit"</button>
+                </div>
+                <div id="vibeView" tabindex="0" aria-label="SSH sessions"></div>
+                <div class="vibeBar">
+                    <span id="vibeStatus" role="status"></span>
+                    <button id="vibeMinus" aria-label="Zoom out">"−"</button>
+                    <output id="vibeScale"></output>
+                    <button id="vibePlus" aria-label="Zoom in">"＋"</button>
+                    <button id="vibeFit">"Fit"</button>
+                </div>
+            </section>
+            <dialog id="vibeSheet" class="sheet">
+                <h2>"⚡ Master"</h2>
+                <p>"One goal · local Ollama · parallel SSH workers. Each worker can edit and test files inside its selected project."</p>
+                <textarea id="vibeGoal" rows="4" placeholder="What should the team build and verify?"></textarea>
+                <div id="vibeTargets"></div>
+                <p id="vibeNotice" role="status"></p>
+                <div class="row">
+                    <button id="vibeCancel">"Cancel"</button>
+                    <button id="vibeRun" class="primary">"Assign & run"</button>
+                </div>
+            </dialog>
             <div class="vaultBar">
                 <span id="vaultStatus">
                 </span>
@@ -740,6 +769,9 @@ fn Ssh() -> impl IntoView {
                     <span>
                         "Exit full screen"
                     </span>
+                </button>
+                <button id="duplicateTab" title="Duplicate as a new standard SSH session" aria-label="Duplicate SSH session" hidden=true>
+                    "⧉ " <span>"Duplicate"</span>
                 </button>
                 <button id="renameTab" aria-label="Rename SSH session">
                     "•••"

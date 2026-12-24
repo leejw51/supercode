@@ -11,9 +11,13 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 3. Expand interactive debugging and collaboration. Reconnect to running services, cancel individual workers and review changes before merging.
 4. Prefer existing Bash commands and project-local Playwright. Keep basic MCP support. Defer a separate plugin system. Prioritize autonomous verification and recovery.
 
-## Next project — VIBE SHELL
+## VIBE SHELL — implementation in progress
 
-Start after the current agent verification, data protection and CI fixes are complete. This is a user-initiated coding session. Scheduled or unattended remote jobs remain deferred under C5.
+The first implementation extends manual SSH. A local Ollama planner assigns one goal to selected SSH sessions. The server coordinates workers over independent OpenSSH channels, without installing a model or daemon remotely. A single account-scoped SQLite queue tracks state by batch and terminal GUID. Up to 64 sessions share a grid with eight concurrent worker slots. Scheduled jobs remain deferred under C5.
+
+- Implemented in the preview: square session views, click to type, standard-session duplication, pan and zoom, directional pulses, per-worker command replay, project checks, independent test and repair loops, worker and batch cancellation. Manual login and the AI channel have independent input streams.
+- Pending: validate on physical hosts across operating systems, coordinate dependent tasks across hosts, richer editor and debugger events, durable receipt correlation, usage totals and explicit reconciliation of interrupted tasks. The preview replays model commands locally and never injects animation frames into a shell.
+- Tests use two SSH connections to a disposable server and a deterministic model fixture. The separate opt-in local Ollama test checks planning and the first action without executing generated commands.
 
 **Goal.** Vibe Shell coordinates work across SSH terminals on selected machines from a single prompt. A Three.js view shows each terminal typing, editing, building and testing in real time. The user can follow several cursors at once and focus any tile to inspect the actual session.
 

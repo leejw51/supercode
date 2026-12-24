@@ -1,3 +1,4 @@
+import { vibeShell } from './vibe.js'
 import { bindIME } from './ime.js'
 import { credential, vaultRoot, slotKey } from './vault.js'
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes'
@@ -351,8 +352,40 @@ async function forget(purpose) {
     warn(e)
   }
 }
+let fromGrid = false
+const vibe = vibeShell(tabs, (t) => {
+  fromGrid = true
+  active = t
+  expand(true)
+  syncStatus(t)
+  if (!t.term) connect(t)
+  else {
+    render()
+    focus()
+  }
+  api('select-tab', { id: t.id }).catch(warn)
+})
+el('vibeOpen').onclick = () => vibe.show(active)
+el('duplicateTab').onclick = async () => {
+  const source = active
+  if (!source || tabs.size >= 64) return
+  const b = el('duplicateTab')
+  b.disabled = true
+  try {
+    const { rows } = await api('duplicate-tab', { id: source.id })
+    if (tabs.get(source.id) !== source) return
+    const t = addTab(rows[0])
+    syncStatus(t)
+    connect(t)
+  } catch (e) {
+    warn(e)
+  } finally {
+    b.disabled = tabs.size >= 64
+  }
+}
 function send(t, text) {
   if (t.ws?.readyState !== 1 || t.prompt) return
+  vibe.pulse(t, true)
   const bytes = encoder.encode(text)
   for (let i = 0; i < bytes.length; i += 16384) t.ws.send(bytes.subarray(i, i + 16384))
 }
@@ -371,6 +404,7 @@ function disconnect(t) {
 }
 function focus() {
   if (
+    !vibe.visible() &&
     !el('ssh').hidden &&
     active?.term &&
     !document.querySelector('dialog[open]') &&
@@ -409,6 +443,8 @@ function render() {
   }
   if (!el('ssh').hidden)
     list.querySelector('.chosen')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  el('duplicateTab').hidden = !active
+  el('duplicateTab').disabled = el('addHost').disabled = tabs.size >= 64
   el('renameTab').hidden = el('closeTab').hidden = !active
   el('connect').hidden = !active
   el('forget').hidden = !active || (!active.synced && !saved(active))
@@ -513,6 +549,7 @@ function connect(t, resume = false) {
       }
     } else {
       const term = t.term
+      if (live) vibe.pulse(t, false)
       term.write(new Uint8Array(e.data))
     }
   }
@@ -552,11 +589,18 @@ async function start(dest) {
   const { host, user, port, label } = dest
   const { rows } = await api('open-tab', { host, user, port, label })
   el('hostSheet').close()
+  if (vibe.visible()) {
+    vibe.hide()
+    fromGrid = true
+    expand(true)
+  }
   const t = addTab(rows[0])
   syncStatus(t)
   connect(t)
 }
 window.closeSSH = () => {
+  fromGrid = false
+  vibe.reset()
   expand(false)
   for (const t of tabs.values()) disconnect(t)
   tabs.clear()
@@ -684,6 +728,11 @@ function expand(enabled) {
   const ssh = el('ssh')
   if (!enabled && document.fullscreenElement === ssh) document.exitFullscreen().catch(() => {})
   ssh.classList.toggle('expanded', enabled)
+  if (!enabled && fromGrid) {
+    fromGrid = false
+    vibe.show(active)
+  }
+  el('exitSSH').lastElementChild.textContent = fromGrid ? 'Grid' : 'Exit full screen'
   el('exitSSH').hidden = !enabled
   el('expand').hidden = enabled
   el('expand').setAttribute('aria-pressed', String(enabled))

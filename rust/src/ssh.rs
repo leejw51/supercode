@@ -12,6 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::{sync::mpsc, time::timeout};
 
 pub fn command(v: &Value) -> Result<CommandBuilder> {
+    command_with_socket(v, None)
+}
+fn command_with_socket(v: &Value, socket: Option<&std::path::Path>) -> Result<CommandBuilder> {
     let host = v["host"].as_str().context("host")?;
     let user = v["user"].as_str().context("user")?;
     let port = u16::try_from(v["port"].as_u64().context("port")?)?;
@@ -56,6 +59,11 @@ pub fn command(v: &Value) -> Result<CommandBuilder> {
     let lang = std::env::var("LANG").unwrap_or_default();
     if !lang.to_ascii_lowercase().replace('-', "").ends_with("utf8") {
         cmd.env("LANG", "en_US.UTF-8");
+    }
+    if let Some(path) = socket {
+        cmd.arg("-oControlMaster=yes");
+        cmd.arg("-S");
+        cmd.arg(path);
     }
     cmd.arg("-oSendEnv=LANG");
     // Use the host account's known_hosts even under a service-specific HOME.
@@ -137,6 +145,7 @@ struct Room {
     input: mpsc::Sender<Message>,
     output: broadcast::Sender<Message>,
     screen: Mutex<Screen>,
+    control: Mutex<Option<std::path::PathBuf>>,
     stop: tokio_util::sync::CancellationToken,
 }
 impl Room {
@@ -201,6 +210,7 @@ pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String
             let room = Arc::new(Room {
                 input,
                 output: broadcast::channel(512).0,
+                control: Mutex::default(),
                 screen: Mutex::new(Screen {
                     output: VecDeque::new(),
                     prompt: None,
@@ -283,12 +293,17 @@ impl TerminalPrompts {
     }
 }
 async fn run(dest: Value, room: &Room, mut incoming: mpsc::Receiver<Message>) -> Result<()> {
-    let mut cmd = command(&dest)?;
     #[cfg(unix)]
     let private = tempfile::Builder::new()
         .prefix("sc-")
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")?;
+    #[cfg(unix)]
+    let socket = (dest["admin"] != true).then(|| private.path().join("mux"));
+    #[cfg(windows)]
+    let socket = None;
+    let mut cmd = command_with_socket(&dest, socket.as_deref())?;
+    *room.control.lock().unwrap() = socket;
     #[cfg(unix)]
     let prompts = {
         let path = private.path().join("ask");
@@ -430,5 +445,54 @@ fn ssh_destination_is_data() {
     }
     for host in ["", "-V", "host extra", "user@host", "a\nb"] {
         assert!(command(&json!({"host":host,"user":"dev","port":22})).is_err())
+    }
+}
+
+// Bind a worker to the authenticated transport that the user selected.
+// A missing control socket must never trigger a fresh login or a network fallback.
+#[derive(Clone)]
+pub struct Channel {
+    path: std::path::PathBuf,
+    pub stop: tokio_util::sync::CancellationToken,
+}
+pub fn channel(id: &str) -> Result<Channel> {
+    let room = ROOMS
+        .lock()
+        .unwrap()
+        .get(id)
+        .cloned()
+        .context("Connect the SSH session first")?;
+    ensure!(
+        room.screen.lock().unwrap().prompt.is_none(),
+        "Finish authentication first"
+    );
+    let path = room
+        .control
+        .lock()
+        .unwrap()
+        .clone()
+        .filter(|p| p.exists())
+        .context("Reconnect using a standard Unix SSH session")?;
+    Ok(Channel {
+        path,
+        stop: room.stop.clone(),
+    })
+}
+impl Channel {
+    pub fn command(&self) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new("/usr/bin/ssh");
+        cmd.env_clear()
+            .args(["-F", "/dev/null", "-T", "-S"])
+            .arg(&self.path)
+            .args([
+                "-oBatchMode=yes",
+                "-oProxyCommand=/usr/bin/false",
+                "-oClearAllForwardings=yes",
+                "--",
+                "vibe-session",
+                "exec /bin/bash --noprofile --norc -s",
+            ])
+            .kill_on_drop(true);
+        cmd
     }
 }

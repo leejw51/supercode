@@ -10,6 +10,13 @@ pub struct Workspace {
     pub address: String,
     pub(crate) dir: PathBuf,
 }
+fn session_id() -> String {
+    uuid::Builder::from_random_bytes(rand::random())
+        .into_uuid()
+        .simple()
+        .to_string()
+}
+
 impl Workspace {
     pub fn new(owner: alloy_primitives::Address) -> Result<Self> {
         Self::open(format!("{owner:#x}"))
@@ -78,7 +85,7 @@ impl Workspace {
                     ensure!(value.len()<=max.div_ceil(3)*4 && (min..=max).contains(&STANDARD.decode(value)?.len()),"invalid encrypted field");
                     Ok(value)
                 };
-                result=json!({"slot":slot,"format":1,"version":format!("{:032x}",rand::random::<u128>()),
+                result=json!({"slot":slot,"format":1,"version":session_id(),
                     "wrapped":field("wrapped",40,40)?,"iv":field("iv",12,12)?,"ciphertext":field("ciphertext",17,4112)?});
                 rows.push(result.clone());
             }else{ensure!(v["action"]=="vault-delete","invalid request")}
@@ -106,7 +113,15 @@ impl Workspace {
         } else {
             self.edit(file,|rows|{
                 let id=v["id"].as_str().unwrap_or("");
-                if action=="tab-folder"{
+                if action=="duplicate-tab"{
+                    ensure!(rows.len()<64,"connection list full");
+                    let source=rows.iter().find(|r|r["id"]==id).context("unknown tab")?;
+                    // Only copy connection metadata. Never inherit privilege, credentials or PTY state.
+                    let mut item=json!({"id":session_id(),"host":source["host"],"port":source["port"],"user":source["user"],"label":source["label"]});
+                    if source["cwd"].is_string(){item["cwd"]=source["cwd"].clone();}
+                    crate::ssh::command(&item)?;
+                    rows.insert(0,item);
+                }else if action=="tab-folder"{
                     let cwd=v["cwd"].as_str().context("missing path")?;
                     ensure!(cwd.starts_with('/')&&cwd.len()<=4096&&!cwd.chars().any(char::is_control),"invalid remote folder");
                     rows.iter_mut().find(|r|r["id"]==id).context("unknown tab")?["cwd"]=json!(cwd);
@@ -123,12 +138,12 @@ impl Workspace {
                     crate::ssh::command(v)?;
                     let label=v["label"].as_str().unwrap_or("").trim();
                     ensure!(label.chars().count()<=64&&!label.chars().any(char::is_control),"invalid label");
-                    let mut item=json!({"id":format!("{:032x}",rand::random::<u128>()),"host":v["host"],"port":v["port"],"user":v["user"],"label":label});
+                    let mut item=json!({"id":session_id(),"host":v["host"],"port":v["port"],"user":v["user"],"label":label});
                     if action=="open-tab" && v["admin"]==true{item["admin"]=json!(true);}
                     if action=="favorite" && let Some(i)=rows.iter().position(|r|r["host"]==v["host"] && r["user"]==v["user"] && r["port"]==v["port"]){
                             item["id"]=rows.remove(i)["id"].clone();
                     }
-                    ensure!(rows.len()<if action=="favorite"{256}else{32},"connection list full");
+                    ensure!(rows.len()<if action=="favorite"{256}else{64},"connection list full");
                     rows.insert(0,item)
                 }
                 Ok(())
@@ -553,4 +568,38 @@ impl Hub {
                 + &format!("\nActive session #{}", self.active),
         ))
     }
+}
+
+#[test]
+fn vibe_sessions_are_independent_and_bounded() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace {
+        address: "test".into(),
+        dir: dir.path().into(),
+    };
+    let opened=ws.ssh(&json!({"action":"open-tab","host":"localhost","port":22,"user":"dev","label":"Demo","admin":true}))?;
+    let id = &opened["rows"][0]["id"];
+    ws.ssh(&json!({"action":"tab-folder","id":id,"cwd":"/work/demo"}))?;
+    let duplicate = json!({"action":"duplicate-tab","id":id,"host":"ignored","admin":true});
+    assert!(
+        ws.ssh(&json!({"action":"duplicate-tab","id":"missing"}))
+            .is_err()
+    );
+    for _ in 1..64 {
+        ws.ssh(&duplicate)?;
+    }
+    assert!(ws.ssh(&duplicate).is_err());
+    let saved = ws.ssh(&json!({"action":"tabs"}))?;
+    let rows = saved["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 64);
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        let uuid = uuid::Uuid::parse_str(row["id"].as_str().unwrap())?;
+        assert_eq!(uuid.get_version_num(), 4);
+        assert!(seen.insert(uuid));
+        assert_eq!(row["host"], "localhost");
+        assert_eq!(row["cwd"], "/work/demo");
+        assert_eq!(row["admin"] == true, row["id"] == *id);
+    }
+    Ok(())
 }
