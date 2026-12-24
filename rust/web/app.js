@@ -64,6 +64,27 @@ async function cancelTask() {
   }
 }
 $('cancelTask').onclick = cancelTask
+$('steerTask').onclick = async () => {
+  const session = activeSession
+  const input = $('input').value
+  if (!input.trim() || attachments.length) return warn(Error('Type a text-only update first.'))
+  $('steerTask').disabled = true
+  try {
+    await api('steer', { session, provider: activeProvider, input })
+    if (session === activeSession) {
+      if ($('input').value === input) {
+        $('input').value = ''
+        window.saveDraft()
+      }
+      row('user', input)
+      $('taskStatus').textContent = 'Update saved'
+    }
+  } catch (e) {
+    warn(e)
+  } finally {
+    $('steerTask').disabled = false
+  }
+}
 document.addEventListener(
   'keydown',
   (e) => {

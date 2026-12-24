@@ -529,6 +529,11 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
         {
             return Ok(json!({"ok":true,"output":out,"switched":true}));
         }
+        if action=="steer" {
+            let run=hub.runs.get(&id).and_then(|r|r.upgrade()).context("Task no longer active")?;
+            run.inbox.lock().unwrap().as_ref().context("This task is not accepting updates")?.send(v["input"].as_str().context("Missing instruction")?)?;
+            return Ok(json!({"ok":true}));
+        }
         if matches!(action, "progress" | "cancel") {
             let run = hub.runs.get(&id).and_then(|r| r.upgrade());
             if action == "cancel"

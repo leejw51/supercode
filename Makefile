@@ -1,7 +1,11 @@
-.PHONY: help format install package test test-unit test-integration test-phonebook-live test-agent-live test-ollama test-browser build web
+.PHONY: help format install package test test-unit test-integration test-phonebook-live test-agent-live test-ollama test-ollama-phonebook test-browser build web
 
 help:
 	@printf '%s\n' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-agent-live   Run billable OpenAI coding test' '  make test-phonebook-live  Build and test a Rust phonebook via OpenAI (billable)' '  make install           Install the release CLI to ~/bin/supercode' '  make package           Package Tauri desktop and supercode CLI for this host' '  make -C rust help      List build and test commands'
 
-format install package test test-unit test-integration test-phonebook-live test-agent-live test-ollama test-browser build web:
+format install package test test-unit test-integration test-phonebook-live test-agent-live test-ollama test-ollama-phonebook test-browser build web:
 	$(MAKE) -C rust $@
+
+.PHONY: check-public
+check-public:
+	python3 rust/scripts/check-public.py

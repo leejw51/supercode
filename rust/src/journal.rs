@@ -341,3 +341,64 @@ pub fn claim(call: &str, phase: &str, command: &str, args: &Value) -> Result<boo
         Ok(changed==1)
     }).unwrap_or(Ok(true))
 }
+
+// Bound to one live turn, never to the globally selected session. Queue
+// messages durably before acknowledging them to a reconnecting browser.
+pub struct Inbox {
+    db: Connection,
+    session: i64,
+    cwd: String,
+    goal: i64,
+}
+impl Inbox {
+    pub fn send(&self, text: &str) -> Result<()> {
+        let text = text.trim();
+        anyhow::ensure!(
+            !text.is_empty() && text.len() <= 4096,
+            "Enter an update up to 4096 bytes"
+        );
+        let changed = self.db.execute(
+            "INSERT INTO agent_progress(session,cwd,goal,kind,detail)
+            SELECT ?1,?2,?3,'steer',?4 WHERE (SELECT count(*) FROM agent_progress
+            WHERE session=?1 AND cwd=?2 AND goal=?3 AND kind='steer')<32",
+            params![self.session, self.cwd, self.goal, json!(text).to_string()],
+        )?;
+        anyhow::ensure!(changed == 1, "Too many updates for one task");
+        Ok(())
+    }
+}
+impl Journal {
+    pub fn inbox(&self) -> Result<Inbox> {
+        Ok(Inbox {
+            db: Connection::open(self.db.path().context("Missing journal path")?)?,
+            session: self.session,
+            cwd: self.cwd.clone(),
+            goal: self.goal as i64,
+        })
+    }
+    fn updates(&self) -> Result<Vec<String>> {
+        let mut q=self.db.prepare("SELECT detail FROM agent_progress WHERE session=? AND cwd=? AND goal=? AND kind='steer' ORDER BY id")?;
+        let items = q.query_map(params![self.session, self.cwd, self.goal as i64], |r| {
+            r.get::<_, String>(0)
+        })?;
+        items.map(|v| Ok(serde_json::from_str(&v?)?)).collect()
+    }
+}
+
+pub fn updates() -> Result<Vec<String>> {
+    CURRENT.with(Journal::updates)
+}
+pub fn stale(count: usize, closing: bool) -> Result<bool> {
+    let check = |mut inbox: Option<std::sync::MutexGuard<'_, Option<Inbox>>>| -> Result<bool> {
+        if updates()?.len() != count {
+            return Ok(true);
+        }
+        if closing && let Some(slot) = inbox.as_mut() {
+            slot.take();
+        }
+        Ok(false)
+    };
+    crate::activity::CURRENT
+        .try_with(|a| check(Some(a.inbox.lock().unwrap())))
+        .unwrap_or_else(|_| check(None))
+}

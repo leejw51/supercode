@@ -9,6 +9,7 @@ pub struct Activity {
     label: Mutex<String>,
     recent: Mutex<std::collections::VecDeque<String>>,
     usage: Mutex<Vec<String>>,
+    pub inbox: Mutex<Option<crate::journal::Inbox>>,
     foreground: bool,
 }
 pub type Run = Arc<Activity>;
@@ -22,6 +23,7 @@ impl Activity {
             label: Mutex::new("Starting".into()),
             recent: Mutex::default(),
             usage: Mutex::default(),
+            inbox: Mutex::default(),
             foreground,
         });
         if foreground {

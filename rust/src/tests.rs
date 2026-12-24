@@ -916,20 +916,53 @@ fn stalled_inspection_returns_control_to_agent() -> Result<()> {
 #[tokio::test]
 #[ignore = "billable OpenAI request, executes generated Rust code"]
 async fn live_rust_phonebook() -> Result<()> {
+    exercise_phonebook(Provider::Openai).await
+}
+
+#[tokio::test]
+#[ignore = "requires a running local Ollama server and an installed local model"]
+async fn ollama_rust_phonebook() -> Result<()> {
+    exercise_phonebook(Provider::Ollama).await
+}
+
+async fn exercise_phonebook(provider: Provider) -> Result<()> {
     ensure!(
         env::var_os("CI").is_none() && env::var_os("GITHUB_ACTIONS").is_none(),
         "Live tests disabled in CI"
     );
-    let dir = tempfile::tempdir()?;
+    // Keep the fixture inside the approved checkout but outside the backend
+    // Cargo workspace. Cargo otherwise walks up and tries to load a denied config.
+    let dir = tempfile::Builder::new()
+        .prefix(".supercode-test-")
+        .tempdir_in(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .context("workspace root")?,
+        )?;
     let work = dir.path().join("phonebook");
     std::fs::create_dir(&work)?;
     let cwd = work.to_str().unwrap();
     let mut session = store::Session::open(dir.path().join("history"), cwd, false)?;
-    let api = Api::connect(Provider::Openai).await?;
+    let mut api = Api::connect(provider).await?;
+    if provider == Provider::Ollama {
+        let model = env::var("OLLAMA_MODEL")?;
+        ensure!(
+            matches!(
+                model.as_str(),
+                "muse-glimmer-1.5:30b" | "inkling-2-mini:26b-a5b-nvfp4" | "qwen3:1.7b"
+            ),
+            "Specify an installed local test model"
+        );
+        api.model = model;
+    }
     let prompt = "Write a simple phonebook using Rust. Create a Cargo project here using only std. Support CLI arguments add NAME NUMBER, get NAME, remove NAME. Persist in this directory. get prints only the number or NOT_FOUND. Write and run tests.";
     let start = std::time::Instant::now();
     tokio::time::timeout(
-        Duration::from_secs(180),
+        Duration::from_secs(if provider == Provider::Ollama {
+            900
+        } else {
+            180
+        }),
         api.turn(&mut session, prompt, &vec![]),
     )
     .await??;
@@ -1561,5 +1594,64 @@ async fn isolated_writers_propose_and_apply_nonconflicting_changes() -> Result<(
         usage::dashboard(&s.library.db, s.id, work.to_str().unwrap())?["calls"],
         8
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn steering_survives_restart_and_invalidates_stale_calls() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cwd = tmp.path().to_str().unwrap();
+    let mut session = store::Session::open(tmp.path().into(), cwd, false)?;
+    let (log, _) = journal::Journal::open(&session, false)?;
+    session
+        .items
+        .push(json!({"role":"user","content":"Fix movement"}));
+    session.save(0)?;
+    let run = activity::Activity::new(false);
+    *run.inbox.lock().unwrap() = Some(log.inbox()?);
+    run.clone()
+        .scope(journal::CURRENT.scope(log, async {
+            assert!(!journal::stale(0, false)?);
+            run.inbox
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .send("Keep keyboard controls")?;
+            assert!(journal::stale(0, true)?);
+            assert!(run.inbox.lock().unwrap().is_some());
+            Ok(())
+        }))
+        .await?;
+    let (resumed, _) = journal::Journal::open(&session, true)?;
+    run.clone()
+        .scope(journal::CURRENT.scope(resumed, async {
+            assert_eq!(journal::updates()?, vec!["Keep keyboard controls"]);
+            assert!(!journal::stale(1, true)?);
+            assert!(run.inbox.lock().unwrap().is_none());
+            Ok(())
+        }))
+        .await?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cargo_workspace_fixture_is_self_contained() -> Result<()> {
+    let dir = tempfile::Builder::new()
+        .prefix(".supercode-test-")
+        .tempdir_in(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap(),
+        )?;
+    let scratch = tempfile::tempdir()?;
+    let (status, text) = harness::agent_execute(
+        "cargo init --name example --vcs none . && cargo test --offline",
+        dir.path().to_str().unwrap(),
+        &scratch,
+        Some(Duration::from_secs(30)),
+    )?;
+    assert!(status.success(), "{text}");
     Ok(())
 }

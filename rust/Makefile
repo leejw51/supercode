@@ -92,3 +92,7 @@ endif
 .PHONY: test-ollama
 test-ollama: build
 	python3 scripts/test-ollama.py
+
+.PHONY: test-ollama-phonebook
+test-ollama-phonebook: wasm
+	SUPERCODE_AGENT_NETWORK=deny SUPERCODE_MAX_REQUESTS=32 cargo test --locked tests::ollama_rust_phonebook -- --ignored --exact --nocapture

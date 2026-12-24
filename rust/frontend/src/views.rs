@@ -264,6 +264,7 @@ fn Chat() -> impl IntoView {
                 <div id="taskProgress" role="progressbar" aria-label="Supercode is working"></div>
                 <div id="taskControls">
                     <span id="taskStatus" role="status">"Starting…"</span>
+                    <button id="steerTask" title="Send the typed instruction at the next step">"Update task"</button>
                     <button id="cancelTask" title="Cancel current task (Ctrl+C or Ctrl+Z)">"Cancel"</button>
                 </div>
                 <div id="attachments">

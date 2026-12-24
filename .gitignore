@@ -17,3 +17,19 @@ id_ed25519
 *.keychain-db
 *.mobileprovision
 *.provisionprofile
+
+# Disposable coding-agent acceptance projects
+/.supercode-test-*/
+# Session data, private test output and key material
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.jsonl
+*.log
+*.jks
+*.keystore
+**/.ssh/
+**/.aws/
+**/.gnupg/
