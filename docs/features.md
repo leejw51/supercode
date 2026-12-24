@@ -35,8 +35,8 @@ Implement A1 and A2 first, then A3–A6. Use SQLite migrations and replay fixtur
 
 | ID | Deliverable | Required regression test |
 | --- | --- | --- |
-| C1 | Multi-server MCP registry, stdio and remote transports, OAuth, discovery, model calls, resources, prompts, events, apps and reconnect. | Mock two servers with duplicate names, expired tokens, denied actions, disconnect and cancellation. Scope credentials per server. |
-| C2 | Plugin lifecycle, hooks, custom tools, sandboxed Code Mode equivalent, searchable schemas, batch classification, web search and source retrieval. | Exercise plugin install, update, disable, crash recovery and removal offline. Enforce per-operation permissions, output limits and source attribution. |
+| C1 | Maintain the existing single-server MCP stdio interface for explicit user requests. | List tools, invoke a local fixture, check argument handling and verify that provider credentials are absent. |
+| C2 | Use existing Bash utilities and project scripts. Defer dedicated plugin management. | Run project tests and debug failures without plugin installation or external services. |
 | C3 | Provider adapters and catalog, variants, model capability checks, custom endpoints, account switching, credential refresh, quotas and provider-specific templates. | Inventory every reference provider adapter. Replay streaming, rate limits, invalid tool input and unsupported media with recorded synthetic fixtures. |
 | C4 | Artifacts, blobs, references, image and video workflows, PDF, voice, file previews, external storage and design integrations. | Mock media jobs and storage adapters. Verify size limits, lineage, cancellation, retention and explicit consent for external transfers. |
 | C5 | Scheduled and event-driven automations, remote machines, pairing, spaces, environments, SSH/WSL, file transfer, port forwarding and push notifications. | Test duplicate triggers, offline recovery, revoked pairing and isolation across machines. Keep desktop loopback-only by default. |

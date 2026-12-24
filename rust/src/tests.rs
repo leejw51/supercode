@@ -1816,3 +1816,91 @@ async fn cancel_one_writer_preserves_sibling_proposal() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn verify_behavior_after_repair_even_if_reviewer_accepts_early() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let work = root.path().join("project");
+    std::fs::create_dir(&work)?;
+    std::fs::write(work.join("double.sh"), "echo $(( $1 + $1 + 1 ))\n")?;
+    let mut session = store::Session::open(root.path().join("db"), work.to_str().unwrap(), false)?;
+    let checks = r#"set -e
+test "$(bash double.sh 3)" = 6
+test "$(bash double.sh 0)" = 0
+echo PASS"#;
+    let write = format!("cat > check.sh <<'CHECK'\n{checks}\nCHECK");
+    let (api, mock) = scripted_model(vec![
+        step("regression", "edit", &write),
+        step("reproduce", "verify", "bash check.sh"),
+        reply("Done before repair"),
+        reply("DONE"),
+        step("repair", "edit", "echo 'echo $(( $1 * 2 ))' > double.sh"),
+        reply("Done before retest"),
+        reply("DONE"),
+        step("rerun", "verify", "bash check.sh"),
+        reply("Fixed and tested"),
+        reply("DONE"),
+    ])?;
+    let answer = api
+        .turn(
+            &mut session,
+            "Fix double.sh and test doubling, including zero",
+            &vec![],
+        )
+        .await?;
+    let calls = mock.join().unwrap()?;
+    assert_eq!(answer, "Fixed and tested");
+    assert_eq!(calls.len(), 10);
+    let prompt = calls[0]["instructions"].as_str().unwrap();
+    for rule in [
+        "write or extend automated tests",
+        "through Bash",
+        "project-local Playwright",
+        "rerun the failing test",
+        "Explicit user instructions always take precedence",
+    ] {
+        assert!(prompt.contains(rule), "Missing instruction: {rule}");
+    }
+    assert!(
+        calls[3]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("unrelated success")
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("check.sh"))?,
+        format!("{checks}\n")
+    );
+    let mut q=session.library.db.prepare("SELECT json_extract(detail,'$.status') FROM agent_progress WHERE kind='result' AND json_extract(detail,'$.phase')='verify' ORDER BY id")?;
+    let codes = q
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(codes, vec![1, 0]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_no_test_instruction_stops_after_the_requested_edit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session =
+        store::Session::open(root.path().join("db"), root.path().to_str().unwrap(), false)?;
+    let (api, mock) = scripted_model(vec![
+        step("edit", "edit", "echo updated > note.txt"),
+        reply("Updated note.txt. Tests skipped as requested."),
+        reply("LIMITED"),
+    ])?;
+    let answer = api
+        .turn(
+            &mut session,
+            "Write updated to note.txt. Do not run tests.",
+            &vec![],
+        )
+        .await?;
+    assert!(answer.contains("skipped"));
+    assert_eq!(mock.join().unwrap()?.len(), 3);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("note.txt"))?,
+        "updated\n"
+    );
+    Ok(())
+}

@@ -9,7 +9,7 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 1. Keep local execution safe. Test OS isolation and command approvals, then exercise interrupted and nested jobs under the same restrictions.
 2. Make long tasks reliable. Persist dependencies, deadlines and evidence. Replay interruptions at each boundary and resume only unfinished work.
 3. Expand interactive debugging and collaboration. Reconnect to running services, cancel individual workers and review changes before merging.
-4. Extend integrations after the scope and budget checks apply to every execution path.
+4. Prefer existing Bash commands and project-local Playwright. Keep basic MCP support. Defer a separate plugin system. Prioritize autonomous verification and recovery.
 
 ## Operating rules
 
@@ -46,8 +46,8 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 
 | ID | Available now | Next acceptance gate |
 | --- | --- | --- |
-| C1 | Explicit MCP stdio calls | Multi-server discovery, scoped credentials, resources, prompts, reconnect and cancellation |
-| C2 | Local skills and Bash tools | Sandboxed plugin lifecycle, hooks, schema discovery and attributed search |
+| C1 | Explicit MCP stdio calls | Maintain local list and call behavior with timeout and isolation tests |
+| C2 | Local skills and Bash tools | Use project commands and scripts. Separate plugin management is deferred |
 | C3 | Five provider families and Ollama presets | Capability catalog, custom endpoints, account switching and quota handling |
 | C4 | Image input, generation and saved artifacts | Track provenance, retention, media jobs, previews and consent for transfers |
 | C5 | SSH and user-initiated remote commands | Deferred to the automation TODOs below |
@@ -67,7 +67,7 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 
 ## Verification record
 
-- `make test` passed 68 Rust and three Python tests plus local integration checks. Two live-model tests are excluded by default. Regression coverage includes `declined_web_command_never_reaches_bash`, `web_approval_is_scoped_and_single_use`, `incomplete_build_keeps_working_until_verified`, `steering_survives_restart_and_invalidates_stale_calls`, `interrupted_advisor_is_never_charged_twice` and `split_counts_each_delta_once_and_keeps_unclassified_history`.
+- `make test` passed 70 Rust and three Python tests plus local integration checks. Two live-model tests are excluded by default. Regression coverage includes `declined_web_command_never_reaches_bash`, `web_approval_is_scoped_and_single_use`, `incomplete_build_keeps_working_until_verified`, `steering_survives_restart_and_invalidates_stale_calls`, `interrupted_advisor_is_never_charged_twice` and `split_counts_each_delta_once_and_keeps_unclassified_history`.
 - `make test-browser` passed dashboard refresh with synthetic counts, Korean input, SSH, private fork and a failing browser interaction followed by a successful replay.
 - `make test-ollama` repaired a faulty function and passed 121 independent checks with Glimmer, Inkling and Qwen. Glimmer is the default test model.
 - `make test-ollama-phonebook` passed with Glimmer and Inkling. Independent processes built the generated Rust project and exercised persisted phonebook entries. No paid cloud tests ran.
