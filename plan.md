@@ -35,8 +35,8 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 
 | ID | Implemented | Next acceptance gate |
 | --- | --- | --- |
-| B1 | Bash tools plus versioned, unique-match atomic text replacement | Test multi-file patches, binary input, large logs and formatter failures |
-| B2 | Private Git snapshots, diff, selective undo/redo and conflict checks | Exercise dirty worktrees and staged changes across platforms, add alternate VCS support |
+| B1 | Bash tools plus versioned batch replacements, preflight and conflict-aware rollback | Crash recovery during batches, large logs and formatter failures |
+| B2 | Private Git snapshots, diff, selective undo/redo, paths with spaces and preservation of unrelated edits | Exercise dirty worktrees and staged changes across platforms, add alternate VCS support |
 | B3 | Parallel reviewers, two isolated local writers, proposal review and apply | Cancel and restart individual workers, deliver each result exactly once |
 | B4 | Project search, SQLite memory, owner-scoped sessions and fork by turn | Private transfer, archive and redacted export/import including attachments |
 | B5 | Process cancellation, SSH tabs and short-lived service readiness tests | Detach and reconnect to a persistent local PTY with stdin, resize and cleanup |
@@ -62,7 +62,7 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 
 ## Verification record
 
-- `make test` passed 64 Rust and three Python tests plus local integration checks. Two live-model tests are excluded by default. Regression coverage includes `declined_web_command_never_reaches_bash`, `web_approval_is_scoped_and_single_use`, `incomplete_build_keeps_working_until_verified`, `steering_survives_restart_and_invalidates_stale_calls`, `interrupted_advisor_is_never_charged_twice` and `split_counts_each_delta_once_and_keeps_unclassified_history`.
+- `make test` passed 65 Rust and three Python tests plus local integration checks. Two live-model tests are excluded by default. Regression coverage includes `declined_web_command_never_reaches_bash`, `web_approval_is_scoped_and_single_use`, `incomplete_build_keeps_working_until_verified`, `steering_survives_restart_and_invalidates_stale_calls`, `interrupted_advisor_is_never_charged_twice` and `split_counts_each_delta_once_and_keeps_unclassified_history`.
 - `make test-browser` passed dashboard refresh with synthetic counts, Korean input, SSH, private fork and a failing browser interaction followed by a successful replay.
 - `make test-ollama` repaired a faulty function and passed 121 independent checks with Glimmer, Inkling and Qwen. Glimmer is the default test model.
 - `make test-ollama-phonebook` passed with Glimmer and Inkling. Independent processes built the generated Rust project and exercised persisted phonebook entries. No paid cloud tests ran.

@@ -642,10 +642,16 @@ Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
   lines and a version. Use `/file {"op":"replace","path":"src/lib.rs","version":"VERSION","old":"before","new":"after"}`
   to replace one unique match. Re-read after any change. Text files must
   be regular workspace files up to 1 MiB. This direct command changes files.
+- Use `/file {"op":"batch","edits":[...]}` with 1 to 32 full replace objects,
+  one per file. The response returns versions in request order. All files
+  pass validation before any write. Each replacement uses an atomic rename.
+  If a later write fails, earlier writes roll back in reverse order unless
+  changed again. Inspect any reported conflicts. A process crash can
+  interrupt the group. Keep a separate backup for critical edits.
 - `/fork` or `/fork N` creates a separate server session with a copy of the
   transcript through user turn N. The folder and project notes are shared.
 - `/checkpoint-diff ID [PATH]` previews a checkpoint. Add a single
-  space-free relative path to `/undo ID` or `/redo ID` for selective recovery.
+  relative path including any spaces to `/undo ID` or `/redo ID` for selective recovery. Unrelated changes are preserved.
 - With Ollama at a Git project root, `/parallel TASK A || TASK B` runs two
   writers against private filtered copies. They share the parent request
   and token thresholds. Worker scratch directories are disposable. Their

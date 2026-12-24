@@ -181,16 +181,27 @@ fn restore(s: &Session, action: &str) -> Result<String> {
         return Ok(format!("Latest first\n{}", ids.join("\n")));
     }
     let repo = Repo::open(s)?.context("Open the original Git project root")?;
-    let mut parts = action.split_whitespace();
-    let action = parts.next().context("missing command")?;
-    let specified = parts.next();
-    ensure!(!proposal || specified.is_some(), "Specify a proposal ID");
-    let selected = specified.unwrap_or(id);
-    let path = parts.next().map(crate::edit::relative).transpose()?;
-    ensure!(
-        parts.next().is_none() && ids.iter().any(|s| s == selected),
-        "Choose an ID from /checkpoints"
-    );
+    let (action, args) = action
+        .split_once(char::is_whitespace)
+        .unwrap_or((action, ""));
+    let args = args.trim();
+    ensure!(!proposal || !args.is_empty(), "Specify a proposal ID");
+    let (selected, rest) = if args.is_empty() {
+        (id.as_str(), "")
+    } else {
+        args.split_once(char::is_whitespace).unwrap_or((args, ""))
+    };
+    let path = if rest.trim().is_empty() {
+        None
+    } else {
+        Some(crate::edit::relative(rest.trim())?)
+    };
+    if !ids.iter().any(|s| s == selected) {
+        let owned:bool=s.library.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_progress WHERE session=? AND cwd=? AND kind=? AND detail=?)",
+            rusqlite::params![s.id,s.library.cwd,kind,selected],|r|r.get(0))?;
+        ensure!(owned, "Unknown ID for this session and folder");
+    }
     let id = uuid::Uuid::parse_str(selected)?;
     let read = |side: &str| -> Result<String> {
         Ok(String::from_utf8(output(repo.cmd().args([
@@ -236,7 +247,7 @@ fn restore(s: &Session, action: &str) -> Result<String> {
     ensure!(
         current == from
             || (path.is_some() && diff(&current, &from, false)?.is_empty())
-            || (proposal && path.is_none() && {
+            || (path.is_none() && {
                 let paths = |a: &str, b: &str| -> Result<std::collections::BTreeSet<Vec<u8>>> {
                     Ok(output(repo.cmd().args([
                         "diff",

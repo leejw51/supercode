@@ -1231,29 +1231,36 @@ async fn private_checkpoint_undo_redo_and_conflict() -> Result<()> {
     fs::write(work.join(".env"), "dummy")?;
     let mut s = store::Session::open(root.path().join("db"), work.to_str().unwrap(), false)?;
     let (api, mock) = scripted_model(vec![
-        step("a", "edit", "echo changed > src.txt; echo new > other.txt"),
-        step("b", "verify", "test -s other.txt"),
+        step(
+            "a",
+            "edit",
+            "echo changed > src.txt; echo new > 'other test.txt'",
+        ),
+        step("b", "verify", "test -s 'other test.txt'"),
         reply("Done"),
         reply("DONE"),
     ])?;
     api.turn(&mut s, "update src.txt", &vec![]).await?;
     mock.join().unwrap()?;
     fs::write(work.join(".env"), "other dummy")?;
+    fs::write(work.join("unrelated.txt"), "preserve")?;
     checkpoint::local(&s, "/undo").unwrap()?;
+    assert_eq!(fs::read_to_string(work.join("unrelated.txt"))?, "preserve");
     assert_eq!(fs::read_to_string(work.join("src.txt"))?, "user edit");
-    assert!(!work.join("other.txt").exists());
+    assert!(!work.join("other test.txt").exists());
     assert_eq!(fs::read_to_string(work.join(".env"))?, "other dummy");
     checkpoint::local(&s, "/redo").unwrap()?;
-    assert!(work.join("other.txt").exists());
+    assert!(work.join("other test.txt").exists());
     fs::write(work.join("src.txt"), "new user change")?;
     assert!(checkpoint::local(&s, "/undo").unwrap().is_err());
     assert_eq!(fs::read_to_string(work.join("src.txt"))?, "new user change");
     let list = checkpoint::local(&s, "/checkpoints").unwrap()?;
     let id = list.lines().nth(1).unwrap();
-    let preview = checkpoint::local(&s, &format!("/checkpoint-diff {id} other.txt")).unwrap()?;
+    let preview =
+        checkpoint::local(&s, &format!("/checkpoint-diff {id} other test.txt")).unwrap()?;
     assert!(preview.contains("+new") && !preview.contains("src.txt"));
-    checkpoint::local(&s, &format!("/undo {id} other.txt")).unwrap()?;
-    assert!(!work.join("other.txt").exists());
+    checkpoint::local(&s, &format!("/undo {id} other test.txt")).unwrap()?;
+    assert!(!work.join("other test.txt").exists());
     assert_eq!(fs::read_to_string(work.join("src.txt"))?, "new user change");
     assert_eq!(git(&["ls-files", "--stage"])?, index);
     Ok(())
