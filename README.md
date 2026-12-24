@@ -9,6 +9,20 @@ Run a single task from the command line, resume a project session, or start a se
 > [!WARNING]
 > **Supercode can run unrestricted Bash commands without approval.** It can read credentials, change or delete files, and access the network with your account's permissions. Commands and output enter local history and may be sent to your model provider. Use a disposable account or container for unfamiliar projects.
 
+## Release binaries
+
+Download the desktop or CLI archive for your system from [GitHub Releases](https://github.com/leejw51/supercode/releases). Compare its SHA-256 hash with the release checksums. Extract the entire desktop archive and keep the two executables together.
+
+| System | Desktop | CLI |
+| --- | --- | --- |
+| macOS 14+ on Apple Silicon | Open Supercode.app from the DMG or ZIP | `supercode` |
+| Windows 11 x86_64 or ARM64 | Run `supercode-desktop.exe` with WebView2 installed | `supercode.exe` |
+| Linux x86_64 or ARM64 | Run `./supercode-desktop` on Ubuntu 24.04 with WebKitGTK 4.1 | `./supercode` |
+
+On Windows, install Git for Windows for Bash. Set `SUPERCODE_BASH` to the full path to `bash.exe` if installed outside the default location. Windows OpenSSH prompts directly in the terminal. The Windows server defaults to loopback. For a remote listener, specify a concrete local IP with `--bind` after configuring an owner.
+
+On Ubuntu, install `libwebkit2gtk-4.1-0`, `libayatana-appindicator3-1`, `libxdo3`, and `openssh-client` for the desktop app. The standalone CLI supports `supercode run` without a desktop. The desktop app opens a local session without wallet login on every platform.
+
 ## macOS desktop
 
 Open **Supercode.app** to start a local workspace in `~/Supercode`. No wallet or login is required. Use **Setup** to select a model provider. The app starts its own backend on a free port on `127.0.0.1` and closes it on quit. It does not start HTTP/3 or Tailscale.
@@ -138,7 +152,7 @@ Run `make web` after changing bundled JavaScript or CSS. Run `make test-browser`
 
 [Integration](.github/workflows/ci.yml) runs for pull requests and pushes to `main`. It builds the Rust/Leptos frontend and tests the backend, WebKit desktop flow, Chrome web console, and disposable SSH server. Tests use temporary homes and require no provider keys.
 
-[Release macOS](.github/workflows/release-macos.yml) runs manually on `main` or for a `v*` tag. It runs integration tests before building the Apple Silicon package. Signing and notarization use repository Actions secrets only in the release job. The workflow uploads the ZIP, DMG and checksums as Actions artifacts. Publishing a GitHub Release is a separate step.
+[Release macOS](.github/workflows/release-macos.yml) runs manually on `main` or for a `v*` tag. It runs integration tests before building the Apple Silicon package. Signing and notarization use repository Actions secrets only in the release job. The workflow uploads the ZIP, DMG and checksums as Actions artifacts. [Windows and Linux packages](.github/workflows/release-platforms.yml) build the CLI and portable Tauri app on native x86_64 and ARM64 runners. Publishing a GitHub Release is a separate step.
 
 ## License
 

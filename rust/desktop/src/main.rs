@@ -1,3 +1,4 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! A private window on the bundled Supercode process. No shell or filesystem IPC.
 use std::{
     env, fs,
@@ -13,13 +14,20 @@ struct Backend(Child);
 
 impl Backend {
     fn start() -> io::Result<(Self, Url)> {
-        let exe = env::current_exe()?.with_file_name("supercode");
+        let exe =
+            env::current_exe()?.with_file_name(format!("supercode{}", env::consts::EXE_SUFFIX));
         let dir = env::home_dir()
             .ok_or_else(|| io::Error::other("Missing home directory"))?
             .join("Supercode");
         fs::create_dir_all(&dir)?;
+        let mut command = Command::new(exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
         let mut backend = Self(
-            Command::new(exe)
+            command
                 .arg("--desktop")
                 .current_dir(dir)
                 .env_remove("SUPERCODE_BIND")

@@ -1,0 +1,91 @@
+name: Release Windows and Linux
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build shared Leptos frontend
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+          curl -fsSL --retry 3 https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/trunk.tar.gz"
+          echo "f2b4680cd239693a646a2795e4633c625328d7b2a044fbe749fa3a2fe9e7036b  $RUNNER_TEMP/trunk.tar.gz" | sha256sum -c
+          tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP:$PATH" make -C rust wasm
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: console-wasm
+          path: |
+            rust/frontend/dist/console.js
+            rust/frontend/dist/console_bg.wasm
+          if-no-files-found: error
+
+  package:
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, platform: windows-x86_64 }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, platform: windows-arm64 }
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, platform: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, platform: linux-arm64 }
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: console-wasm
+          path: rust/frontend/dist
+      - name: Install WebKitGTK and Cap’n Proto
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y capnproto libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev xvfb
+      - name: Install Cap’n Proto for Windows
+        if: runner.os == 'Windows'
+        run: |
+          $archive = "$env:RUNNER_TEMP\capnp.zip"
+          Invoke-WebRequest 'https://capnproto.org/capnproto-c++-win32-1.5.0.zip' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '21501909dc051347563d4e83394eb848204f558e959501c8061dbeaaf0651988') { throw "Cap'n Proto checksum mismatch" }
+          Expand-Archive $archive "$env:RUNNER_TEMP\capnp"
+          "$env:RUNNER_TEMP\capnp\capnproto-tools-win32-1.5.0" >> $env:GITHUB_PATH
+      - name: Install native toolchain
+        run: rustup default stable-${{ matrix.target }}
+      - name: Build and test portable Tauri and CLI packages
+        env:
+          RUSTFLAGS: --cfg reqwest_unstable
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a python3 scripts/package.py ${{ matrix.target }} ${{ matrix.platform }}
+          else
+            python scripts/package.py ${{ matrix.target }} ${{ matrix.platform }}
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            rust/dist/Supercode-*.zip
+            rust/dist/supercode-cli-*.zip
+            rust/dist/Supercode-*.tar.gz
+            rust/dist/supercode-cli-*.tar.gz
+          if-no-files-found: error

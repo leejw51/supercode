@@ -8,7 +8,6 @@ use std::{
     collections::HashMap,
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -156,8 +155,7 @@ impl Auth {
         );
         if self.setup.is_some() {
             let dir = self.file.parent().context("missing settings directory")?;
-            let lock = fs::File::open(dir)?;
-            lock.lock()?;
+            let _lock = crate::platform::lock(dir)?;
             ensure!(
                 settings(&self.file)? == (self.owner, self.pin.clone()),
                 "settings changed"
@@ -168,8 +166,7 @@ impl Auth {
                 String::new()
             };
             let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-            tmp.as_file()
-                .set_permissions(fs::Permissions::from_mode(0o600))?;
+
             for line in old.lines() {
                 let name = line
                     .split('=')

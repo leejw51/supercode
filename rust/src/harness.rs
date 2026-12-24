@@ -3,8 +3,7 @@ use anyhow::Result;
 use serde_json::json;
 use std::{
     io::{self, Read, Seek},
-    os::unix::process::CommandExt,
-    process::{Command, ExitStatus, Stdio},
+    process::{ExitStatus, Stdio},
 };
 
 pub fn instructions(provider: crate::Provider, cwd: &str) -> Result<String> {
@@ -88,15 +87,16 @@ pub fn execute(
 ) -> Result<(ExitStatus, String)> {
     let mut event = crate::audit::Event::start("bash");
     let mut log = tempfile::tempfile()?;
-    let mut bash = Command::new("bash");
+    let mut bash = crate::platform::bash();
     bash.env_remove("SUPERCODE_SCREENSHOT");
     if let Some(path) = screenshot {
         bash.env("SUPERCODE_SCREENSHOT", path);
     }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut bash, 0);
     let child = bash
         .current_dir(cwd)
         .env("PWD", cwd)
-        .process_group(0)
         .args(["-c", command])
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")

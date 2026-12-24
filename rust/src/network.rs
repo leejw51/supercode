@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+#[cfg(unix)]
 use nix::ifaddrs::getifaddrs;
 use rustls::pki_types::CertificateDer;
 use std::{
@@ -10,7 +11,7 @@ use std::{
 };
 
 pub fn bind(owner: bool, requested: Option<SocketAddr>) -> Result<SocketAddr> {
-    let default = if owner {
+    let default = if owner && cfg!(unix) {
         Ipv4Addr::UNSPECIFIED
     } else {
         Ipv4Addr::LOCALHOST
@@ -32,6 +33,9 @@ pub fn addresses(addr: SocketAddr) -> Result<BTreeSet<IpAddr>> {
         return Ok([addr.ip()].into());
     }
     let mut ips = BTreeSet::new();
+    #[cfg(windows)]
+    ips.insert(Ipv4Addr::LOCALHOST.into());
+    #[cfg(unix)]
     for interface in getifaddrs()? {
         if let Some(s) = interface.address {
             if addr.is_ipv4() {

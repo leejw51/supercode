@@ -142,7 +142,7 @@ pub enum Mode {
 }
 
 pub fn init(san: Option<String>) -> Result<()> {
-    let status = std::process::Command::new("bash")
+    let status = crate::platform::bash()
         .args(["-c", include_str!("../certs.sh"), "certs.sh"])
         .args(san)
         .status()?;

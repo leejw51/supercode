@@ -33,8 +33,20 @@ pub fn command(v: &Value) -> Result<CommandBuilder> {
             && (valid(host) || host.parse::<std::net::Ipv6Addr>().is_ok()),
         "invalid SSH destination"
     );
+    #[cfg(unix)]
     let mut cmd = CommandBuilder::new("/usr/bin/ssh");
+    #[cfg(windows)]
+    let mut cmd = CommandBuilder::new(
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").context("SystemRoot")?)
+            .join("System32/OpenSSH/ssh.exe"),
+    );
     cmd.env_clear();
+    #[cfg(windows)]
+    for name in ["SystemRoot", "USERPROFILE", "TEMP", "PATH"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
     for name in ["HOME", "USER", "SSH_AUTH_SOCK", "LANG"] {
         if let Some(val) = std::env::var_os(name) {
             cmd.env(name, val);
@@ -58,7 +70,7 @@ pub fn command(v: &Value) -> Result<CommandBuilder> {
     cmd.arg(format!("-oUserKnownHostsFile=\"{path}\""));
     cmd.args([
         "-F",
-        "/dev/null",
+        if cfg!(windows) { "none" } else { "/dev/null" },
         "-tt",
         "-a",
         "-x",
@@ -94,6 +106,7 @@ impl Drop for Process {
 }
 
 // OpenSSH invokes this executable with a prompt. Its reply goes only to ssh via a pipe.
+#[cfg(unix)]
 pub fn askpass() -> Result<()> {
     let mut stream = std::os::unix::net::UnixStream::connect(
         std::env::var_os("SUPERCODE_ASKPASS_SOCKET").context("missing socket")?,
@@ -257,18 +270,38 @@ pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String
     }
     Ok(())
 }
+#[cfg(unix)]
+type PromptStream = tokio::net::UnixStream;
+#[cfg(windows)]
+type PromptStream = tokio::io::DuplexStream;
+#[cfg(windows)]
+struct TerminalPrompts;
+#[cfg(windows)]
+impl TerminalPrompts {
+    async fn accept(&self) -> std::io::Result<(PromptStream, ())> {
+        std::future::pending().await
+    }
+}
 async fn run(dest: Value, room: &Room, mut incoming: mpsc::Receiver<Message>) -> Result<()> {
     let mut cmd = command(&dest)?;
+    #[cfg(unix)]
     let private = tempfile::Builder::new()
         .prefix("sc-")
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .tempdir_in("/tmp")?;
-    let path = private.path().join("ask");
-    let prompts = tokio::net::UnixListener::bind(&path)?;
-    cmd.env("SSH_ASKPASS_REQUIRE", "force");
-    cmd.env("SSH_ASKPASS", std::env::current_exe()?);
-    cmd.env("SUPERCODE_ASKPASS_SOCKET", &path);
-    cmd.env("DISPLAY", ":0");
+    #[cfg(unix)]
+    let prompts = {
+        let path = private.path().join("ask");
+        let prompts = tokio::net::UnixListener::bind(&path)?;
+        cmd.env("SSH_ASKPASS_REQUIRE", "force");
+        cmd.env("SSH_ASKPASS", std::env::current_exe()?);
+        cmd.env("SUPERCODE_ASKPASS_SOCKET", &path);
+        cmd.env("DISPLAY", ":0");
+        prompts
+    };
+    // Windows OpenSSH prompts directly in the ConPTY terminal.
+    #[cfg(windows)]
+    let prompts = TerminalPrompts;
     let mut sudo = crate::ssh_prompt::Sudo::new();
     let mut deadline = None;
     let mut expiry = tokio::time::interval(Duration::from_secs(1));
@@ -280,7 +313,7 @@ async fn run(dest: Value, room: &Room, mut incoming: mpsc::Receiver<Message>) ->
     }
     let mut tail = Vec::new();
     let mut admin_pending: Option<String> = None;
-    let mut pending: Option<(String, tokio::net::UnixStream)> = None;
+    let mut pending: Option<(String, PromptStream)> = None;
 
     let pair = native_pty_system().openpty(size(&dest))?;
     let mut reader = pair.master.try_clone_reader()?;

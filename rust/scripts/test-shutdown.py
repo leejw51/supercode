@@ -51,7 +51,14 @@ def prompt(args, key):
                     data += os.read(master, 65536)
             assert b"Ctrl+V" in data
         os.write(master, b"unsent draft" + key)
-        assert proc.wait(timeout=3) == 0
+        # Keep reading redraws so a full PTY cannot block terminal cleanup.
+        end = time.monotonic() + 10
+        while proc.poll() is None and time.monotonic() < end:
+            if select.select([master], [], [], 0.05)[0]:
+                data = os.read(master, 65536)
+                if b"\x1b[6n" in data:
+                    os.write(master, b"\x1b[8;1R")
+        assert proc.wait(timeout=1) == 0
         assert termios.tcgetattr(slave) == before
         if not args:
             assert proc.stdout.read().strip() == b""

@@ -9,6 +9,7 @@ mod cli;
 mod images;
 mod library;
 mod network;
+mod platform;
 mod project;
 mod provider;
 use clap::Parser;
@@ -296,6 +297,7 @@ impl Api {
 }
 
 fn main() -> Result<()> {
+    #[cfg(unix)]
     if std::env::var_os("SUPERCODE_ASKPASS_SOCKET").is_some() {
         return ssh::askpass();
     }

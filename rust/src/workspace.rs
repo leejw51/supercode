@@ -2,9 +2,7 @@
 use crate::{Provider, remote::Agent, store::Session};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{
-    collections::HashMap, fs, io::Write, os::unix::fs::DirBuilderExt, path::PathBuf, sync::Arc,
-};
+use std::{collections::HashMap, fs, io::Write, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 
 #[derive(Clone)]
@@ -24,10 +22,7 @@ impl Workspace {
             .context("HOME")?
             .join(".supercode/user")
             .join(&address);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
+        crate::platform::private_dir(&dir)?;
         Ok(Self { address, dir })
     }
     fn read(&self, file: &str) -> Result<Vec<Value>> {
@@ -45,8 +40,7 @@ impl Workspace {
         file: &str,
         f: impl FnOnce(&mut Vec<Value>) -> Result<()>,
     ) -> Result<Vec<Value>> {
-        let lock = fs::File::open(&self.dir)?;
-        lock.lock()?;
+        let _lock = crate::platform::lock(&self.dir)?;
         let mut rows = self.read(file)?;
         f(&mut rows)?;
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;

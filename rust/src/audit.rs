@@ -1,27 +1,14 @@
 // Operational events use literals and numeric outcomes only. Never log Debug, errors or payloads.
 use anyhow::{Context, Result};
-use std::{
-    fs,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    time::Instant,
-};
+use std::time::Instant;
 use tracing_subscriber::{Layer, filter::filter_fn, layer::SubscriberExt};
 
 pub fn init() -> Result<()> {
     let dir = std::env::home_dir()
         .context("home")?
         .join(".supercode/logs");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    let file = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(dir.join("events.jsonl"))?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    crate::platform::private_dir(&dir)?;
+    let file = crate::platform::append(&dir.join("events.jsonl"))?;
     let layer = tracing_subscriber::fmt::layer()
         .json()
         .with_target(false)
@@ -105,7 +92,7 @@ pub fn action(name: &str) -> &'static str {
 
 pub fn recent() -> Result<serde_json::Value> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = fs::File::open(
+    let mut file = std::fs::File::open(
         std::env::home_dir()
             .context("home")?
             .join(".supercode/logs/events.jsonl"),

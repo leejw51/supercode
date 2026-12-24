@@ -7,13 +7,7 @@ use anyhow::{Context, Result, ensure};
 use capnp::{message, serialize_packed};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::PathBuf,
-    time::SystemTime,
-};
+use std::{io::Write, path::PathBuf, time::SystemTime};
 
 pub struct Session {
     pub library: Library,
@@ -56,10 +50,7 @@ pub fn migrate(tx: &rusqlite::Transaction, migrations: &[&str]) -> Result<usize>
 }
 impl Library {
     pub fn open(dir: &std::path::Path, cwd: &str) -> Result<Self> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+        crate::platform::private_dir(dir)?;
         let mut db = Connection::open(dir.join("history.db"))?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let migrations = [
@@ -170,12 +161,7 @@ impl Session {
         if start > 0 && !self.path.exists() {
             return self.export();
         }
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(&self.path)?
-            .write_all(&lines)?;
+        crate::platform::append(&self.path)?.write_all(&lines)?;
         Ok(())
     }
 

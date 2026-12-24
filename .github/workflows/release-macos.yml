@@ -66,7 +66,9 @@ jobs:
         working-directory: rust
         run: |
           node scripts/test-desktop.cjs desktop/target/release/bundle/macos/Supercode.app/Contents/MacOS/supercode
+          tar -C desktop/target/release/bundle/macos/Supercode.app/Contents/MacOS -czf "$PWD/dist/supercode-cli-macos-arm64.tar.gz" supercode -C "$PWD" LICENSE README.md
           cd dist
+          shasum -a 256 supercode-cli-macos-arm64.tar.gz >> SHA256SUMS
           shasum -a 256 -c SHA256SUMS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -74,5 +76,6 @@ jobs:
           path: |
             rust/dist/Supercode.app.zip
             rust/dist/Supercode.dmg
+            rust/dist/supercode-cli-macos-arm64.tar.gz
             rust/dist/SHA256SUMS
           if-no-files-found: error

@@ -256,9 +256,9 @@ pub async fn serve(
     .serve(app.into_make_service());
     tokio::pin!(server);
     use std::io::{self, IsTerminal};
-    let interactive = !headless
-        && io::stdin().is_terminal()
-        && io::stderr().is_terminal()
+    let interactive = !headless && io::stdin().is_terminal() && io::stderr().is_terminal();
+    #[cfg(unix)]
+    let interactive = interactive
         && nix::unistd::tcgetpgrp(io::stdin())
             .ok()
             .is_none_or(|group| group == nix::unistd::getpgrp());

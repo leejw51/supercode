@@ -27,8 +27,7 @@ pub fn get(key: &str) -> Option<String> {
 pub fn update(fields: Value) -> Result<()> {
     let path = path()?;
     let dir = path.parent().unwrap();
-    let lock = fs::File::open(dir)?;
-    lock.lock()?;
+    let _lock = crate::platform::lock(dir)?;
     let mut data = read()?;
     let values = data.as_object_mut().unwrap();
     values.extend(fields.as_object().unwrap().clone());
