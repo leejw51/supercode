@@ -50,7 +50,12 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 | C2 | Local skills and Bash tools | Sandboxed plugin lifecycle, hooks, schema discovery and attributed search |
 | C3 | Five provider families and Ollama presets | Capability catalog, custom endpoints, account switching and quota handling |
 | C4 | Image input, generation and saved artifacts | Track provenance, retention, media jobs, previews and consent for transfers |
-| C5 | SSH and remote clients | Pairing, scheduled jobs, offline replay, transfers and revocation |
+| C5 | SSH and user-initiated remote commands | Deferred to the automation TODOs below |
+
+### TODO — Deferred automation
+
+- [ ] Scheduled tasks. Run a user-defined command at a chosen time or interval in an approved project. Support pause, cancellation and duplicate prevention after restart.
+- [ ] Remote automation. Dispatch jobs to explicitly paired machines within approved folders. Track results, handle disconnects and revoke access.
 
 ## Phase 4 — Product surfaces and distribution
 
