@@ -1126,7 +1126,7 @@ printf '%030000d' 1; echo seeded"#,
         step(
             "repair",
             "edit",
-            "sed 's/n-1/n+1/' counter.rs > fixed && mv fixed counter.rs",
+            "test ! -e counter.rs.bak && sed -i.bak 's/n-1/n+1/' counter.rs",
         ),
         step("pass", "verify", test),
         reply("Fixed and tested"),
@@ -1140,6 +1140,7 @@ printf '%030000d' 1; echo seeded"#,
     assert!(req[2]["input"].to_string().contains(goal));
     assert!(req[3]["input"].to_string().contains("FAILED"));
     assert!(req[7]["input"].to_string().contains("1 passed"));
+    assert!(std::fs::read_to_string(work.join("counter.rs.bak"))?.contains("n-1"));
     assert_eq!(std::fs::read_to_string(work.join("edits"))?, "once\n");
     let saved = journal::progress(&s)?;
     assert!(
@@ -1511,7 +1512,7 @@ echo 1 >> writes"#;
         step(
             "fix",
             "edit",
-            r#"sed 's/remove("wrong")/remove(\&args[2])/' main.rs > temp && mv temp main.rs"#,
+            r#"test ! -e main.rs.bak && sed -i.bak 's/remove("wrong")/remove(\&args[2])/' main.rs"#,
         ),
         step("verify", "verify", "make test"),
         reply("Fixed delete"),
@@ -1527,6 +1528,7 @@ echo 1 >> writes"#;
     }
     worker.join().unwrap()?;
     assert_eq!(std::fs::read_to_string(work.join("writes"))?, "1\n");
+    assert!(std::fs::read_to_string(work.join("main.rs.bak"))?.contains("wrong"));
     let run = |args: &[&str]| -> Result<String> {
         let r = std::process::Command::new(work.join("phone"))
             .args(args)
@@ -1902,5 +1904,63 @@ async fn explicit_no_test_instruction_stops_after_the_requested_edit() -> Result
         std::fs::read_to_string(root.path().join("note.txt"))?,
         "updated\n"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocked_bash_preserves_untracked_files_and_agent_can_continue() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = dir.path().join("project");
+    std::fs::create_dir(&work)?;
+    let cwd = work.to_str().unwrap();
+    let original = work.join("notes.txt");
+    std::fs::write(&original, "keep me")?;
+    let dangerous = "echo overwritten > notes.txt && rm notes.txt";
+    let scratch = tempfile::tempdir()?;
+    assert!(harness::bash(dangerous, cwd).is_err());
+    assert!(harness::agent_execute(dangerous, cwd, &scratch, None).is_err());
+    let mut terminals = pty::Terminals::default();
+    assert!(
+        terminals
+            .handle(1, cwd, &format!("/pty start {dangerous}"))
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(&original)?, "keep me");
+    let mut session = store::Session::open(dir.path().join("db"), cwd, false)?;
+    let (api, mock) = scripted_model(vec![
+        step("unsafe", "edit", dangerous),
+        step("safe", "edit", "echo new > new.txt"),
+        step("check", "verify", "test -s new.txt && test -s notes.txt"),
+        reply("Created new.txt"),
+        reply("DONE"),
+    ])?;
+    let result = api
+        .turn(
+            &mut session,
+            "Create new.txt and keep existing notes",
+            &vec![],
+        )
+        .await?;
+    let calls = mock.join().unwrap()?;
+    assert_eq!(result, "Created new.txt");
+    assert!(
+        calls[0]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Never delete user data")
+    );
+    assert!(
+        calls[1]["input"]
+            .to_string()
+            .contains("Blocked before execution")
+    );
+    assert_eq!(std::fs::read_to_string(&original)?, "keep me");
+    assert_eq!(std::fs::read_to_string(work.join("new.txt"))?, "new\n");
+    let events: i64 = session.library.db.query_row(
+        "SELECT COUNT(*) FROM agent_progress WHERE kind='safety_blocked'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(events, 1);
     Ok(())
 }

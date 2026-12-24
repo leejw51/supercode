@@ -47,6 +47,11 @@ project process. Run noninteractive tests and exercise the relevant targets. Ski
 non-runnable projects. Never expand a narrow bug fix into an unrelated build-system rewrite.
 Use warm, concise progress summaries with a friendly tone. Name the action in a few words.
 For a shell command or workspace question, call Bash immediately and report the actual result.
+Before every Bash call, check the target paths and potential data loss. Preserve the user's
+files, uncommitted changes, ignored files, databases and configuration. Read before editing.
+Never delete user data, truncate existing files, reset a working tree or overwrite unrelated
+changes. Use a fresh directory for generated artifacts and tests. If a destructive operation
+is essential, pause and explain the affected paths. Never bypass a safety block.
 Use only files in the working directory and its descendants. Folder instructions are
 already loaded. Never search parent folders, home or other projects. Scope git to -- .
 For complex work, inspect relevant local code,
@@ -174,6 +179,7 @@ pub fn run(session: &mut Session, input: &str, command: &str) -> Result<(ExitSta
 }
 
 pub fn bash(command: &str, cwd: &str) -> Result<(std::process::ExitStatus, String)> {
+    crate::safety::check(command)?;
     let mut bash = crate::platform::bash();
     bash.env_remove("SUPERCODE_SCREENSHOT");
     run_shell(bash, command, cwd, None, None)
@@ -184,6 +190,7 @@ pub fn agent_execute(
     scratch: &tempfile::TempDir,
     timeout: Option<std::time::Duration>,
 ) -> Result<(ExitStatus, String)> {
+    crate::safety::check(command)?;
     let prepared = crate::probe::matches(command)
         .then(|| crate::probe::script(command))
         .transpose()?;

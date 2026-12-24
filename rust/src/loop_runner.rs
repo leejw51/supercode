@@ -481,6 +481,14 @@ impl Api {
                             .as_str()
                             .filter(|s| !s.trim().is_empty())
                         {
+                            if let Err(e) = crate::safety::check(cmd) {
+                                let message = e.to_string();
+                                journal::record("safety_blocked", json!({"call":call.id}))?;
+                                activity::show("🛡️ Command blocked · protecting existing files");
+                                task.resume(&message)?;
+                                results.push(message);
+                                continue;
+                            }
                             activity::approve_web_command(cmd).await?;
                             if journal::stale(revision, false)? {
                                 results.push("Command superseded during approval.".into());

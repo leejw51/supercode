@@ -57,6 +57,7 @@ impl Terminal {
             !script.trim().is_empty() && script.len() <= 8192,
             "Specify a foreground command"
         );
+        crate::safety::check(script)?;
         let scratch = tempfile::tempdir()?;
         let shell = crate::platform::agent_bash(cwd, scratch.path())?;
         let mut cmd = CommandBuilder::new(shell.get_program());
@@ -164,6 +165,7 @@ impl Terminals {
             }
             "send" | "interrupt" => {
                 ensure!(value.len() <= 4096, "Input too long");
+                crate::safety::check(value)?;
                 let bytes = if op == "interrupt" {
                     vec![3]
                 } else {

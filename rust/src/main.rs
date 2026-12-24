@@ -32,6 +32,7 @@ mod harness;
 mod loop_runner;
 mod remote;
 mod retry;
+mod safety;
 mod settings;
 mod shutdown;
 mod ssh;

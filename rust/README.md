@@ -613,6 +613,19 @@ Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
 
 ### Execution controls
 
+Supercode checks submitted shell text before running agent commands,
+explicit Bash commands, service probes and project terminal input. It
+rejects common destructive operations such as file removal, truncation,
+unprotected moves and destructive Git resets. If a command is rejected,
+the agent can continue with a safer approach. Prefer a fresh output path
+and keep a backup before replacing content.
+
+This text check can reject harmless examples and miss dynamically
+constructed commands, programs launched by scripts or destructive
+redirections. It cannot protect every file. SSH sessions and external
+MCP tools have their own execution paths. Use a disposable project copy
+for unfamiliar tasks and keep independent backups.
+
 - In **Setup**, enable **Ask before each AI Bash command** and apply.
   New web and desktop tasks then show the exact command for one-time
   approval. Declining or waiting five minutes pauses the task. The default

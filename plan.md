@@ -27,7 +27,7 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 | A2 | SQLite goals, tool IDs, interrupted-call protection, Ctrl+C/Z and resume | Inject crashes around each write, recover nested work and reconcile uncertain results |
 | A3 | OpenAI stream parsing, bounded Bash preview and activity | Exercise partial streams and reconnect cursors on every provider |
 | A4 | Compaction, overflow recovery and complete local history | Apply model-specific context limits, background summaries and child accounting |
-| A5 | Project sandbox, Bash disable switch, optional network denial and one-time web or desktop approval | Add policy revocation, CLI approval and platform tests. Linux isolation needs validation. Windows agent execution remains blocked without isolation |
+| A5 | Project sandbox, destructive command checks, Bash disable switch, optional network denial and one-time web or desktop approval | Add policy revocation, CLI approval and platform tests. Linux isolation needs validation. Windows agent execution remains blocked without isolation |
 | A6 | Local and cloud usage cards, task limits, persistent advisor switch, one consultation per goal and protected test environments | Reconcile concurrent spending, deadlines and unknown prices. Verify one live paid request only after offline gates pass |
 | A7 | Scoped instructions, project skills, command and agent profiles | Initialization workflow, profile permissions and reload during long sessions |
 
@@ -67,7 +67,7 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 
 ## Verification record
 
-- `make test` passed 70 Rust and three Python tests plus local integration checks. Two live-model tests are excluded by default. Regression coverage includes `declined_web_command_never_reaches_bash`, `web_approval_is_scoped_and_single_use`, `incomplete_build_keeps_working_until_verified`, `steering_survives_restart_and_invalidates_stale_calls`, `interrupted_advisor_is_never_charged_twice` and `split_counts_each_delta_once_and_keeps_unclassified_history`.
+- `make test` passed 72 Rust and three Python tests plus local integration checks. Two live-model tests are excluded by default. Regression coverage includes `declined_web_command_never_reaches_bash`, `web_approval_is_scoped_and_single_use`, `incomplete_build_keeps_working_until_verified`, `steering_survives_restart_and_invalidates_stale_calls`, `interrupted_advisor_is_never_charged_twice` and `split_counts_each_delta_once_and_keeps_unclassified_history`.
 - `make test-browser` passed dashboard refresh with synthetic counts, Korean input, SSH, private fork and a failing browser interaction followed by a successful replay.
 - `make test-ollama` repaired a faulty function and passed 121 independent checks with Glimmer, Inkling and Qwen. Glimmer is the default test model.
 - `make test-ollama-phonebook` passed with Glimmer and Inkling. Independent processes built the generated Rust project and exercised persisted phonebook entries. No paid cloud tests ran.
