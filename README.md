@@ -136,6 +136,7 @@ supercode --bind 127.0.0.1:8743
 
 ## Guides
 
+- [Implementation plan](plan.md)
 - [OpenCode feature comparison and implementation plan](docs/opencode-parity.md)
 - [Interactive commands and coding workflows](rust/README.md#interactive-commands)
 - [Images, clipboard input, and screenshots](rust/README.md#terminal-and-images)
