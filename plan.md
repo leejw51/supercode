@@ -17,6 +17,17 @@ Start after the current agent verification, data protection and CI fixes are com
 
 **Goal.** Vibe Shell coordinates work across SSH terminals on selected machines from a single prompt. A Three.js view shows each terminal typing, editing, building and testing in real time. The user can follow several cursors at once and focus any tile to inspect the actual session.
 
+### Core experience — watch the work unfold
+
+One prompt starts a live coding and debugging session. Each worker takes a step, reads the actual result and chooses its next action. Keep the session open across edits, tests and fixes. Avoid bundling an entire task into a single opaque shell script.
+
+- Show the active file and line alongside the terminal. Follow the cursor to the relevant code, highlight a selection, show edits in readable chunks and mark the save when the remote write succeeds.
+- During debugging, show the failing assertion or error, follow the worker to the relevant source line, show the correction and rerun the same check. Show breakpoints, stepping and variable inspection only when the debugger reports them.
+- Let each machine progress at its own pace. Keep real pauses visible during builds and tests. Use natural typing cadence for edits and show pasted blocks as blocks. Keep cancellation immediate and offer a jump to live output.
+- Derive the display from actual actions, file changes and tool results. For an atomic patch, animate the confirmed diff as a replay. Never invent keystrokes, failures or debugger events to fill time.
+
+**Acceptance scenario.** Start two workers from one prompt. While one compiles, follow the other opening a file, reproducing a failing test, locating the fault, editing, saving and rerunning the test. A viewer must be able to identify what failed, what changed and which check passed from the live view alone. Compare the resulting files and exit statuses with the displayed events.
+
 | Stage | Deliverable | Acceptance check |
 | --- | --- | --- |
 | V1 | Rust and Leptos session selection with a Three.js grid from 1×1 to 8×8. Show live state, host aliases, focus, connection loss and independent cursors. | Exercise 1, 4, 16 and 64 synthetic sessions. Reject a 65th session. Resizing and switching focus preserve identity. |
