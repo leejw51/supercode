@@ -105,3 +105,24 @@ pub fn show(label: impl Into<String>) {
         *a.label.lock().unwrap() = label;
     });
 }
+
+// Frequent output changes update the in-place label without flooding terminal history.
+pub fn preview(prefix: &str, text: &str) {
+    let _ = CURRENT.try_with(|a| {
+        if a.stop.is_cancelled() {
+            return;
+        }
+        let line: String = text
+            .trim()
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(140)
+            .collect();
+        if !line.is_empty() {
+            *a.label.lock().unwrap() = format!("{prefix} · {line}");
+        }
+    });
+}

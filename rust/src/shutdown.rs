@@ -39,9 +39,14 @@ pub fn listen() -> io::Result<()> {
     Ok(())
 }
 
-pub fn wait_child(mut child: Child, timeout: Option<Duration>) -> io::Result<(ExitStatus, bool)> {
+pub fn wait_child(
+    mut child: Child,
+    timeout: Option<Duration>,
+    mut tick: impl FnMut(Duration),
+) -> io::Result<(ExitStatus, bool)> {
     let start = std::time::Instant::now();
     let mut expired = false;
+    let mut next = Duration::from_millis(450);
     while !crate::activity::cancelled() {
         if let Some(status) = child.try_wait()? {
             return Ok((status, false));
@@ -49,6 +54,10 @@ pub fn wait_child(mut child: Child, timeout: Option<Duration>) -> io::Result<(Ex
         if timeout.is_some_and(|limit| start.elapsed() >= limit) {
             expired = true;
             break;
+        }
+        if start.elapsed() >= next {
+            tick(start.elapsed());
+            next = start.elapsed() + Duration::from_millis(500);
         }
         thread::sleep(Duration::from_millis(20));
     }

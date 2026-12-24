@@ -62,6 +62,18 @@ pub fn bash() -> Command {
 
 // Model-generated scripts have a separate execution path from explicit ! commands.
 pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
+    let offline = std::env::var("SUPERCODE_AGENT_NETWORK").ok();
+    if !matches!(offline.as_deref(), None | Some("allow" | "deny")) {
+        return Err(io::Error::other(
+            "SUPERCODE_AGENT_NETWORK must be allow or deny",
+        ));
+    }
+    #[cfg(not(target_os = "macos"))]
+    if offline.as_deref() == Some("deny") {
+        return Err(io::Error::other(
+            "Network isolation unavailable. Refusing agent command.",
+        ));
+    }
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
@@ -78,7 +90,11 @@ pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
         }
         cmd.args([
             "-p",
-            include_str!("agent.sb"),
+            if offline.as_deref() == Some("deny") {
+                concat!(include_str!("agent.sb"), "\n(deny network*)\n")
+            } else {
+                include_str!("agent.sb")
+            },
             "/bin/bash",
             "--noprofile",
             "--norc",

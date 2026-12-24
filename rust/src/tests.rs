@@ -1404,3 +1404,94 @@ async fn recovery_rejects_duplicate_ids_and_ambiguous_edits() -> Result<()> {
     );
     Ok(())
 }
+
+// A real compiler, filesystem and process restart. The model is deterministic.
+// Keep the independent acceptance cases out of the working directory.
+#[tokio::test]
+#[cfg(unix)]
+async fn phonebook_goal_restarts_fixes_delete_and_persists() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let work = root.path().join("phonebook");
+    std::fs::create_dir(&work)?;
+    let open =
+        |resume| store::Session::open(root.path().join("history"), work.to_str().unwrap(), resume);
+    let mut session = open(false)?;
+    let code = r#"cat > main.rs <<'RS'
+use std::{env,fs,collections::BTreeMap};
+fn main(){
+ let args: Vec<_> = env::args().collect();
+ let mut entries:BTreeMap<String,String>=fs::read_to_string("book").unwrap_or_default()
+   .lines().filter_map(|l|l.split_once('\t')).map(|(k,v)|(k.into(),v.into())).collect();
+ match args[1].as_str(){
+ "add"=>{ entries.insert(args[2].clone(),args[3].clone()); },
+ "get"=>{println!("{}",entries.get(&args[2]).map(String::as_str).unwrap_or("NOT_FOUND"));return;},
+ "remove"=>{entries.remove("wrong");},
+ _=>panic!()
+ }
+ fs::write("book",entries.into_iter().map(|(k,v)|format!("{k}\t{v}\n")).collect::<String>()).unwrap();
+}
+RS
+cat > Makefile <<'MK'
+.PHONY: phone test
+phone: main.rs
+	rustc main.rs -o phone
+test: phone
+	./phone add Alice 100
+	./phone remove Alice
+	test "$$(./phone get Alice)" = NOT_FOUND
+MK
+echo 1 >> writes"#;
+    let (api, worker) = scripted_model(vec![
+        step("seed", "edit", code),
+        step("fail", "verify", "make test"),
+        reply("Done"),
+        reply("DONE"),
+        reply("Paused for the user"),
+        reply("BLOCKED"),
+    ])?;
+    api.turn(
+        &mut session,
+        "/goal Write a Rust phonebook with add get remove and persistent storage",
+        &vec![],
+    )
+    .await?;
+    worker.join().unwrap()?;
+    drop(session);
+    let mut s = open(true)?;
+    let (api, worker) = scripted_model(vec![
+        step("seed", "edit", code),
+        step(
+            "fix",
+            "edit",
+            r#"sed 's/remove("wrong")/remove(\&args[2])/' main.rs > temp && mv temp main.rs"#,
+        ),
+        step("verify", "verify", "make test"),
+        reply("Fixed delete"),
+        reply("DONE"),
+    ])?;
+    if let Err(err) = api.turn(&mut s, "/goal resume", &vec![]).await {
+        for msg in &s.items {
+            if msg["type"] == "function_call_output" {
+                eprintln!("{}", msg["output"]);
+            }
+        }
+        return Err(err);
+    }
+    worker.join().unwrap()?;
+    assert_eq!(std::fs::read_to_string(work.join("writes"))?, "1\n");
+    let run = |args: &[&str]| -> Result<String> {
+        let r = std::process::Command::new(work.join("phone"))
+            .args(args)
+            .current_dir(&work)
+            .output()?;
+        ensure!(r.status.success(), "phonebook failed");
+        Ok(String::from_utf8(r.stdout)?.trim().to_owned())
+    };
+    run(&["add", "김 민", "010"])?;
+    run(&["add", "Lee", "123"])?;
+    assert_eq!(run(&["get", "김 민"])?, "010");
+    run(&["remove", "김 민"])?;
+    assert_eq!(run(&["get", "김 민"])?, "NOT_FOUND");
+    assert_eq!(run(&["get", "Lee"])?, "123");
+    Ok(())
+}

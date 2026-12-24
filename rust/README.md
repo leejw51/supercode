@@ -620,3 +620,22 @@ The console components live in `frontend/src`. Trunk compiles them to WebAssembl
 Supercode is licensed under the [Apache License, Version 2.0](LICENSE).
 Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
 [Motion and Three.js](web/MOTION-THREE-LICENSE.txt) retain their own licenses.
+
+### Execution controls
+
+- Use `/scope src/lib TASK` to include nested instructions from the root
+  through that directory. Select `/agent NAME TASK`, `/command NAME TASK`
+  or `/skill NAME TASK` for a workspace profile. Agent and command profiles
+  are Markdown under `.supercode/agents` and `.supercode/commands`.
+- `SUPERCODE_CONTEXT_BYTES` sets the history compaction threshold in bytes
+  (default 96000, minimum 8192). `SUPERCODE_MAX_TASK_TOKENS` stops new
+  requests after reported tokens reach the threshold or usage is unknown.
+  An in-flight request can exceed the threshold.
+- Set `SUPERCODE_DISABLE_AGENT_BASH=1` to refuse model shell calls. Set
+  `SUPERCODE_AGENT_NETWORK=deny` to block sandboxed child networking on
+  macOS. Other platforms refuse these commands if deny is requested.
+  These controls do not restrict explicit `!` commands or provider requests.
+- OpenAI tool turns stream public text previews. Set `SUPERCODE_STREAM=0`
+  to disable streaming. Bash progress shows elapsed time and bytes. Opt in
+  to the latest output line with `SUPERCODE_PREVIEW_OUTPUT=1` in trusted
+  projects. Output may contain sensitive data.

@@ -242,7 +242,8 @@ impl Api {
             activity::show("📂 Resuming saved work · checking the files");
         }
         let snapshot = project::snapshot(prompt, &cwd)?;
-        let guidance = project::instructions(cwd.as_ref())?;
+        let mut guidance = project::instructions(cwd.as_ref())?;
+        guidance.push_str(&project::selected(cwd.as_ref(), prompt)?);
 
         let advice = if let Some(request) = prompt.trim().strip_prefix("/advisor ") {
             Some(crate::advisor::consult(request.trim()).await?)

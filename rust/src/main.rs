@@ -14,6 +14,7 @@ mod journal;
 mod library;
 mod mcp;
 mod network;
+mod ollama;
 mod platform;
 mod project;
 mod provider;
@@ -35,6 +36,7 @@ mod ssh_prompt;
 mod task;
 use shutdown::STOP;
 mod store;
+mod stream;
 mod terminal;
 mod web;
 mod workspace;
@@ -108,14 +110,13 @@ impl Api {
         self.complete_inner(body, false).await
     }
     async fn complete_inner(&self, mut body: Value, once: bool) -> Result<Value> {
-        if self.provider == Provider::Ollama && self.model.starts_with("qwen3:") {
-            // Qwen3 hybrid models understand this template flag. Keep the
-            // output budget available for structured tool calls.
-            if let Some(instructions) = body["instructions"].as_str() {
-                body["instructions"] = json!(format!("{instructions}\n/no_think"));
-            }
-        }
-        let mut req = self.client.post(&self.url);
+        let native = self.provider == Provider::Ollama && self.model.starts_with("qwen3:");
+        let mut req = if native {
+            body = ollama::request(&body)?;
+            self.client.post("http://127.0.0.1:11434/api/chat")
+        } else {
+            self.client.post(&self.url)
+        };
         if let Some(key) = &self.key {
             if !self.provider.chat() {
                 body["include"] = json!(["reasoning.encrypted_content"]);
@@ -131,6 +132,13 @@ impl Api {
             } else {
                 "max_output_tokens"
             }] = json!(1536);
+        }
+        if !once
+            && self.provider == Provider::Openai
+            && body.get("tools").is_some()
+            && std::env::var("SUPERCODE_STREAM").as_deref() != Ok("0")
+        {
+            body["stream"] = json!(true);
         }
         req = req.json(&body);
         if self.h3 {
@@ -152,12 +160,15 @@ impl Api {
             .get("x-ratelimit-remaining-tokens")
             .and_then(|x| x.to_str().ok()?.parse::<u64>().ok());
         let status = response.status();
-        if status.as_u16() == 413 && body.get("tools").is_some() {
+        if status.as_u16() == 413 && (body.get("tools").is_some() || body.get("format").is_some()) {
             return Ok(json!({"overflow":true}));
         }
-        let mut data: Value = response.json().await?;
+        let mut data = stream::read(response).await?;
+        if native && status.is_success() {
+            data = ollama::response(&data, body.get("format").is_some())?;
+        }
         if status.is_client_error()
-            && body.get("tools").is_some()
+            && (body.get("tools").is_some() || body.get("format").is_some())
             && matches!(
                 data["error"]["code"].as_str(),
                 Some("context_length_exceeded" | "request_too_large" | "context_window_exceeded")
@@ -171,7 +182,7 @@ impl Api {
         // Never execute a partial tool argument stream. Let the task retry
         // with smaller edits while preserving the last durable step.
         if status.is_success()
-            && body.get("tools").is_some()
+            && (body.get("tools").is_some() || body.get("format").is_some())
             && (data["choices"][0]["finish_reason"] == "length"
                 || (data["status"] == "incomplete"
                     && data["incomplete_details"]["reason"] == "max_output_tokens"))

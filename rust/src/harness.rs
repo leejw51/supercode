@@ -208,7 +208,31 @@ fn run_shell(
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?)
         .spawn()?;
-    let (status, expired) = crate::shutdown::wait_child(child, timeout)?;
+    // Open a separate handle so seeking cannot move the child's output offset.
+    let mut reader = named.as_ref().and_then(|f| f.reopen().ok());
+    let preview = std::env::var("SUPERCODE_PREVIEW_OUTPUT").as_deref() == Ok("1");
+    let (status, expired) = crate::shutdown::wait_child(child, timeout, |elapsed| {
+        if let Some(file) = reader.as_mut()
+            && let Ok(meta) = file.metadata()
+        {
+            let bytes = meta.len();
+            let mut detail = format!("{bytes} output bytes");
+            if preview
+                && bytes > 0
+                && file
+                    .seek(io::SeekFrom::Start(bytes.saturating_sub(512)))
+                    .is_ok()
+            {
+                let mut buf = [0u8; 512];
+                if let Ok(n) = file.read(&mut buf)
+                    && n > 0
+                {
+                    detail = String::from_utf8_lossy(&buf[..n]).into_owned();
+                }
+            }
+            crate::activity::preview(&format!("Bash {}s", elapsed.as_secs()), &detail);
+        }
+    })?;
     event.status(if expired {
         124
     } else {

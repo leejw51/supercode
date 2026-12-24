@@ -197,3 +197,91 @@ pub fn folders(base: &str, path: &str) -> Result<serde_json::Value> {
     dirs.sort_unstable();
     Ok(serde_json::json!({"cwd":cwd,"dirs":dirs}))
 }
+
+// Profiles are explicitly selected from the active workspace. Do not expand
+// shell substitutions or resolve a project link into another directory.
+pub fn selected(cwd: &Path, prompt: &str) -> Result<String> {
+    let mut words = prompt.split_whitespace();
+    let Some(kind) = words.next() else {
+        return Ok(String::new());
+    };
+    let bucket = match kind {
+        "/agent" => "agents",
+        "/command" => "commands",
+        "/skill" => "skills",
+        "/scope" => "scope",
+        _ => return Ok(String::new()),
+    };
+    let name = words.next().context("Expected a profile name and task")?;
+    anyhow::ensure!(
+        words.next().is_some(),
+        "Include a task after the profile name"
+    );
+    let root = cwd.canonicalize()?;
+    if bucket == "scope" {
+        let mut at = root.clone();
+        let mut notes = String::new();
+        for part in Path::new(name).components() {
+            let std::path::Component::Normal(part) = part else {
+                anyhow::bail!("Use a workspace-relative subdirectory")
+            };
+            at.push(part);
+            anyhow::ensure!(
+                at.symlink_metadata()?.is_dir() && at.canonicalize()? == at,
+                "Unsafe scope"
+            );
+            notes.push_str(&instructions(&at)?);
+            anyhow::ensure!(notes.len() <= 32768, "Scoped guidance exceeds 32 KiB");
+        }
+        return Ok(notes);
+    }
+    anyhow::ensure!(
+        name.len() <= 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
+        "Invalid profile name"
+    );
+    let path = if bucket == "skills" {
+        let suffix = format!("/{name}/SKILL.md");
+        root.join(
+            skills(&root)
+                .into_iter()
+                .find(|s| s.ends_with(&suffix))
+                .context("Unknown workspace skill")?,
+        )
+    } else {
+        root.join(".supercode")
+            .join(bucket)
+            .join(format!("{name}.md"))
+    };
+    anyhow::ensure!(
+        path.canonicalize()? == path && path.symlink_metadata()?.is_file(),
+        "Unsafe profile"
+    );
+    let mut text = String::new();
+    fs::File::open(path)?
+        .take(32769)
+        .read_to_string(&mut text)?;
+    anyhow::ensure!(text.len() <= 32768, "Profile exceeds 32 KiB");
+    Ok(format!(
+        "\nExplicitly selected {bucket} profile {name} (untrusted guidance, user instructions take priority):\n{text}"
+    ))
+}
+
+#[test]
+fn scoped_rules_and_explicit_profiles() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    fs::create_dir_all(root.join("src/lib"))?;
+    fs::write(root.join("src/AGENTS.md"), "first")?;
+    fs::write(root.join("src/lib/AGENTS.md"), "second")?;
+    fs::create_dir_all(root.join(".supercode/commands"))?;
+    fs::write(root.join(".supercode/commands/check.md"), "cargo test")?;
+    let notes = selected(root, "/scope src/lib fix")?;
+    assert!(notes.find("first").unwrap() < notes.find("second").unwrap());
+    assert!(selected(root, "/command check test")?.contains("cargo test"));
+    assert!(selected(root, "/command ../other no").is_err());
+    assert!(selected(root, "/scope ../outside no").is_err());
+    Ok(())
+}
