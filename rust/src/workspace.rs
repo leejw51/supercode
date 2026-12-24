@@ -413,7 +413,34 @@ impl Hub {
             }
             return Ok(Some(base));
         }
-        let state = if input == "/master" {
+        let state = if input == "/fork" || input.starts_with("/fork ") {
+            let parent = self
+                .get(session)?
+                .try_lock_owned()
+                .context("Parent session busy")?;
+            let mut items = parent.session.items.clone();
+            if let Some(n) = input.strip_prefix("/fork ") {
+                let turn = n.trim().parse::<usize>()?;
+                let end = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v["role"] == "user")
+                    .nth(turn)
+                    .map_or(items.len(), |(idx, _)| idx);
+                ensure!(
+                    turn > 0 && turn <= items.iter().filter(|v| v["role"] == "user").count(),
+                    "Unknown turn"
+                );
+                items.truncate(end);
+            }
+            let base = parent.session.library.cwd.clone();
+            drop(parent);
+            let state = self.choose(None, Some(&format!("Fork of {session}")), Some(&base))?;
+            let mut child = self.current()?.try_lock_owned()?;
+            child.session.items = items;
+            child.session.save(0)?;
+            state
+        } else if input == "/master" {
             self.master()?
         } else if input == "/sessions" {
             self.snapshot()?

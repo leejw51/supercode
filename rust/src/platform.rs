@@ -68,10 +68,16 @@ pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
             "SUPERCODE_AGENT_NETWORK must be allow or deny",
         ));
     }
-    #[cfg(not(target_os = "macos"))]
-    if offline.as_deref() == Some("deny") {
+    let root = Path::new(cwd).canonicalize()?;
+    if root.parent().is_none()
+        || !root.is_dir()
+        || std::env::home_dir()
+            .and_then(|p| p.canonicalize().ok())
+            .as_ref()
+            == Some(&root)
+    {
         return Err(io::Error::other(
-            "Network isolation unavailable. Refusing agent command.",
+            "Select a project directory, not the filesystem root or home",
         ));
     }
     #[cfg(target_os = "macos")]
@@ -82,7 +88,7 @@ pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
             .or_else(|| std::env::home_dir().map(|p| p.join(".rustup")))
             .unwrap_or_else(|| scratch.to_owned());
         for (name, path) in [
-            ("WORK", Path::new(cwd).canonicalize()?),
+            ("WORK", root),
             ("TMP", scratch.canonicalize()?),
             ("RUST", rustup.clone()),
         ] {
@@ -131,11 +137,49 @@ pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
         }
         cmd
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let mut cmd = {
-        let _ = scratch;
-        bash()
+        // No fallback to an unrestricted shell if namespaces are unavailable.
+        let mut cmd = Command::new("/usr/bin/bwrap");
+        cmd.env_clear()
+            .args(["--die-with-parent", "--new-session", "--unshare-all"]);
+        if offline.as_deref() != Some("deny") {
+            cmd.arg("--share-net");
+        }
+        for dir in [
+            "/usr",
+            "/bin",
+            "/lib",
+            "/lib64",
+            "/etc/alternatives",
+            "/etc/ssl/certs",
+            "/etc/resolv.conf",
+            "/etc/hosts",
+            "/etc/ld.so.cache",
+        ] {
+            if Path::new(dir).exists() {
+                cmd.args(["--ro-bind", dir, dir]);
+            }
+        }
+        cmd.args([
+            "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind",
+        ])
+        .arg(&root)
+        .arg(&root)
+        .arg("--bind")
+        .arg(scratch)
+        .arg(scratch)
+        .arg("--chdir")
+        .arg(&root)
+        .args(["--", "/bin/bash", "--noprofile", "--norc"])
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("HOME", scratch)
+        .env("TMPDIR", scratch)
+        .env("LANG", "C.UTF-8");
+        cmd
     };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let mut cmd = unsupported_sandbox(scratch)?;
     cmd.env(
         "GIT_CEILING_DIRECTORIES",
         Path::new(cwd).parent().unwrap_or(Path::new(cwd)),
@@ -143,4 +187,11 @@ pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
     .env_remove("BASH_ENV")
     .env_remove("ENV");
     Ok(cmd)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn unsupported_sandbox(_: &Path) -> io::Result<Command> {
+    Err(io::Error::other(
+        "Workspace isolation unavailable. Refusing autonomous shell.",
+    ))
 }

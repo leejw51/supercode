@@ -1214,6 +1214,13 @@ async fn private_checkpoint_undo_redo_and_conflict() -> Result<()> {
     fs::write(work.join("src.txt"), "new user change")?;
     assert!(checkpoint::local(&s, "/undo").unwrap().is_err());
     assert_eq!(fs::read_to_string(work.join("src.txt"))?, "new user change");
+    let list = checkpoint::local(&s, "/checkpoints").unwrap()?;
+    let id = list.lines().nth(1).unwrap();
+    let preview = checkpoint::local(&s, &format!("/checkpoint-diff {id} other.txt")).unwrap()?;
+    assert!(preview.contains("+new") && !preview.contains("src.txt"));
+    checkpoint::local(&s, &format!("/undo {id} other.txt")).unwrap()?;
+    assert!(!work.join("other.txt").exists());
+    assert_eq!(fs::read_to_string(work.join("src.txt"))?, "new user change");
     assert_eq!(git(&["ls-files", "--stage"])?, index);
     Ok(())
 }

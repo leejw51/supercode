@@ -23,6 +23,7 @@ use clap::Parser;
 use cli::Mode;
 use provider::Provider;
 mod desktop;
+mod edit;
 mod files;
 mod generation;
 mod harness;

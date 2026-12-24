@@ -89,35 +89,7 @@ impl Repo {
         let mut total = 0;
         for raw in names.split(|&b| b == 0).filter(|p| !p.is_empty()) {
             let name = std::str::from_utf8(raw)?;
-            if name.to_ascii_lowercase().split('/').any(|s| {
-                s.starts_with(".env")
-                    || s.starts_with("id_rsa")
-                    || s.starts_with("id_ed25519")
-                    || matches!(
-                        s,
-                        ".git"
-                            | ".ssh"
-                            | ".aws"
-                            | ".supercode"
-                            | "target"
-                            | "node_modules"
-                            | ".venv"
-                            | ".npmrc"
-                            | ".netrc"
-                    )
-                    || [
-                        "secret",
-                        "mnemonic",
-                        "private_key",
-                        "privatekey",
-                        "credentials",
-                        ".pem",
-                        ".key",
-                        ".p12",
-                    ]
-                    .iter()
-                    .any(|v| s.contains(v))
-            }) {
+            if excluded(name) {
                 continue;
             }
             let path = self.cwd.join(name);
@@ -173,9 +145,17 @@ pub fn local(s: &Session, input: &str) -> Option<Result<String>> {
         cmd @ ("/goal" | "/goal status" | "/goal clear" | "/goal pause") => {
             Some(crate::journal::goal_command(s, cmd))
         }
+        cmd if cmd == "/file" || cmd.starts_with("/file ") => Some((|| {
+            let v: serde_json::Value = serde_json::from_str(cmd[5..].trim())?;
+            Ok(crate::edit::apply(Path::new(&s.library.cwd), &v)?.to_string())
+        })()),
         "/todo" | "/progress" => Some(crate::journal::progress(s)),
         "/checkpoints" => Some(restore(s, input.trim())),
-        cmd if matches!(cmd.split_whitespace().next(), Some("/undo" | "/redo")) => {
+        cmd if matches!(
+            cmd.split_whitespace().next(),
+            Some("/undo" | "/redo" | "/checkpoint-diff")
+        ) =>
+        {
             Some(restore(s, cmd))
         }
         _ => None,
@@ -199,6 +179,7 @@ fn restore(s: &Session, action: &str) -> Result<String> {
     let mut parts = action.split_whitespace();
     let action = parts.next().context("missing command")?;
     let selected = parts.next().unwrap_or(id);
+    let path = parts.next().map(crate::edit::relative).transpose()?;
     ensure!(
         parts.next().is_none() && ids.iter().any(|s| s == selected),
         "Choose an ID from /checkpoints"
@@ -218,20 +199,39 @@ fn restore(s: &Session, action: &str) -> Result<String> {
     } else {
         (read("before")?, read("after")?)
     };
+    let diff = |a: &str, b: &str, preview: bool| -> Result<Vec<u8>> {
+        let mut cmd = repo.cmd();
+        cmd.args([
+            "--literal-pathspecs",
+            "diff",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+        ]);
+        if !preview {
+            cmd.arg("--binary");
+        }
+        cmd.args([a, b, "--"]);
+        if let Some(path) = path {
+            cmd.arg(path);
+        }
+        output(&mut cmd)
+    };
+    if action == "/checkpoint-diff" {
+        let data = diff(&from, &to, true)?;
+        ensure!(
+            data.len() <= 1024 * 1024,
+            "Diff exceeds 1 MiB. Specify one file."
+        );
+        return Ok(String::from_utf8_lossy(&data).into_owned());
+    }
+    let current = repo.capture()?;
     ensure!(
-        repo.capture()? == from,
+        current == from || (path.is_some() && diff(&current, &from, false)?.is_empty()),
         "Files differ from the checkpoint. No files restored."
     );
-    let patch = output(repo.cmd().args([
-        "diff",
-        "--binary",
-        "--no-renames",
-        "--no-ext-diff",
-        "--no-textconv",
-        &from,
-        &to,
-        "--",
-    ]))?;
+    let patch = diff(&from, &to, false)?;
+    ensure!(!patch.is_empty(), "No changes selected");
     let mut file = tempfile::NamedTempFile::new()?;
     file.write_all(&patch)?;
     for check in [true, false] {
@@ -243,4 +243,36 @@ fn restore(s: &Session, action: &str) -> Result<String> {
         output(apply.arg(file.path()))?;
     }
     Ok(format!("Restored {action} · {id}"))
+}
+
+pub(crate) fn excluded(name: &str) -> bool {
+    name.to_ascii_lowercase().split('/').any(|s| {
+        s.starts_with(".env")
+            || s.starts_with("id_rsa")
+            || s.starts_with("id_ed25519")
+            || matches!(
+                s,
+                ".git"
+                    | ".ssh"
+                    | ".aws"
+                    | ".supercode"
+                    | "target"
+                    | "node_modules"
+                    | ".venv"
+                    | ".npmrc"
+                    | ".netrc"
+            )
+            || [
+                "secret",
+                "mnemonic",
+                "private_key",
+                "privatekey",
+                "credentials",
+                ".pem",
+                ".key",
+                ".p12",
+            ]
+            .iter()
+            .any(|v| s.contains(v))
+    })
 }

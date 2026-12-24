@@ -221,6 +221,7 @@ impl Api {
         let mut screenshots = Vec::new();
         let request = objective.as_deref().unwrap_or(prompt);
         let mut task = task::Task::new(request, &session.items);
+        task.pinned = objective.is_some();
         let review = objective.is_some() || recovery.is_some() || task::implementation(prompt);
         let start = session.items.len();
         session

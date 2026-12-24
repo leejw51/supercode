@@ -180,6 +180,7 @@ pub fn event_name(phase: &str) -> &'static str {
 #[derive(Default)]
 pub struct Task {
     pub blocked: bool,
+    pub pinned: bool,
     verified: bool,
     failed_checks: usize,
     planned_at: usize,
@@ -447,7 +448,7 @@ impl Task {
         self.blocked = verdict == "BLOCKED";
         if verdict == "LIMITED"
             || verdict == "BLOCKED"
-            || (verdict == "ANSWER" && !self.edited)
+            || (verdict == "ANSWER" && !self.edited && !self.pinned)
             || (verdict == "DONE" && self.missing().is_none())
         {
             return Ok(false);
@@ -474,7 +475,16 @@ impl Task {
             self.retries <= 3,
             "Task incomplete: repeated final answers without further Bash work or verifiable results. Saved progress can be resumed."
         );
-        self.feedback = Some(reason.chars().take(1000).collect());
+        let next = if self.retries >= 2 {
+            let next = format!(
+                "Change strategy now. The last response made no progress. Perform one minimal, concrete Bash action toward the unmet requirement. Inspect evidence first if uncertain. Do not repeat an unsuccessful approach. If the user forbids actions or a real blocker prevents them, state that instead. {reason}"
+            );
+            crate::journal::record("replan", json!(next))?;
+            next
+        } else {
+            reason.to_string()
+        };
+        self.feedback = Some(next.chars().take(1000).collect());
         Ok(())
     }
 }
