@@ -2328,6 +2328,7 @@ body,
   background: #080e14;
   color: #dfeaf2;
   --vs: #62f6ce;
+  --vs-font-size: 10px;
 }
 .vibeBar {
   display: flex;
@@ -2440,6 +2441,7 @@ body,
   border-color: var(--vs);
 }
 .vsHead {
+  cursor: zoom-in;
   padding-right: 55px;
   display: flex;
   gap: 6px;
@@ -2483,7 +2485,7 @@ body,
     inset 0 2px 6px #000d;
   color: #cddde8;
   font:
-    12px/1.2 ui-monospace,
+    var(--vs-font-size)/1.2 ui-monospace,
     Menlo,
     monospace;
 }
@@ -2511,7 +2513,7 @@ body,
   width: 100%;
   resize: none;
   margin: 0;
-  font: 10px/1.5 var(--mono);
+  font: var(--vs-font-size)/1.5 var(--mono);
   background: #091a1d;
   color: #eefdfa;
   border: 1px solid #296559;

@@ -28,6 +28,13 @@ const server = new Server(
                 stream.end()
                 return
               }
+              if (body.includes("run='inspect'")) throw Error('Phase name reached SSH')
+              if (body.includes("run='pwd && ls -la'")) {
+                stream.write('project')
+                stream.exit(0)
+                stream.end()
+                return
+              }
               if (!assignedFailure) {
                 assignedFailure = true
                 fail = true

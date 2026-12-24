@@ -891,7 +891,8 @@ window.restyleSSH = () => {
     if (t.term) {
       t.term.options.theme = palette()
       t.term.options.fontFamily = window.sshFont
-      t.term.options.fontSize = window.sshSize
+      if (t.panel.parentElement === el('pty')) t.term.options.fontSize = window.sshSize
+      else t.fit.fit()
       t.term.refresh(0, t.term.rows - 1)
     }
   requestAnimationFrame(focus)

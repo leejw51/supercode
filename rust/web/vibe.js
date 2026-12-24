@@ -83,13 +83,13 @@ export function vibeShell(tabs, select, openGrid) {
       camera = { width: w, height: h, scale: z, pan: new Vector2(x, y) }
     }
   }
-  let editingMaster = false,
+  let framed = null,
     landscape = false
-  function masterZoom(enabled) {
-    if (editingMaster === enabled) return
-    editingMaster = enabled
+  function frameNode(target = null) {
+    if (framed === target) return
+    if (framed === master) goal.blur()
+    framed = target
     world.classList.add('vsZooming')
-    if (!enabled) goal.blur()
     draw()
   }
   world.addEventListener('transitionend', (e) => {
@@ -97,14 +97,14 @@ export function vibeShell(tabs, select, openGrid) {
   })
   function draw() {
     // Temporary framing never modifies the saved grid camera.
-    const z = editingMaster
+    const z = framed
       ? Math.max(
           scale,
           Math.min(2.25, (view.clientWidth - 28) / 264, (view.clientHeight - 28) / 264),
         )
       : scale
-    const x = editingMaster ? view.clientWidth / 2 - (master.offsetLeft + 132) * z : pan.x
-    const y = editingMaster ? view.clientHeight / 2 - (master.offsetTop + 132) * z : pan.y
+    const x = framed ? view.clientWidth / 2 - (framed.offsetLeft + 132) * z : pan.x
+    const y = framed ? view.clientHeight / 2 - (framed.offsetTop + 132) * z : pan.y
     matrix.identity().scale(z, z).translate(x, y)
     const m = matrix.elements
     world.style.transform = 'matrix(' + [m[0], m[1], m[3], m[4], m[6], m[7]].join(',') + ')'
@@ -114,7 +114,7 @@ export function vibeShell(tabs, select, openGrid) {
   }
   let autoFit = true
   function fit() {
-    masterZoom(false)
+    frameNode()
     autoFit = true
     const margin = vertical ? 54 : 20
     scale = Math.max(
@@ -125,7 +125,7 @@ export function vibeShell(tabs, select, openGrid) {
     draw()
   }
   function zoom(f, x = view.clientWidth / 2, y = view.clientHeight / 2) {
-    masterZoom(false)
+    frameNode()
     autoFit = false
     const next = Math.max(0.06, Math.min(5, scale * f)),
       p = new Vector2(x, y)
@@ -245,7 +245,6 @@ export function vibeShell(tabs, select, openGrid) {
         card.exit = item.exit
         card.last = null
         card.screen.classList.add('vsReplay')
-        card.screen.style.fontSize = '9px'
         card.screen.replaceChildren(
           node('span', 'vsResult', card.scrollback || ''),
           document.createTextNode(
@@ -313,28 +312,26 @@ export function vibeShell(tabs, select, openGrid) {
       world.append(host)
       host.append(t.panel)
       t.panel.hidden = false
+      // Fit the PTY at the same logical font size as Master. The world handles zoom.
+      Object.assign(host.style, {
+        left: button.offsetLeft + button.clientLeft + screen.offsetLeft + 5 + 'px',
+        top: button.offsetTop + button.clientTop + screen.offsetTop + 5 + 'px',
+        width: screen.clientWidth - 10 + 'px',
+        height: screen.clientHeight - 10 + 'px',
+      })
+      t.term.options.fontSize = parseFloat(getComputedStyle(goal).fontSize)
+      t.fit.fit()
       t.term.refresh(0, t.term.rows - 1)
     }
-    // Preserve the PTY's rows and columns. Never refit a terminal to the tile.
-    const surface = t.panel.querySelector('.xterm-screen')
-    const w = surface?.offsetWidth,
-      h = surface?.offsetHeight
-    if (!w || !h) return
-    const k = Math.min((screen.clientWidth - 10) / w, (screen.clientHeight - 10) / h)
-    Object.assign(card.host.style, {
-      left: button.offsetLeft + button.clientLeft + screen.offsetLeft + 5 + 'px',
-      top: button.offsetTop + button.clientTop + screen.offsetTop + 5 + 'px',
-      width: (screen.clientWidth - 10) / k + 'px',
-      height: (screen.clientHeight - 10) / k + 'px',
-      transform: 'scale(' + k + ')',
-    })
   }
   function unmount(card) {
     if (!card.host) return
     if (inline === card) release()
+    if (framed === card.button) frameNode()
     if (card.host.contains(card.t.panel)) {
       card.t.panel.hidden = card.hidden
       $('pty').append(card.t.panel)
+      if (card.t.term) card.t.term.options.fontSize = window.sshSize
     }
     card.host.remove()
     card.host = null
@@ -501,6 +498,9 @@ export function vibeShell(tabs, select, openGrid) {
         node('strong', '', (t.admin ? 'sudo · ' : '') + (t.label || t.host)),
         status,
       )
+      head.title = korean()
+        ? '클릭해서 확대 또는 원래 배율로 복귀'
+        : 'Click to zoom in or restore the grid'
       const activity = node('span', 'vsActivity', t.cwd || 'Manual SSH')
       button.append(head, screen, activity)
       const expand = node('button', 'vsExpand', '↗')
@@ -519,7 +519,11 @@ export function vibeShell(tabs, select, openGrid) {
       button.onclick = (e) => {
         if (dragged && e.detail) return
         if (!t.term || t.prompt || t.ws?.readyState !== 1) expand.click()
-        else typeHere(card)
+        else {
+          if (head.contains(e.target)) frameNode(framed === button ? null : button)
+          else if (framed !== button) frameNode()
+          typeHere(card)
+        }
       }
       const copy = node('button', 'vsCopy', '⧉')
       copy.style.left = x + 201 + 'px'
@@ -615,7 +619,7 @@ export function vibeShell(tabs, select, openGrid) {
     }
   }
   function hide() {
-    masterZoom(false)
+    frameNode()
     release()
     if (!page.hidden) {
       camera = { width, height, scale, pan: pan.clone() }
@@ -636,7 +640,7 @@ export function vibeShell(tabs, select, openGrid) {
   let size = ''
   new ResizeObserver(() => {
     const next = view.clientWidth + 'x' + view.clientHeight
-    if (!page.hidden && editingMaster) draw()
+    if (!page.hidden && framed) draw()
     else if (!page.hidden && autoFit && size && size !== next) {
       if (!inline && landscape !== wide()) {
         layout()
@@ -668,6 +672,8 @@ export function vibeShell(tabs, select, openGrid) {
   function updateMaster() {
     const n = available().length,
       ko = korean()
+    $('vibeCloseAll').textContent = ko ? 'SSH 세션 모두 닫기' : 'Close all SSH sessions'
+    $('vibeExit').textContent = ko ? 'SSH 화면으로' : 'Back to SSH'
     const label = ko ? 'SSH ' + n + '개 · 자동 배분' : n + ' SSH · Auto assign'
     if (notice.textContent !== label) notice.textContent = label
     goal.placeholder = ko
@@ -676,9 +682,9 @@ export function vibeShell(tabs, select, openGrid) {
     run.textContent = ko ? '실행 ↑' : 'Run ↑'
     run.disabled = !n || busy || !$('vibeStop').hidden
   }
-  goal.onfocus = () => masterZoom(true)
+  goal.onfocus = () => frameNode(master)
   document.addEventListener('click', (e) => {
-    if (editingMaster && !master.contains(e.target)) masterZoom(false)
+    if (framed && !framed.contains(e.target) && !inline?.host.contains(e.target)) frameNode()
   })
   master.onclick = (e) => {
     if (!run.contains(e.target)) goal.focus()
@@ -687,7 +693,7 @@ export function vibeShell(tabs, select, openGrid) {
     if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault()
       e.stopPropagation()
-      masterZoom(false)
+      frameNode()
       view.focus()
       return
     }
@@ -703,11 +709,11 @@ export function vibeShell(tabs, select, openGrid) {
     busy = true
     run.disabled = true
     try {
-      await api('vibe-start', { goal: text, targets })
-      targets.forEach(({ id }, i) => effects.start(cards.get(id), 260 + (i % 8) * 90))
+      const { selected } = await api('vibe-start', { goal: text, targets })
+      selected.forEach((id, i) => effects.start(cards.get(id), 260 + (i % 8) * 90))
       if (text === goal.value) {
         goal.value = ''
-        masterZoom(false)
+        frameNode()
       }
       await poll()
     } catch (e) {
@@ -829,6 +835,11 @@ export function vibeShell(tabs, select, openGrid) {
           c.seq = null
           c.batch = data.batch
           c.screen.classList.remove('vsReplay')
+          if (!data.rows.some((row) => row.id === c.t.id)) {
+            effects.stop(c)
+            c.rain?.remove()
+          }
+          showSurface(c)
           c.activity.textContent = c.t.cwd || 'Manual SSH'
           c.button.title = guid(c.t.id)
         }

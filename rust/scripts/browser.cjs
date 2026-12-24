@@ -575,6 +575,8 @@ const assert = require('node:assert')
       if ('diagnostic' in item) decision = { source: '// ' + item.assignment + '\nfn main() {}' }
       else if (item.slots)
         decision = { tasks: item.slots.map((s, i) => (i < 2 ? 'Test node ' + s.slot : null)) }
+      else if (item.assignment === 'check routing' && item.history.length === 0)
+        decision = { phase: 'inspect', command: 'inspect' }
       else if (item.verified && item.history.at(-1).output.includes('test passed'))
         decision = { phase: 'done' }
       else if (item.history.at(-1)?.output.includes('fixture failed'))
@@ -685,6 +687,20 @@ const assert = require('node:assert')
         await p.click('#exitSSH')
         await p.waitForSelector('#vibe:visible')
       }
+      await p.fill('#vibeGoal', '01: check routing\n02: check routing')
+      await p.click('#vibeRun')
+      await p.waitForFunction(
+        async () => {
+          const v = await api('vibe-status')
+          return v.rows.length === 2 && v.rows.every((r) => r.state === 'verified')
+        },
+        null,
+        { timeout: 16000 },
+      )
+      const routed = await p.evaluate(() => api('vibe-status'))
+      assert.deepEqual(routed.rows.map((r) => r.id).sort(), four.slice(0, 2).sort())
+      assert.equal(await p.locator('.vsNode[data-phase]').count(), 2)
+      console.log('PASS explicit routing without idle workers')
       await p.click('#vibeQuick')
       await p.waitForSelector('.vsRain')
       assert.equal(await p.locator('.vsRain').count(), 4)
@@ -693,6 +709,17 @@ const assert = require('node:assert')
         await p.locator('#vibe').screenshot({ path: 'target/vibe-shell-preview/rain.png' })
       }
       await p.waitForSelector('.vsGlow', { timeout: 5000 })
+      const masterFont = await p
+        .locator('#vibeGoal')
+        .evaluate((el) => getComputedStyle(el).fontSize)
+      assert.equal(masterFont, '10px')
+      assert.equal(
+        await p
+          .locator('.vsReplay')
+          .first()
+          .evaluate((el) => getComputedStyle(el).fontSize),
+        masterFont,
+      )
       if (process.env.VIBE_SCREENSHOT) {
         await p.waitForTimeout(900)
         await p.locator('#vibe').screenshot({ path: 'target/vibe-shell-preview/quick.png' })
@@ -700,6 +727,37 @@ const assert = require('node:assert')
       await p.waitForSelector('#vibeStatus:text("4/4 verified")')
       assert.equal(parallel, 4)
       assert.equal(await p.locator('.vsNode[data-phase=verified]').count(), 4)
+      // A new numbered prompt must not reuse the previous four-node batch.
+      await p.fill('#vibeGoal', '01: qsort\n02: bubble sort')
+      await p.click('#vibeRun')
+      await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 16000 })
+      const afterQuick = await p.evaluate(() => api('vibe-status'))
+      assert.equal(afterQuick.rows.length, 2)
+      for (const [i, assignment] of ['qsort', 'bubble sort'].entries()) {
+        assert.equal(afterQuick.rows.find((r) => r.id === four[i]).preview.assignment, assignment)
+      }
+      for (const i of [2, 3]) {
+        assert.equal(await nodes.nth(i).getAttribute('data-phase'), null)
+        assert.equal(await nodes.nth(i).locator('.vsReplay,.vsRain').count(), 0)
+      }
+      console.log('PASS Quick Start followed by 01: qsort, 02: bubble sort')
+      const baseline = await p.innerText('#vibeScale')
+      const head = nodes.nth(1).locator('.vsHead strong')
+      await head.click()
+      await p.waitForFunction(() => {
+        const r = document.querySelector('.vsTyping').getBoundingClientRect()
+        const v = document.querySelector('#vibeView').getBoundingClientRect()
+        return (
+          Math.abs(r.x + r.width / 2 - v.x - v.width / 2) < 1 &&
+          Math.abs(r.y + r.height / 2 - v.y - v.height / 2) < 1
+        )
+      })
+      assert.equal(await p.locator('.vsInline').getAttribute('data-id'), four[1])
+      assert(
+        await p.evaluate(() => document.activeElement.matches('.vsInline .xterm-helper-textarea')),
+      )
+      await head.click()
+      assert.equal(await p.innerText('#vibeScale'), baseline)
       await p.click('#vibePlus')
       const zoom = await p.innerText('#vibeScale')
       await p.waitForFunction(async () => (await api('tabs')).layout.group?.length === 4)
@@ -711,6 +769,10 @@ const assert = require('node:assert')
           await p.evaluate(() =>
             document.activeElement.matches('.vsInline .xterm-helper-textarea'),
           ),
+        )
+        assert.equal(
+          await p.locator('.vsInline .xterm-rows').evaluate((el) => getComputedStyle(el).fontSize),
+          masterFont,
         )
         await p.keyboard.type('inline-' + i + '-')
         await p.keyboard.insertText('하이')
