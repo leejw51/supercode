@@ -730,7 +730,7 @@ fn Ssh() -> impl IntoView {
                     <strong>"⚡ VIBE SHELL"</strong>
                     <span id="vibeCount"></span>
                     <button id="vibeAll" hidden=true>"All"</button>
-                    <button id="vibeQuick" title="Run Fibonacci, bubble sort and sliding window in Rust on nodes 1–3">"⚡ QUICK START"</button>
+                    <button id="vibeQuick" title="Run MPSC, quicksort, sliding window and binary tree insertion and inversion in Rust on nodes 1–4">"⚡ QUICK START"</button>
                     <button id="vibeAdd">"＋ Add Session"</button>
                     <div class="vsTests">
                     <span>"Test"</span>
@@ -738,9 +738,20 @@ fn Ssh() -> impl IntoView {
                     <button id="vibeThree" aria-pressed="false">"3×3"</button>
                     </div>
                     <button id="vibeStop" hidden=true>"Stop all"</button>
+                    <button id="vibeDirection" aria-pressed="false">"↔ Horizontal"</button>
+                    <button id="vibeCloseAll">"All Close"</button>
                     <button id="vibeExit">"Exit"</button>
                 </div>
-                <div id="vibeView" tabindex="0" aria-label="SSH sessions"></div>
+                <div id="vibeView" tabindex="0" aria-label="SSH sessions">
+                    <div class="vsMaster">
+                        <strong>"⚡ MASTER"</strong>
+                        <textarea id="vibeGoal" aria-label="Master prompt" maxlength="8192"></textarea>
+                        <div class="row">
+                            <span id="vibeNotice"></span>
+                            <button id="vibeRun" class="primary">"Run ↑"</button>
+                        </div>
+                    </div>
+                </div>
                 <div class="vibeBar">
                     <span id="vibeStatus" role="status"></span>
                     <button id="vibeMinus" aria-label="Zoom out">"−"</button>
@@ -754,17 +765,6 @@ fn Ssh() -> impl IntoView {
                 <p id="vibePickInfo" role="status"></p>
                 <div id="vibeSources"></div>
                 <button id="vibePickCancel">"Cancel"</button>
-            </dialog>
-            <dialog id="vibeSheet" class="sheet">
-                <h2>"⚡ Master"</h2>
-                <p>"One goal · local Ollama · parallel SSH workers. Each worker uses a private project under ~/.supercode/user/."</p>
-                <textarea id="vibeGoal" rows="4" placeholder="What should the team build and verify?"></textarea>
-                <div id="vibeTargets"></div>
-                <p id="vibeNotice" role="status"></p>
-                <div class="row">
-                    <button id="vibeCancel">"Cancel"</button>
-                    <button id="vibeRun" class="primary">"Assign & run"</button>
-                </div>
             </dialog>
             <div class="vaultBar">
                 <span id="vaultStatus">

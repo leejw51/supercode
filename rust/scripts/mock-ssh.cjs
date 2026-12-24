@@ -70,6 +70,8 @@ const server = new Server(
             channel.setEncoding('utf8')
             channel.on('data', (text) => {
               input += text
+              const inline = input.match(/inline-([01])-하이\r$/)
+              if (inline) channel.write('\r\nOK-' + inline[1] + '\r\n')
               if (input.endsWith('folder-update'))
                 setTimeout(
                   () => channel.write('\x1b]1337;CurrentDir=/tmp/after disconnect\x07'),

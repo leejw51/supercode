@@ -25,7 +25,7 @@ struct GridView {
     selected: Option<String>,
     focused: Option<String>,
     camera: Option<[f64; 5]>,
-    targets: Vec<(String, String)>,
+    vertical: bool,
 }
 
 impl Workspace {
@@ -125,21 +125,13 @@ impl Workspace {
                     && state.focused.as_ref().is_none_or(valid),
                 "invalid session layout"
             );
-            ensure!(
-                state.targets.len() <= 64
-                    && state.targets.iter().all(|(id, path)| valid(id)
-                        && path.starts_with('/')
-                        && path.len() <= 4096
-                        && !path.chars().any(char::is_control)),
-                "invalid project"
-            );
             if let Some([w, h, z, x, y]) = state.camera {
                 ensure!(
                     w > 0.
                         && h > 0.
                         && w <= 3000.
-                        && h <= 3000.
-                        && (0.01..=5.).contains(&z)
+                        && h <= 20000.
+                        && (0.001..=5.).contains(&z)
                         && x.abs() < 100000.
                         && y.abs() < 100000.,
                     "invalid camera"

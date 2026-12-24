@@ -439,7 +439,7 @@ function render() {
   list.replaceChildren()
   const counts = new Map()
   for (const t of tabs.values()) {
-    t.panel.hidden = t !== active
+    if (t.panel.parentElement === el('pty')) t.panel.hidden = t !== active
     const b = document.createElement('button')
     b.className =
       'chip' + (t === active ? ' chosen' : '') + (t.prompt ? ' waiting' : t.ws ? ' online' : '')
@@ -673,6 +673,41 @@ el('connect').onclick = () => {
     disconnect(active)
     render()
   } else connect(active)
+}
+el('vibeCloseAll').onclick = async () => {
+  const sessions = [...tabs.values()]
+  const n = sessions.length
+  if (
+    !n ||
+    !confirm(
+      document.documentElement.lang === 'ko'
+        ? '숨겨진 세션을 포함해 SSH 세션 ' +
+            n +
+            '개를 모두 닫을까요? 진행 중인 작업이 중단될 수 있습니다.'
+        : 'Close all ' +
+            n +
+            ' SSH sessions, including hidden ones? Running tasks may be interrupted.',
+    )
+  )
+    return
+  el('vibeCloseAll').disabled = true
+  try {
+    if (!el('vibeStop').hidden) await api('vibe-stop')
+    for (const t of sessions) {
+      if (tabs.get(t.id) !== t) continue
+      await api('close-tab', { id: t.id })
+      if (tabs.get(t.id) !== t) continue
+      disconnect(t)
+      tabs.delete(t.id)
+    }
+  } catch (e) {
+    warn(e)
+  } finally {
+    if (!tabs.has(active?.id)) active = tabs.values().next().value
+    render()
+    vibe.refresh()
+    el('vibeCloseAll').disabled = !tabs.size
+  }
 }
 el('closeTab').onclick = async () => {
   const t = active

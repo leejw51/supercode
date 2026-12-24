@@ -1,3 +1,4 @@
+import { dispatchEffects } from './vibe-effects.js'
 import { Matrix3 } from 'three/src/math/Matrix3.js'
 import { Vector2 } from 'three/src/math/Vector2.js'
 
@@ -14,7 +15,13 @@ export function vibeShell(tabs, select, openGrid) {
   const view = $('vibeView'),
     page = $('vibe'),
     world = node('div', 'vsWorld')
+  const master = view.querySelector('.vsMaster'),
+    goal = $('vibeGoal'),
+    run = $('vibeRun'),
+    notice = $('vibeNotice')
+  let vertical = false
   view.append(world)
+  const effects = dispatchEffects(view, world, reduced)
   let selected,
     timer,
     frame,
@@ -28,8 +35,7 @@ export function vibeShell(tabs, select, openGrid) {
   const cards = new Map(),
     pan = new Vector2(),
     matrix = new Matrix3(),
-    points = new Map(),
-    allowed = new Map()
+    points = new Map()
   let pending = Promise.resolve(),
     saveTimer,
     focusId = null,
@@ -54,7 +60,7 @@ export function vibeShell(tabs, select, openGrid) {
       selected: selected?.id,
       focused: focusId,
       camera: c ? [c.width, c.height, c.scale, c.pan.x, c.pan.y] : null,
-      targets: [...allowed].filter(([id]) => tabs.has(id)),
+      vertical,
     }
     return store({ layout })
   }
@@ -67,6 +73,7 @@ export function vibeShell(tabs, select, openGrid) {
     return [...new Set([...order, ...tabs.keys()])].filter((id) => tabs.has(id))
   }
   function restore(s = {}) {
+    vertical = !!s.vertical
     order = s.order || []
     group = s.group
     restored = tabs.get(s.selected)
@@ -75,24 +82,50 @@ export function vibeShell(tabs, select, openGrid) {
       const [w, h, z, x, y] = s.camera
       camera = { width: w, height: h, scale: z, pan: new Vector2(x, y) }
     }
-    for (const [id, path] of s.targets || []) if (tabs.has(id)) allowed.set(id, path)
   }
+  let editingMaster = false,
+    landscape = false
+  function masterZoom(enabled) {
+    if (editingMaster === enabled) return
+    editingMaster = enabled
+    world.classList.add('vsZooming')
+    if (!enabled) goal.blur()
+    draw()
+  }
+  world.addEventListener('transitionend', (e) => {
+    if (e.target === world) world.classList.remove('vsZooming')
+  })
   function draw() {
-    matrix.identity().scale(scale, scale).translate(pan.x, pan.y)
+    // Temporary framing never modifies the saved grid camera.
+    const z = editingMaster
+      ? Math.max(
+          scale,
+          Math.min(2.25, (view.clientWidth - 28) / 264, (view.clientHeight - 28) / 264),
+        )
+      : scale
+    const x = editingMaster ? view.clientWidth / 2 - (master.offsetLeft + 132) * z : pan.x
+    const y = editingMaster ? view.clientHeight / 2 - (master.offsetTop + 132) * z : pan.y
+    matrix.identity().scale(z, z).translate(x, y)
     const m = matrix.elements
     world.style.transform = 'matrix(' + [m[0], m[1], m[3], m[4], m[6], m[7]].join(',') + ')'
-    $('vibeScale').textContent = Math.round(scale * 100) + '%'
-    view.style.backgroundPosition = pan.x + 'px ' + pan.y + 'px'
+    $('vibeScale').textContent = Math.round(z * 100) + '%'
+    view.style.backgroundPosition = x + 'px ' + y + 'px'
     if (!page.hidden) schedule()
   }
   let autoFit = true
   function fit() {
+    masterZoom(false)
     autoFit = true
-    scale = Math.min(1.8, (view.clientWidth - 32) / width, (view.clientHeight - 32) / height)
+    const margin = vertical ? 54 : 20
+    scale = Math.max(
+      0.001,
+      Math.min(5, (view.clientWidth - margin) / width, (view.clientHeight - 20) / height),
+    )
     pan.set((view.clientWidth - width * scale) / 2, (view.clientHeight - height * scale) / 2)
     draw()
   }
   function zoom(f, x = view.clientWidth / 2, y = view.clientHeight / 2) {
+    masterZoom(false)
     autoFit = false
     const next = Math.max(0.06, Math.min(5, scale * f)),
       p = new Vector2(x, y)
@@ -105,9 +138,25 @@ export function vibeShell(tabs, select, openGrid) {
   }
   $('vibePlus').onclick = () => zoom(1.25)
   $('vibeMinus').onclick = () => zoom(0.8)
-  $('vibeFit').onclick = fit
+  $('vibeFit').onclick = () => {
+    if (landscape !== wide()) {
+      layout()
+      poll()
+    } else fit()
+  }
   view.onwheel = (e) => {
+    if (master.contains(e.target) || inline?.host.contains(e.target)) return
     e.preventDefault()
+    const tile = e.target.closest('.vsNode')
+    if (tile && !e.ctrlKey && !e.metaKey) {
+      const card = cards.get(tile.dataset.id)
+      if (card?.preview && inline !== card) card.screen.scrollTop += e.deltaY
+      else
+        card?.t.term?.scrollLines(
+          Math.sign(e.deltaY) * Math.ceil(Math.abs(e.deltaY) / (e.deltaMode === 0 ? 22 : 1)),
+        )
+      return
+    }
     const r = view.getBoundingClientRect()
     zoom(Math.exp(-e.deltaY * 0.002), e.clientX - r.left, e.clientY - r.top)
   }
@@ -120,6 +169,7 @@ export function vibeShell(tabs, select, openGrid) {
     return new Vector2(e.clientX - r.left, e.clientY - r.top)
   }
   view.onpointerdown = (e) => {
+    if (master.contains(e.target) || inline?.host.contains(e.target)) return
     if (!points.size) dragged = false
     points.set(e.pointerId, pos(e))
     e.target.setPointerCapture(e.pointerId)
@@ -173,6 +223,7 @@ export function vibeShell(tabs, select, openGrid) {
       ).slice(-1800)
     }
     card.preview = record
+    showSurface(card)
     const parts =
       typeof Intl.Segmenter === 'function'
         ? Array.from(
@@ -194,7 +245,7 @@ export function vibeShell(tabs, select, openGrid) {
         card.exit = item.exit
         card.last = null
         card.screen.classList.add('vsReplay')
-        card.screen.style.fontSize = '12px'
+        card.screen.style.fontSize = '9px'
         card.screen.replaceChildren(
           node('span', 'vsResult', card.scrollback || ''),
           document.createTextNode(
@@ -214,6 +265,7 @@ export function vibeShell(tabs, select, openGrid) {
           pulse(card.t, false)
         } else card.screen.append(node('i', 'vsCaret', '▏'))
         card.screen.scrollTop = card.screen.scrollHeight
+        if (n < parts.length) effects.follow(card)
       }
       if (n < parts.length || item.exit == null) {
         if (now - start < 125000) requestAnimationFrame(advance)
@@ -225,6 +277,7 @@ export function vibeShell(tabs, select, openGrid) {
   function paint(card) {
     const { t, screen, status, button } = card,
       term = t.term
+    if (inline?.t === t && (t.prompt || !t.ws || !inline.host.contains(t.panel))) release()
     const state = t.prompt
       ? 'Auth'
       : t.ws?.readyState === 1
@@ -232,42 +285,59 @@ export function vibeShell(tabs, select, openGrid) {
         : t.ws
           ? 'Connecting'
           : 'Offline'
-    status.textContent = state
+    status.textContent = inline === card ? (korean() ? '입력 중' : 'Typing') : state
     button.dataset.state = state
-    const b = term?.buffer.active
-    if (card.preview && !t.prompt && t.ws) return
-    if (!b || t.prompt) {
-      card.last = null
+    if (!term || t.prompt || !t.ws) {
+      unmount(card)
+      screen.style.visibility = ''
       screen.textContent = t.prompt ? 'Authentication required' : 'Select to connect'
       return
     }
-    const rows = []
-    for (let i = 0; i < term.rows; i++)
-      rows.push(
-        (b.getLine(b.viewportY + i)?.translateToString(true) || '').replace(
-          /SC-SUDO-[0-9a-f]{32}:/g,
-          '',
-        ),
-      )
-    const cy = b.baseY + b.cursorY - b.viewportY
-    while (rows.length > cy + 1 && rows.at(-1) === '') rows.pop()
-    const cols = Math.max(
-      b.cursorX + 1,
-      ...rows.map((line) => line.replace(/[^\x00-\x7f]/g, '  ').length),
-    )
-    screen.style.fontSize = Math.min(14, 238 / (cols * 0.615), 200 / (rows.length * 1.2)) + 'px'
-    const text = rows.join('\n')
-    const key = state + '|' + text + '|' + cy + '|' + b.cursorX
-    if (card.last !== key) {
-      card.last = key
-      screen.textContent = text
-      if (cy >= 0 && cy < term.rows && t.ws) {
-        const cursor = node('i', 'vsCursor')
-        cursor.style.left = b.cursorX + 'ch'
-        cursor.style.top = cy * 1.2 + 'em'
-        screen.append(cursor)
-      }
+    mount(card)
+    showSurface(card)
+  }
+  function showSurface(card) {
+    if (!card.host) return
+    const live = inline === card || !card.preview
+    card.host.style.visibility = live ? 'visible' : 'hidden'
+    card.screen.style.visibility = live ? 'hidden' : 'visible'
+  }
+  function mount(card) {
+    const { t, button, screen } = card
+    if (!card.host?.contains(t.panel)) {
+      unmount(card)
+      const host = (card.host = node('div', 'vsTerminal'))
+      host.dataset.id = t.id
+      host.inert = true
+      card.hidden = t.panel.hidden
+      world.append(host)
+      host.append(t.panel)
+      t.panel.hidden = false
+      t.term.refresh(0, t.term.rows - 1)
     }
+    // Preserve the PTY's rows and columns. Never refit a terminal to the tile.
+    const surface = t.panel.querySelector('.xterm-screen')
+    const w = surface?.offsetWidth,
+      h = surface?.offsetHeight
+    if (!w || !h) return
+    const k = Math.min((screen.clientWidth - 10) / w, (screen.clientHeight - 10) / h)
+    Object.assign(card.host.style, {
+      left: button.offsetLeft + button.clientLeft + screen.offsetLeft + 5 + 'px',
+      top: button.offsetTop + button.clientTop + screen.offsetTop + 5 + 'px',
+      width: (screen.clientWidth - 10) / k + 'px',
+      height: (screen.clientHeight - 10) / k + 'px',
+      transform: 'scale(' + k + ')',
+    })
+  }
+  function unmount(card) {
+    if (!card.host) return
+    if (inline === card) release()
+    if (card.host.contains(card.t.panel)) {
+      card.t.panel.hidden = card.hidden
+      $('pty').append(card.t.panel)
+    }
+    card.host.remove()
+    card.host = null
   }
   let group = null,
     creating = false
@@ -294,8 +364,10 @@ export function vibeShell(tabs, select, openGrid) {
         ' · Open ' +
         side * side +
         ' terminals including the original. Reuse existing grid sessions.'
-    for (const t of tabs.values()) {
-      if (t.admin) continue
+    // Keep the original grid source first when the SSH tab order changes.
+    for (const id of new Set([...(group || []), ...visibleOrder()])) {
+      const t = tabs.get(id)
+      if (!t || t.admin) continue
       const b = node('button', 'vsSource')
       b.append(
         node('strong', '', t.label || t.host),
@@ -350,31 +422,70 @@ export function vibeShell(tabs, select, openGrid) {
     layout()
     poll()
   }
+  // Move the live xterm, keeping its input, composition and websocket handlers bound to one GUID.
+  let inline = null
+  function release() {
+    if (!inline) return
+    const card = inline
+    inline = null
+    card.t.term?.blur()
+    card.button.classList.remove('vsTyping')
+    card.host.classList.remove('vsInline')
+    card.host.inert = true
+    showSurface(card)
+  }
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (inline && !inline.host.contains(event.target)) release()
+    },
+    true,
+  )
+  function typeHere(card) {
+    release()
+    const { t, button } = card
+    for (const c of cards.values()) c.button.classList.toggle('vsSelected', c === card)
+    selected = t
+    save()
+    mount(card)
+    effects.stop(card)
+    card.rain?.remove()
+    inline = card
+    card.host.inert = false
+    card.host.classList.add('vsInline')
+    button.classList.add('vsTyping')
+    showSurface(card)
+    t.term.focus()
+  }
+  function wide() {
+    return !vertical && visibleTabs().length > 0 && view.clientWidth > view.clientHeight
+  }
   function layout() {
+    release()
+    for (const card of cards.values()) unmount(card)
     cards.clear()
     world.replaceChildren()
     const list = visibleTabs(),
       count = list.length
-    const columns = Math.min(8, Math.max(1, Math.ceil(Math.sqrt(count))))
+    const columns = vertical ? 1 : Math.min(8, Math.max(1, Math.ceil(Math.sqrt(count))))
     const rows = Math.max(1, Math.ceil(count / columns))
-    width = columns * 308 - 44
-    height = rows * 308 - 44 + 90
-    const master = node('button', 'vsMaster', '⚡ MASTER  ›  Give a goal')
-    master.style.left = width / 2 - 119 + 'px'
-    master.onclick = (e) => {
-      if (!dragged || !e.detail) configure()
-    }
+    landscape = wide()
+    width = columns * 308 - 44 + (landscape ? 308 : 0)
+    height = count ? rows * 308 + (landscape ? -20 : 288) : 264
+    master.style.left = (landscape ? 0 : width / 2 - 132) + 'px'
+    master.style.top = (landscape ? height / 2 - 132 : 0) + 'px'
+    $('vibeDirection').textContent = vertical ? '↕ Vertical' : '↔ Horizontal'
+    $('vibeDirection').setAttribute('aria-pressed', String(vertical))
+    $('vibeCloseAll').disabled = !tabs.size
+    updateMaster()
     world.append(master)
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     svg.setAttribute('width', width)
     svg.setAttribute('height', height)
     world.prepend(svg)
     list.forEach((t, i) => {
-      const x = (i % columns) * 308,
-        y = 90 + Math.floor(i / columns) * 308
-      let len = 5
-      while (len < 32 && list.some((o) => o !== t && o.id.slice(0, len) === t.id.slice(0, len)))
-        len++
+      const x = (landscape ? 308 : 0) + (i % columns) * 308,
+        y = (landscape ? 0 : 308) + Math.floor(i / columns) * 308
       const button = node('button', 'vsNode'),
         head = node('span', 'vsHead'),
         status = node('small', ''),
@@ -386,42 +497,74 @@ export function vibeShell(tabs, select, openGrid) {
       button.title = guid(t.id)
       button.classList.toggle('vsSelected', t === selected)
       head.append(
-        node('strong', '', i + 1 + ' · ' + (t.admin ? 'sudo · ' : '') + (t.label || t.host)),
-        node('span', '', t.id.slice(0, len)),
+        node('b', 'vsNumber', String(i + 1).padStart(2, '0')),
+        node('strong', '', (t.admin ? 'sudo · ' : '') + (t.label || t.host)),
         status,
       )
       const activity = node('span', 'vsActivity', t.cwd || 'Manual SSH')
       button.append(head, screen, activity)
+      const expand = node('button', 'vsExpand', '↗')
+      expand.style.left = x + 229 + 'px'
+      expand.style.top = y + 5 + 'px'
+      expand.title = document.documentElement.lang === 'ko' ? '전체 화면' : 'Full screen'
+      expand.setAttribute('aria-label', expand.title + ' · ' + (i + 1))
+      expand.onclick = (e) => {
+        if (dragged && e.detail) return
+        selected = t
+        focusId = t.id
+        save()
+        hide()
+        select(t)
+      }
       button.onclick = (e) => {
-        if (!dragged || !e.detail) {
-          selected = t
-          focusId = t.id
-          save()
-          hide()
-          select(t)
+        if (dragged && e.detail) return
+        if (!t.term || t.prompt || t.ws?.readyState !== 1) expand.click()
+        else typeHere(card)
+      }
+      const copy = node('button', 'vsCopy', '⧉')
+      copy.style.left = x + 201 + 'px'
+      copy.style.top = y + 5 + 'px'
+      copy.title = (korean() ? 'GUID 복사' : 'Copy GUID') + ' · ' + guid(t.id)
+      copy.setAttribute('aria-label', (korean() ? 'GUID 복사' : 'Copy GUID') + ' · ' + (i + 1))
+      copy.onclick = async (e) => {
+        if (dragged && e.detail) return
+        try {
+          await navigator.clipboard.writeText(guid(t.id))
+          copy.textContent = '✓'
+          setTimeout(() => (copy.textContent = '⧉'), 1500)
+        } catch {
+          window.prompt(korean() ? 'GUID를 복사하세요' : 'Copy GUID', guid(t.id))
         }
       }
-      world.append(button)
-      const side = x + (x + 132 < width / 2 ? 286 : -22),
-        lane = 62 + (i % 6) * 3
-      const path =
-        'M ' +
-        width / 2 +
-        ' 42 V ' +
-        lane +
-        ' H ' +
-        (y === 90 ? x + 132 : side) +
-        ' V ' +
-        (y === 90 ? y : y + 130) +
-        (y === 90 ? '' : ' H ' + (side < x ? x : x + 264))
+      world.append(button, copy, expand)
+      const stand = node('div', 'vsStand')
+      stand.style.left = x + 84 + 'px'
+      stand.style.top = y + 263 + 'px'
+      world.append(stand)
+      const mid = width / 2,
+        target = x + 132
+      const sign = target < mid ? 1 : -1
+      const side = target + sign * (154 + ((i % 3) - 1) * 5)
+      const end = target + sign * 132
+      const center = height / 2
+      const lane = y + 132 < center ? y + 298 : y - 10
+      const path = landscape
+        ? x === 308
+          ? `M264 ${center} C294 ${center} 278 ${y + 132} 308 ${y + 132}`
+          : `M264 ${center} C295 ${center} 269 ${lane} 318 ${lane} S${x - 22} ${lane} ${x - 22} ${lane} C${x - 10} ${lane} ${x - 30} ${y + 132} ${x} ${y + 132}`
+        : y === 308
+          ? `M ${mid} 264 C ${mid} 294 ${target} 278 ${target} ${y}`
+          : `M ${mid} 264 C ${mid} 291 ${side} 273 ${side} 316 S ${side} ${y + 130} ${end} ${y + 130}`
       const wire = document.createElementNS(svg.namespaceURI, 'path')
       wire.setAttribute('d', path)
+      wire.style.stroke = button.style.getPropertyValue('--beam')
+      wire.style.opacity = '0.52'
       svg.append(wire)
       const stop = node('button', 'vsAbort', '■ Stop')
       stop.hidden = true
       stop.style.left = x + 190 + 'px'
       stop.style.top = y + 224 + 'px'
-      stop.setAttribute('aria-label', 'Stop worker ' + t.id.slice(0, len))
+      stop.setAttribute('aria-label', 'Stop worker ' + String(i + 1))
       stop.onclick = () => api('vibe-stop', { id: t.id }).then(poll).catch(warn)
       world.append(stop)
       const card = { t, button, screen, status, activity, path, stop }
@@ -442,6 +585,7 @@ export function vibeShell(tabs, select, openGrid) {
     if (page.hidden) return
     const list = visibleTabs()
     if (cards.size !== list.length || list.some((t) => !cards.has(t.id))) layout()
+    updateMaster()
     for (const c of cards.values()) paint(c)
   }
   function show(t) {
@@ -471,6 +615,8 @@ export function vibeShell(tabs, select, openGrid) {
     }
   }
   function hide() {
+    masterZoom(false)
+    release()
     if (!page.hidden) {
       camera = { width, height, scale, pan: pan.clone() }
       if (saveTimer) save()
@@ -480,124 +626,185 @@ export function vibeShell(tabs, select, openGrid) {
     clearInterval(timer)
     clearTimeout(frame)
     points.clear()
+    for (const card of cards.values()) unmount(card)
     cards.clear()
     world.replaceChildren()
-    $('vibeSheet').close()
+
     pick.close()
     $('vibeSources').replaceChildren()
   }
   let size = ''
   new ResizeObserver(() => {
     const next = view.clientWidth + 'x' + view.clientHeight
-    if (!page.hidden && autoFit && size && size !== next) fit()
+    if (!page.hidden && editingMaster) draw()
+    else if (!page.hidden && autoFit && size && size !== next) {
+      if (!inline && landscape !== wide()) {
+        layout()
+        poll()
+      } else fit()
+    }
     if (!page.hidden) size = next
   }).observe(view)
   $('vibeExit').onclick = () => $('shell').click()
   $('vibeAdd').onclick = () => $('addHost').click()
   document.addEventListener('keydown', (e) => {
+    if (master.contains(e.target) || inline?.host.contains(e.target)) return
     if (!page.hidden && e.key === 'Escape' && !document.querySelector('dialog[open]')) {
       e.preventDefault()
       $('vibeExit').click()
     }
   })
-  function configure() {
-    const box = $('vibeTargets')
-    box.replaceChildren()
-    for (const [idx, t] of visibleTabs().entries()) {
-      if (t.admin || t.prompt || t.ws?.readyState !== 1) continue
-      const label = node('label', 'vsTarget'),
-        check = node('input', ''),
-        path = node('input', '')
-      check.type = 'checkbox'
-      check.checked = allowed.has(t.id)
-      path.value = '/vibeshell/' + t.id + '/project'
-      path.readOnly = true
-      path.title = '~/.supercode/user/<account>' + path.value
-      path.placeholder = '/absolute/project'
-      path.setAttribute('aria-label', 'Approved project for ' + t.host)
-      label.append(
-        check,
-        node(
-          'span',
-          '',
-          'Node ' + (idx + 1) + ' · ' + t.user + '@' + t.host + ' · ' + t.id.slice(0, 6),
-        ),
-        path,
-      )
-      label.dataset.id = t.id
-      label.dataset.slot = idx + 1
-      box.append(label)
-    }
-    $('vibeNotice').textContent = box.children.length
-      ? 'Only checked projects are authorized.'
-      : 'Connect a standard SSH session first.'
-    $('vibeSheet').showModal()
-    $('vibeGoal').focus()
+  const korean = () => document.documentElement.lang === 'ko'
+  const available = () =>
+    visibleTabs().flatMap((t, i) =>
+      !t.admin && !t.prompt && t.ws?.readyState === 1 ? [{ id: t.id, slot: i + 1 }] : [],
+    )
+  $('vibeDirection').onclick = () => {
+    vertical = !vertical
+    camera = null
+    layout()
+    poll()
   }
-  $('vibeCancel').onclick = () => $('vibeSheet').close()
-  $('vibeRun').onclick = async () => {
-    if (busy) return
-    const targets = [],
-      explicit = new Map(),
-      common = []
-    for (const line of $('vibeGoal').value.split('\n')) {
-      const m = line.match(/^\s*(?:node|노드)\s*(\d+)\s*[:：]\s*(.+)$/i)
-      if (m) explicit.set(Number(m[1]), m[2])
-      else common.push(line)
-    }
-    for (const row of $('vibeTargets').children) {
-      const task = explicit.get(Number(row.dataset.slot))
-      if (row.firstChild.checked && (!explicit.size || task))
-        targets.push({
-          id: row.dataset.id,
-          cwd: row.lastChild.value,
-          assignment: task ? [task, ...common].join('\n') : undefined,
-        })
-    }
-    if (explicit.size && explicit.size !== targets.length) {
-      $('vibeNotice').textContent = 'Check every assigned node and finish SSH authentication first.'
+  function updateMaster() {
+    const n = available().length,
+      ko = korean()
+    const label = ko ? 'SSH ' + n + '개 · 자동 배분' : n + ' SSH · Auto assign'
+    if (notice.textContent !== label) notice.textContent = label
+    goal.placeholder = ko
+      ? '무엇을 할까요?\n각 프로젝트를 실행하고 오류가 있으면 고쳐줘'
+      : 'What should the team do?\nRun each project and fix any errors'
+    run.textContent = ko ? '실행 ↑' : 'Run ↑'
+    run.disabled = !n || busy || !$('vibeStop').hidden
+  }
+  goal.onfocus = () => masterZoom(true)
+  document.addEventListener('click', (e) => {
+    if (editingMaster && !master.contains(e.target)) masterZoom(false)
+  })
+  master.onclick = (e) => {
+    if (!run.contains(e.target)) goal.focus()
+  }
+  goal.onkeydown = (e) => {
+    if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault()
+      e.stopPropagation()
+      masterZoom(false)
+      view.focus()
       return
     }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault()
+      if (!e.repeat) run.click()
+    }
+  }
+  run.onclick = async () => {
+    const targets = available(),
+      text = goal.value
+    if (busy || !text.trim() || !targets.length) return
     busy = true
-    $('vibeRun').disabled = true
+    run.disabled = true
     try {
-      await api('vibe-start', { goal: $('vibeGoal').value, targets })
-      allowed.clear()
-      targets.forEach((t) => allowed.set(t.id, t.cwd))
-      save()
-      $('vibeGoal').value = ''
-      $('vibeSheet').close()
-      poll()
+      await api('vibe-start', { goal: text, targets })
+      targets.forEach(({ id }, i) => effects.start(cards.get(id), 260 + (i % 8) * 90))
+      if (text === goal.value) {
+        goal.value = ''
+        masterZoom(false)
+      }
+      await poll()
     } catch (e) {
-      $('vibeNotice').textContent = e.message
+      warn(e)
     } finally {
       busy = false
-      $('vibeRun').disabled = false
+      updateMaster()
     }
+  }
+  // A short, visual-only launch cue. No terminal data is read or sent here.
+  function launch(t, index) {
+    const card = cards.get(t.id)
+    if (!card || inline === card || reduced.matches) return
+    pulse(t, true)
+    effects.start(card, index * 90)
+    card.rain?.remove()
+    const canvas = node('canvas', 'vsRain')
+    canvas.setAttribute('aria-hidden', 'true')
+    canvas.width = 480
+    canvas.height = 384
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    card.rain = canvas
+    card.button.append(canvas)
+    ctx.scale(2, 2)
+    const start = performance.now() + index * 90
+    const symbols = '01ABCDEF<>[]{}:+=_アカタナシツモヌクソ'
+    const streams = Array.from({ length: 26 }, () => ({
+      speed: 95 + Math.random() * 140,
+      offset: Math.random() * 260,
+    }))
+    let last = -100
+    function tick(now) {
+      const age = now - start
+      if (!canvas.isConnected || age > 2450 || reduced.matches || t.prompt || !t.ws) {
+        canvas.remove()
+        return
+      }
+      requestAnimationFrame(tick)
+      if (age < 0 || age - last < 40) return
+      last = age
+      canvas.style.opacity = String(Math.min(1, age / 160, (2450 - age) / 460))
+      ctx.fillStyle = '#020e0b'
+      ctx.fillRect(0, 0, 240, 192)
+      ctx.font = 'bold 10px monospace'
+      streams.forEach(({ offset, speed }, col) => {
+        const y = ((age * speed) / 1000 + offset) % 320
+        for (let j = 0; j < 13; j++) {
+          const line = y - 11 * j
+          if (line < 0 || line > 204) continue
+          ctx.fillStyle = j === 0 ? '#dbffeb' : 'rgba(28,255,137,' + (1 - j / 13) * 0.75 + ')'
+          ctx.fillText(
+            symbols[(col * 31 + j * 11 + Math.floor(age / 130)) % symbols.length],
+            col * 9.4,
+            line,
+          )
+        }
+      })
+      ctx.fillStyle = 'rgba(2,14,10,.88)'
+      ctx.fillRect(0, 69, 240, 54)
+      ctx.textAlign = 'center'
+      ctx.fillStyle = '#60ffac'
+      ctx.font = 'bold 10px monospace'
+      ctx.fillText('RUST   /   0' + (index + 1), 120, 87)
+      ctx.font = 'bold 16px monospace'
+      ctx.fillStyle = '#ecfff4'
+      ctx.fillText(['MPSC', 'QUICKSORT', 'SLIDING WINDOW', 'BINARY TREE'][index], 120, 109)
+      ctx.textAlign = 'left'
+      ctx.fillStyle = '#67ffab'
+      ctx.fillRect(0, ((age % 950) / 950) * 192, 240, 0.8)
+    }
+    requestAnimationFrame(tick)
   }
   $('vibeQuick').onclick = async () => {
     if (busy) return
-    const group = visibleTabs().slice(0, 3)
-    if (group.length !== 3 || group.some((t) => t.admin || t.prompt || t.ws?.readyState !== 1)) {
+    const group = visibleTabs().slice(0, 4)
+    if (group.length !== 4 || group.some((t) => t.admin || t.prompt || t.ws?.readyState !== 1)) {
       warn(
         Error(
-          'Connect and authenticate standard SSH nodes 1, 2 and 3 first. Use Test 2×2 for one server.',
+          'Connect and authenticate standard SSH nodes 1–4 first. Use Test 2×2 for one server.',
         ),
       )
       return
     }
     const goal =
-      'Node 1: Fibonacci\nNode 2: Bubble sort\nNode 3: Sliding window\nAll in Rust. Write and run tests.'
+      'Node 1: MPSC\nNode 2: Quicksort\nNode 3: Sliding window\nNode 4: Binary tree insertion and inversion\nAll in Rust. Write and run tests.'
     busy = true
     $('vibeQuick').disabled = true
     try {
       await api('vibe-start', { goal, quick: true, targets: group.map((t) => ({ id: t.id })) })
-      poll()
+      group.forEach(launch)
+      await poll()
     } catch (e) {
       warn(e)
     } finally {
       busy = false
-      $('vibeQuick').disabled = false
+      $('vibeQuick').disabled = !$('vibeStop').hidden
     }
   }
   $('vibeStop').onclick = () => api('vibe-stop').then(poll).catch(warn)
@@ -610,7 +817,7 @@ export function vibeShell(tabs, select, openGrid) {
       if (page.hidden || ticket !== epoch) return
       $('vibeStop').hidden = !data.running
       $('vibeQuick').disabled = busy || data.running
-      if (data.rows.length) $('vibeStatus').textContent = data.summary
+      if (cards.size && data.rows.length) $('vibeStatus').textContent = data.summary
       for (const c of cards.values()) {
         if (c.batch !== data.batch) {
           c.stop.hidden = true
@@ -635,7 +842,8 @@ export function vibeShell(tabs, select, openGrid) {
           c.button.title = guid(row.id) + ' · ' + row.preview.assignment
           c.task = row.preview.assignment.split('.')[0]
         }
-        if (['interrupted', 'review required'].includes(row.state)) {
+        if (['interrupted', 'review required', 'planning failed'].includes(row.state)) {
+          c.rain?.remove()
           c.preview = null
           c.last = null
           c.seq = null
@@ -649,7 +857,8 @@ export function vibeShell(tabs, select, openGrid) {
         }
         if (row.seq !== c.seq) {
           c.seq = row.seq
-          c.activity.textContent = (c.task ? c.task + ' · ' : '') + row.state + ' · ' + row.step
+          c.activity.textContent =
+            (row.state === 'verified' ? '✓ ' : '') + row.state + ' · ' + (c.task || row.step)
           c.button.dataset.phase = row.state
         }
       }
@@ -664,6 +873,7 @@ export function vibeShell(tabs, select, openGrid) {
     hide,
     pulse,
     visible: () => !page.hidden,
+    refresh,
     restore,
     focus(t) {
       selected = t
@@ -683,9 +893,8 @@ export function vibeShell(tabs, select, openGrid) {
       hide()
       group = null
       camera = null
-      allowed.clear()
-      $('vibeTargets').replaceChildren()
-      $('vibeGoal').value = ''
+      vertical = false
+      goal.value = ''
     },
   }
 }

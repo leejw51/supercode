@@ -573,7 +573,8 @@ const assert = require('node:assert')
       const item = JSON.parse(JSON.parse(raw).messages[1].content)
       let decision
       if ('diagnostic' in item) decision = { source: '// ' + item.assignment + '\nfn main() {}' }
-      else if (item.slots) decision = { tasks: item.slots.map((s) => 'Test ' + s.project) }
+      else if (item.slots)
+        decision = { tasks: item.slots.map((s, i) => (i < 2 ? 'Test node ' + s.slot : null)) }
       else if (item.verified && item.history.at(-1).output.includes('test passed'))
         decision = { phase: 'done' }
       else if (item.history.at(-1)?.output.includes('fixture failed'))
@@ -590,19 +591,30 @@ const assert = require('node:assert')
       await p.click('#vibeOpen')
       await p.waitForSelector('.vsNode')
       const nodes = p.locator('.vsNode')
+      // Wait for the page transition and responsive toolbar before sampling Fit.
+      await p.waitForTimeout(650)
       const rect = await nodes.first().boundingBox()
       assert(Math.abs(rect.width - rect.height) < 1)
       const master = await p.locator('.vsMaster').boundingBox()
       const board = await p.locator('#vibeView').boundingBox()
-      assert(Math.abs(master.x + master.width / 2 - board.x - board.width / 2) < 2)
+      if (board.width > board.height) {
+        assert(master.x < rect.x)
+        assert(Math.abs(master.y + master.height / 2 - board.y - board.height / 2) < 2)
+      } else assert(Math.abs(master.x + master.width / 2 - board.x - board.width / 2) < 2)
+      const initialScale = await p.innerText('#vibeScale')
       await p.click('.vsMaster')
-      for (let i = 0; i < 2; i++) {
-        const row = p.locator('.vsTarget').nth(i)
-        await row.locator('input[type=checkbox]').check()
-        assert(await row.locator('input:last-child').evaluate((n) => n.readOnly))
-      }
-      await p.fill('#vibeGoal', 'Verify both projects')
-      await p.click('#vibeRun')
+      await p.waitForFunction(
+        (initial) => parseInt(document.querySelector('#vibeScale').textContent) > parseInt(initial),
+        initialScale,
+      )
+      await p.press('#vibeGoal', 'Escape')
+      assert.equal(await p.innerText('#vibeScale'), initialScale)
+      await p.click('.vsMaster')
+      assert.equal(await p.locator('dialog[open]').count(), 0)
+      assert(await p.evaluate(() => document.activeElement.id === 'vibeGoal'))
+      assert(Math.abs(master.width - master.height) < 1)
+      await p.fill('#vibeGoal', '두 노드를 골라 프로젝트를 검사하고 오류가 있으면 고쳐줘')
+      await p.press('#vibeGoal', 'Enter')
       await p.waitForSelector('.vsReplay', { timeout: 8000 })
       await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 16000 })
       assert.equal(phases.filter((s) => s === 'edit').length, 1)
@@ -621,7 +633,7 @@ const assert = require('node:assert')
       const report = await p.evaluate(() => api('vibe-status'))
       assert(report.rows.every((r) => r.state === 'interrupted'))
 
-      await nodes.first().click()
+      await p.locator('.vsExpand').first().click()
       await p.waitForSelector('#ssh.expanded')
       assert(
         await p.evaluate(() => document.activeElement.classList.contains('xterm-helper-textarea')),
@@ -644,35 +656,74 @@ const assert = require('node:assert')
         return list
       }
       const four = await fillGrid(2)
-      await p.waitForSelector('.vsNode[data-state="Auth"]')
-      await p.locator('.vsNode[data-state="Auth"]').first().click()
-      await p.waitForSelector('#approvePrompt:text("Use saved password")')
-      await p.click('#approvePrompt')
-      await waitText('Welcome to disposable')
-      await p.click('#exitSSH')
-      await p.waitForSelector('#vibe:visible')
-      await p.locator('.vsNode[data-state="Auth"]').first().click()
-      await p.waitForSelector('#approvePrompt:text("Use saved password")')
-      await p.click('#approvePrompt')
-      await waitText('Welcome to disposable')
-      await p.click('#exitSSH')
-      await p.waitForSelector('#vibe:visible')
+      await p.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText: async (value) => {
+              window.copiedGuid = value
+            },
+          },
+        })
+      })
+      await p.locator('.vsCopy').first().click()
+      assert.equal(await p.evaluate(() => window.copiedGuid.replaceAll('-', '')), four[0])
+      await p.evaluate(() => {
+        delete navigator.clipboard
+        delete window.copiedGuid
+      })
+      await p.click('#vibeDirection')
+      const stack = await nodes.evaluateAll((list) => list.map((n) => n.getBoundingClientRect().x))
+      assert.equal(new Set(stack).size, 1)
+      await p.click('#vibeDirection')
+      for (let i = 0; i < 3; i++) {
+        await p.waitForSelector('.vsNode[data-state="Auth"]')
+        await p.locator('.vsNode[data-state="Auth"]').first().click()
+        await p.waitForSelector('#approvePrompt:text("Use saved password")')
+        await p.click('#approvePrompt')
+        await waitText('Welcome to disposable')
+        await p.click('#exitSSH')
+        await p.waitForSelector('#vibe:visible')
+      }
       await p.click('#vibeQuick')
+      await p.waitForSelector('.vsRain')
+      assert.equal(await p.locator('.vsRain').count(), 4)
+      if (process.env.VIBE_SCREENSHOT) {
+        await p.waitForTimeout(640)
+        await p.locator('#vibe').screenshot({ path: 'target/vibe-shell-preview/rain.png' })
+      }
       await p.waitForSelector('.vsGlow', { timeout: 5000 })
       if (process.env.VIBE_SCREENSHOT) {
         await p.waitForTimeout(900)
         await p.locator('#vibe').screenshot({ path: 'target/vibe-shell-preview/quick.png' })
       }
-      await p.waitForSelector('#vibeStatus:text("3/3 verified")')
-      assert.equal(parallel, 3)
-      assert.equal(await p.locator('.vsNode[data-phase=verified]').count(), 3)
+      await p.waitForSelector('#vibeStatus:text("4/4 verified")')
+      assert.equal(parallel, 4)
+      assert.equal(await p.locator('.vsNode[data-phase=verified]').count(), 4)
       await p.click('#vibePlus')
       const zoom = await p.innerText('#vibeScale')
       await p.waitForFunction(async () => (await api('tabs')).layout.group?.length === 4)
-      await nodes.first().click()
-      await p.waitForSelector('#ssh.expanded')
+      for (const i of [0, 1, 0]) {
+        await nodes.nth(i).click()
+        assert.equal(await p.locator('.vsInline').getAttribute('data-id'), four[i])
+        assert(await p.isVisible('#vibe'))
+        assert(
+          await p.evaluate(() =>
+            document.activeElement.matches('.vsInline .xterm-helper-textarea'),
+          ),
+        )
+        await p.keyboard.type('inline-' + i + '-')
+        await p.keyboard.insertText('하이')
+        await p.keyboard.press('Enter')
+        await p.waitForFunction(
+          (i) => document.querySelector('.vsInline .xterm-rows')?.textContent.includes('OK-' + i),
+          i,
+        )
+        assert(!(await p.locator('.vsInline .xterm-rows').textContent()).includes('OK-' + (1 - i)))
+      }
+      console.log('PASS inline terminal selection, Korean input and SSH routing')
       await p.keyboard.type('folder-update')
-      await p.click('#exitSSH')
+      await p.click('#vibeScale')
       await p.waitForSelector('#vibe:visible')
       await p.evaluate(() => window.flushSSHView())
       await p.goto('about:blank')
@@ -700,9 +751,15 @@ const assert = require('node:assert')
 
     p.once('dialog', (d) => d.accept())
     await p.click('#forget')
-    await p.evaluate(async () => {
-      for (const t of (await api('tabs')).rows) await api('disconnect', { id: t.id })
-    })
+    await p.click('#vibeOpen')
+    p.once('dialog', (d) => d.dismiss())
+    await p.click('#vibeCloseAll')
+    assert((await p.locator('.vsNode').count()) > 0)
+    p.once('dialog', (d) => d.accept())
+    await p.click('#vibeCloseAll')
+    await p.waitForSelector('.vsNode', { state: 'detached', timeout: 15000 })
+    assert.equal(await p.evaluate(async () => (await api('tabs')).rows.length), 0)
+    console.log('PASS All Close confirmation and session removal')
     await p.click('#logout')
     await p.waitForSelector('#words')
     assert.deepEqual(errors, [])

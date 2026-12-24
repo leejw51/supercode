@@ -2110,14 +2110,14 @@ body,
   color: var(--mint);
   border-color: var(--mint);
 }
-#pty .composition-view.active {
+:is(#pty, .vsInline) .composition-view.active {
   color: var(--ink);
   background: var(--surface);
   border-bottom: 2px solid var(--mint);
   line-height: 1.1;
   min-width: 1em;
 }
-#pty .xterm-helper-textarea {
+:is(#pty, .vsInline) .xterm-helper-textarea {
   min-width: 1px;
   min-height: 1px;
   font-size: 16px;
@@ -2393,8 +2393,14 @@ body,
 }
 #vibe .vsMaster {
   position: absolute;
-  width: 238px;
-  height: 46px;
+  width: 264px;
+  height: 264px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: text;
+  user-select: text;
   background: #123633;
   color: var(--vs);
   border: 1px solid #47bba1;
@@ -2412,15 +2418,16 @@ body,
   justify-content: start;
   width: 264px;
   height: 264px;
-  padding: 11px;
+  padding: 8px 9px 7px;
   gap: 6px;
   overflow: hidden;
-  background: #090f16;
+  background: linear-gradient(175deg, #303e4c 0%, #17212d 15%, #101721 80%, #273440 100%);
   color: #cbd7e2;
   border: 1px solid #344658;
   border-radius: 14px;
   box-shadow:
-    inset 0 0 0 4px #151e29,
+    inset 0 1px 1px #ffffff40,
+    inset 0 -3px 3px #05080b80,
     0 8px 20px #0005;
   font:
     12px ui-monospace,
@@ -2433,6 +2440,7 @@ body,
   border-color: var(--vs);
 }
 .vsHead {
+  padding-right: 55px;
   display: flex;
   gap: 6px;
   align-items: center;
@@ -2466,21 +2474,18 @@ body,
   word-break: normal;
   overflow: hidden;
   margin: 0;
-  padding: 0;
+  padding: 5px;
   border: 0;
-  background: transparent;
+  border-radius: 6px;
+  background: #090f16;
+  box-shadow:
+    0 1px 0 #ffffff30,
+    inset 0 2px 6px #000d;
   color: #cddde8;
   font:
     12px/1.2 ui-monospace,
     Menlo,
     monospace;
-}
-.vsCursor {
-  position: absolute;
-  background: #65f5d0;
-  width: 1ch;
-  height: 1.2em;
-  opacity: 0.8;
 }
 .vsActivity {
   white-space: nowrap;
@@ -2489,25 +2494,37 @@ body,
   color: #8cb9da;
   font-size: 11px;
 }
-#vibeSheet {
-  width: min(92vw, 640px);
+#vibe .vsMaster:focus-within {
+  border-color: #94ffe0;
+  box-shadow: 0 0 24px #45fed844;
 }
-#vibeGoal {
+#vibe .vsMaster .row {
+  justify-content: space-between;
+}
+#vibeNotice {
+  font-size: 11px;
+  color: #a4d5cf;
+}
+#vibe #vibeGoal {
+  flex: 1;
+  min-height: 0;
   width: 100%;
+  resize: none;
+  margin: 0;
+  font: 10px/1.5 var(--mono);
+  background: #091a1d;
+  color: #eefdfa;
+  border: 1px solid #296559;
+  border-radius: 9px;
+  padding: 10px;
 }
-#vibeTargets {
-  overflow: auto;
-  max-height: 35dvh;
+#vibe #vibeRun {
+  font-size: 12px;
+  padding: 6px 12px;
+  min-height: 32px;
 }
-#vibeTargets .vsTarget {
-  display: grid;
-  grid-template-columns: 20px 1fr 1fr;
-  gap: 10px;
-  align-items: center;
-  overflow-wrap: anywhere;
-}
-.vsTarget input {
-  min-width: 0;
+#vibe #vibeCloseAll {
+  color: #ffaaa1;
 }
 @media (max-width: 680px) {
   #duplicateTab span {
@@ -2636,4 +2653,124 @@ body,
   .vsGlow {
     text-shadow: none;
   }
+}
+
+#vibe .vsCopy,
+#vibe .vsExpand {
+  position: absolute;
+  width: 28px;
+  height: 27px;
+  min-height: 0;
+  padding: 0;
+  color: #9ef9df;
+  font-size: 16px;
+  background: transparent;
+  border: 0;
+}
+#vibe .vsCopy:hover,
+#vibe .vsExpand:hover {
+  background: #214338;
+}
+.vsInline {
+  pointer-events: auto;
+}
+.vsTerminal:not(.vsInline) {
+  pointer-events: none;
+}
+.vsTerminal {
+  position: absolute;
+  transform-origin: top left;
+  overflow: hidden;
+  user-select: text;
+  cursor: text;
+}
+#vibe .vsWorld .vsNode.vsTyping {
+  border-color: var(--beam);
+  box-shadow:
+    inset 0 0 0 2px var(--beam),
+    0 0 18px color-mix(in srgb, var(--beam) 30%, transparent);
+}
+.vsTyping .vsHead strong {
+  color: var(--beam);
+}
+#vibe .vsAbort {
+  z-index: 1;
+}
+
+.vsStand {
+  position: absolute;
+  width: 96px;
+  height: 23px;
+  pointer-events: none;
+  background: linear-gradient(90deg, #23313e, #506070 45%, #313e4b 70%);
+  clip-path: polygon(32% 0, 68% 0, 71% 72%, 99% 86%, 100% 100%, 0 100%, 1% 86%, 29% 72%);
+}
+.vsNumber {
+  font-size: 13px;
+  letter-spacing: 1px;
+  color: var(--beam);
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: #071019;
+}
+.vsHead small:before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  vertical-align: middle;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+}
+.vsActivity {
+  display: block;
+  padding: 1px 50px 1px 4px;
+  font-size: 10px;
+  color: #bbcad8;
+}
+.vsNode:after {
+  content: '';
+  position: absolute;
+  bottom: 12px;
+  right: 15px;
+  width: 34px;
+  height: 6px;
+  background: repeating-linear-gradient(90deg, #080e15 0 2px, transparent 2px 4px);
+}
+.vsWorld svg {
+  overflow: visible;
+}
+
+.vsRain {
+  position: absolute;
+  inset: 35px 10px 27px;
+  width: calc(100% - 20px);
+  height: calc(100% - 62px);
+  z-index: 1;
+  border-radius: 6px;
+  pointer-events: none;
+  opacity: 0;
+}
+#vibe .vsNode:has(.vsRain) {
+  border-color: #44ed96;
+  box-shadow: 0 0 22px #20f38444;
+}
+.vsNode[data-phase='verified'] .vsActivity {
+  color: #82edba;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .vsWorld.vsZooming {
+    transition: transform 0.24s cubic-bezier(0.22, 0.8, 0.24, 1);
+  }
+}
+.vsEffects {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
 }
