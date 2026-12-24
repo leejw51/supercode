@@ -2,12 +2,17 @@
   <img src="assets/supercode.png" width="540" alt="Supercode — Autonomous Coding Agent">
 </p>
 
-Supercode is a Rust coding agent that works in your project directory. Give it a task in the terminal or web console. It runs Bash commands, reads their output, and uses the results to decide what to do next.
+# Supercode · On-device autonomous coding agent
 
-Run a single task from the command line, resume a project session, or start a server to share a workspace across the terminal and browser. The web console includes SSH tabs, image attachments, and searchable project history.
+Describe a working result in the terminal, browser or desktop app. Supercode edits the selected project, runs tests, investigates failures and checks the result. A local SQLite journal lets you resume an interrupted task.
+
+Use [Ollama](#run-locally-with-ollama) for on-device inference. The Dashboard shows local and cloud usage separately. Cloud providers receive task context when you select them.
+
+> [!IMPORTANT]
+> **Cloud Advisor is enabled by default for Ollama.** With a key saved in Setup, repeated failures can trigger one paid consultation per goal using predefined technology and error labels. For local-only inference, select an installed local model and turn Advisor off in **Setup → Ollama** or set `SUPERCODE_ADVISOR=off`. See [Advisor settings](rust/README.md#ollama-presets-and-optional-cloud-advisor).
 
 > [!WARNING]
-> **Supercode can run unrestricted Bash commands without approval.** It can read credentials, change or delete files, and access the network with your account's permissions. Commands and output enter local history and may be sent to your model provider. Use a disposable account or container for unfamiliar projects.
+> Model-generated Bash can change files in the project and use the network by default. Keep secrets out of the workspace. Explicit shell commands and SSH use the signed-in account's permissions. Use a disposable environment for unfamiliar projects.
 
 ## Working on a coding task
 
@@ -113,7 +118,7 @@ With [Ollama](https://ollama.com/) running locally, try a task without a cloud A
 
 ```bash
 ollama pull qwen3:1.7b
-supercode run --local "Find the test commands for this project and explain what each one checks."
+SUPERCODE_ADVISOR=off supercode run --local "Find the test commands for this project and explain what each one checks."
 ```
 
 To continue the conversation interactively, run `supercode run --local --resume`. Local inference still gives Bash access to your files and network.
@@ -137,7 +142,7 @@ supercode --bind 127.0.0.1:8743
 ## Guides
 
 - [Implementation plan](plan.md)
-- [OpenCode feature comparison and implementation plan](docs/opencode-parity.md)
+- [Feature inventory and acceptance tests](docs/features.md)
 - [Interactive commands and coding workflows](rust/README.md#interactive-commands)
 - [Images, clipboard input, and screenshots](rust/README.md#terminal-and-images)
 - [Sessions and project directories](rust/README.md#wallet-workspace)

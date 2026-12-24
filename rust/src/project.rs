@@ -36,11 +36,11 @@ pub fn instructions(cwd: &Path) -> Result<String> {
     Ok(out)
 }
 
-// Like OpenCode's skill tool, advertise the catalog and load instructions
+// Advertise the catalog and load instructions
 // on demand. Never walk up to a parent project or follow directory links.
 fn skills(cwd: &Path) -> Vec<String> {
     let mut paths = Vec::new();
-    for prefix in [".supercode", ".agents", ".opencode"] {
+    for prefix in [".supercode", ".agents"] {
         let base = cwd.join(prefix);
         let dir = base.join("skills");
         if ![&base, &dir]

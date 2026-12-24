@@ -1,8 +1,15 @@
-# Supercode implementation plan
+# Supercode · On-device autonomous coding agent
 
-Build a coding agent that takes a task from a clean or partially edited working directory through implementation, debugging and independent verification. User instructions control scope and take precedence over project defaults. A proposed answer alone cannot establish that a coding goal is complete.
+Supercode takes a task from a selected folder through implementation, debugging and verification. Use Bash for tools that already exist, including Git, Make, compilers, debuggers and Playwright. Rust owns the state that must survive a failed command, cancellation or restart. Leptos exposes that state in the browser and desktop app.
 
-The [OpenCode comparison](docs/opencode-parity.md) defines the reference inventory and acceptance tests. This file tracks delivery. A row stays open until its failure paths and platform requirements are verified.
+The [feature inventory](docs/features.md) defines acceptance tests for 21 workstreams. All remain open for at least one scenario. The offline inventory check maps 351 module names across nine roots. This measures planning coverage only.
+
+## Current priorities
+
+1. Keep local execution safe. Test OS isolation and command approvals, then exercise interrupted and nested jobs under the same restrictions.
+2. Make long tasks reliable. Persist dependencies, deadlines and evidence. Replay interruptions at each boundary and resume only unfinished work.
+3. Expand interactive debugging and collaboration. Reconnect to running services, cancel individual workers and review changes before merging.
+4. Extend integrations after the scope and budget checks apply to every execution path.
 
 ## Operating rules
 
@@ -14,36 +21,49 @@ The [OpenCode comparison](docs/opencode-parity.md) defines the reference invento
 
 ## Phase 1 — Runtime and recovery
 
-| ID | Delivered or under test | Remaining acceptance work |
+| ID | Implemented | Next acceptance gate |
 | --- | --- | --- |
-| A1 | Pinned goals, review loop, failed-check replanning and a Rust phonebook regression | Dependency-aware todos, mid-turn user steering and robust termination across models |
-| A2 | SQLite recovery, stable call ID checks, unresolved-command protection and cancellation | Crash injection at every persistence boundary, nested job recovery |
-| A3 | OpenAI event stream parser, Bash activity and optional output preview | Reconnection cursors and streaming across every provider |
-| A4 | History compaction, adjustable byte threshold, overflow recovery, retained original messages | Model-specific limits, background summaries and child context accounting |
-| A5 | Workspace file policy, optional network denial, Bash disable switch | Cross-platform isolation tests, permission prompts and revocation |
-| A6 | Token and cost dashboard, per-task thresholds, atomic request counting, single-request cloud advice | Shared reservations across concurrent work and external services |
-| A7 | Explicit scoped instructions, skills, command and agent profiles | Live reload, profile policy and initialization workflow |
+| A1 | Pinned goals, evidence review, failed-check replanning, mid-turn web updates and stale action rejection | Track todo dependencies and detect repeated ineffective changes across models |
+| A2 | SQLite goals, tool IDs, interrupted-call protection, Ctrl+C/Z and resume | Inject crashes around each write, recover nested work and reconcile uncertain results |
+| A3 | OpenAI stream parsing, bounded Bash preview and activity | Exercise partial streams and reconnect cursors on every provider |
+| A4 | Compaction, overflow recovery and complete local history | Apply model-specific context limits, background summaries and child accounting |
+| A5 | Project sandbox, Bash disable switch and optional network denial | Add per-command approvals, revocation and platform tests. Linux isolation needs validation. Windows agent execution remains blocked without isolation |
+| A6 | Local and cloud usage cards, task limits, persistent advisor switch, one consultation per goal and protected test environments | Reconcile concurrent spending, deadlines and unknown prices. Verify one live paid request only after offline gates pass |
+| A7 | Scoped instructions, project skills, command and agent profiles | Initialization workflow, profile permissions and reload during long sessions |
 
 ## Phase 2 — Coding, collaboration and debugging
 
-| ID | Starting point | Next acceptance gate |
+| ID | Implemented | Next acceptance gate |
 | --- | --- | --- |
-| B1 | Bash read, search and patch | Atomic stale-safe edits, unique matching and Unicode regression tests |
-| B2 | Private Git trees with undo and redo | Isolated working copies, file-level review, conflict-safe merge and selective recovery |
-| B3 | Parallel read-only reviewers and a single writer | Concurrent isolated coding agents, bounded cost, separate cancellation and result delivery |
-| B4 | SQLite search, session switching and project memory | Fork at a message, private import/export and owner isolation |
-| B5 | Foreground process groups, timeouts, cancellation and SSH terminals | Managed background jobs, live output, readiness, input and cleanup |
-| B6 | Playwright test runner, traces and screenshot feedback | Browser interaction, page errors, control assertions, repair and replay |
+| B1 | Bash tools plus versioned, unique-match atomic text replacement | Test multi-file patches, binary input, large logs and formatter failures |
+| B2 | Private Git snapshots, diff, selective undo/redo and conflict checks | Exercise dirty worktrees and staged changes across platforms, add alternate VCS support |
+| B3 | Parallel reviewers, two isolated local writers, proposal review and apply | Cancel and restart individual workers, deliver each result exactly once |
+| B4 | Project search, SQLite memory, owner-scoped sessions and fork by turn | Private transfer, archive and redacted export/import including attachments |
+| B5 | Process cancellation, SSH tabs and short-lived service readiness tests | Detach and reconnect to a persistent local PTY with stdin, resize and cleanup |
+| B6 | Loopback Playwright interaction, visible assertions, console and HTTP failures | Add frames, dialogs, traces, profiling and accessibility checks with synthetic fixtures |
 
-## Later phases
+## Phase 3 — Integrations
 
-- Phase 3 covers C1–C5. Extend local MCP, plugins and search, provider adapters, media workflows, remote execution and scheduled automation.
-- Phase 4 covers D1–D3. Complete command discovery and review surfaces, editor protocols, SDKs, diagnostics, upgrades and rollback.
+| ID | Available now | Next acceptance gate |
+| --- | --- | --- |
+| C1 | Explicit MCP stdio calls | Multi-server discovery, scoped credentials, resources, prompts, reconnect and cancellation |
+| C2 | Local skills and Bash tools | Sandboxed plugin lifecycle, hooks, schema discovery and attributed search |
+| C3 | Five provider families and Ollama presets | Capability catalog, custom endpoints, account switching and quota handling |
+| C4 | Image input, generation and saved artifacts | Track provenance, retention, media jobs, previews and consent for transfers |
+| C5 | SSH and remote clients | Pairing, scheduled jobs, offline replay, transfers and revocation |
 
-## Validation checkpoints
+## Phase 4 — Product surfaces and distribution
 
-- Run `make test` for Rust unit and integration tests, mock inference, real compilation, interrupted work, database recovery and cancellation.
-- Run `make test-browser` for the local console, dashboard, input methods and mock SSH.
-- Run `make test-ollama` only with a locally installed test model. Verify the actual files and hidden edge cases outside the model conversation.
-- Run the offline coverage check described in the comparison document when updating the reference. Module coverage alone cannot establish behavioral parity.
-- Before closing each row, capture the test name and observable result here. Keep private inputs and machine-specific details out of the report.
+| ID | Available now | Next acceptance gate |
+| --- | --- | --- |
+| D1 | CLI, web and desktop sessions, progress and usage | Command palette, file navigation, annotations and keyboard accessibility |
+| D2 | Remote API and command execution | Versioned SDK, editor protocol, subscriptions and reconnect contract tests |
+| D3 | Local settings, audit logs, packaging and CI | Redacted diagnostics, upgrades, rollback and clean uninstall tests |
+
+## Verification record
+
+- `make test` passed 62 Rust and three Python tests plus local integration checks. Two live-model tests are excluded by default. Regression coverage includes `incomplete_build_keeps_working_until_verified`, `steering_survives_restart_and_invalidates_stale_calls`, `interrupted_advisor_is_never_charged_twice` and `split_counts_each_delta_once_and_keeps_unclassified_history`.
+- `make test-browser` passed dashboard refresh with synthetic counts, Korean input, SSH, private fork and a failing browser interaction followed by a successful replay.
+- `make test-ollama` repaired a faulty function and passed 121 independent checks with Glimmer, Inkling and Qwen. Glimmer is the default test model.
+- `make test-ollama-phonebook` passed with Glimmer and Inkling. Independent processes built the generated Rust project and exercised persisted phonebook entries. No paid cloud tests ran.
+- Repeat tests after implementation changes. Check public content and commit metadata before publishing. Never include local paths, credentials or raw logs in reports.

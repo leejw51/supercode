@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-const PLAN: &str = include_str!("../../docs/opencode-parity.md");
+const PLAN: &str = include_str!("../../docs/features.md");
 const ROOTS: [&str; 9] = [
     "core/src",
     "core/src/session",
@@ -20,7 +20,16 @@ const ROOTS: [&str; 9] = [
 
 fn main() {
     let mut args = env::args().skip(1);
-    let repo = args.next().expect("provide the OpenCode checkout path");
+    let repo = args.next().expect("provide the reference checkout path");
+    let project = env::var("REFERENCE_NAME").unwrap_or_else(|_| {
+        std::path::Path::new(&repo)
+            .canonicalize()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    });
     let revision = args
         .next()
         .unwrap_or_else(|| PLAN.split('`').nth(1).unwrap().to_owned());
@@ -47,6 +56,7 @@ fn main() {
             "Unknown row {line}"
         );
         for entry in fields {
+            let entry = entry.replace("@project", &project);
             assert!(
                 owners.insert(format!("{root}/{entry}"), id).is_none(),
                 "Duplicate {root}/{entry}"

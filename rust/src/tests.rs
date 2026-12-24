@@ -1194,18 +1194,18 @@ fn local_skill_catalog_is_scoped_and_lazy() -> Result<()> {
     let work = root.path().join("app");
     for base in [&work, root.path()] {
         let folder =
-            base.join(".opencode/skills")
+            base.join(".agents/skills")
                 .join(if base == work { "lint" } else { "outside" });
         std::fs::create_dir_all(&folder)?;
         std::fs::write(folder.join("SKILL.md"), "unloaded body")?;
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(
-        root.path().join(".opencode/skills/outside"),
-        work.join(".opencode/skills/linked"),
+        root.path().join(".agents/skills/outside"),
+        work.join(".agents/skills/linked"),
     )?;
     let guidance = project::instructions(&work)?;
-    assert!(guidance.contains(".opencode/skills/lint/SKILL.md"));
+    assert!(guidance.contains(".agents/skills/lint/SKILL.md"));
     for word in ["linked", "outside", "unloaded body"] {
         assert!(!guidance.contains(word));
     }

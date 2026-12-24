@@ -1,29 +1,12 @@
-# OpenCode feature comparison and implementation plan
+# Supercode feature inventory and acceptance tests
 
-Reference revision `f75967e54b625a24c62559073c33ae483ab0ff00` of [OpenCode](https://github.com/anomalyco/opencode/tree/f75967e54b625a24c62559073c33ae483ab0ff00/packages). This is a source review. The reference includes experiments and optional plugins. Availability depends on configuration and platform. All rows below are open. Each describes a gap, including work left in features that already exist.
+Inventory revision `f75967e54b625a24c62559073c33ae483ab0ff00`. See [the delivery plan](../plan.md) for test results and current priorities. Each row covers observable behavior. Prefer existing Bash tools where they meet the tests.
 
 ## First milestone
 
 Reproduce a stuck coding task with a scripted provider and a real Rust compiler. Start with an empty temporary project and request a phonebook with add, search, delete and persistence. Simulate a silent inspection, premature “done”, a broken delete command, an interrupted write, then a restart. Require the CLI to show the current step and elapsed time, recover without repeating a completed edit, fix the failing check and prove persistence by launching the program twice. Run the generated Makefile targets when applicable. Use hidden acceptance tests outside the agent's working directory. Also test a real blocker, user cancellation and a depleted budget. No success message until the required checks pass.
 
 Implement A1 and A2 first, then A3–A6. Use SQLite migrations and replay fixtures before adding concurrent writers. Enable B3 only after B2 and A5. Gate C1–C5 on A5. Keep Rust and Leptos, with Bash as the execution path wherever it provides the same behavior. Preserve explicit user instructions over project defaults.
-
-### Implementation progress
-
-- A1 started. Goal pinning, status, explicit resume and clear are wired to the SQLite journal. The scripted test `pinned_goal_survives_other_turn_and_dashboard_recovers_totals` reopens a blocked goal after a separate turn, rejects premature completion and checks one write. Dependency tracking and live steering remain open.
-- A6 started. The web Dashboard shows cumulative task tokens and estimates from SQLite. Browser tests cover automatic refresh. Shared reservations and broader budget controls remain open.
-
-## Comparison with Supercode
-
-| Local code under `rust/src` | Existing behavior | Work remaining |
-| --- | --- | --- |
-| `loop_runner.rs`, `task.rs`, `main.rs` | Bash tool loop, checklist, verification, retry, replanning, buffered provider response | A1–A4, B1 |
-| `journal.rs`, `store.rs`, `usage.rs`, `retry.rs` | SQLite history, follow-up recovery, estimates, optional limits | A2, A4, A6, B4 |
-| `project.rs`, `harness.rs`, `agent.sb`, `shutdown.rs` | Local instructions, skill paths, temporary logs, macOS file policy, process group cancellation | A5, A7, B5 |
-| `checkpoint.rs`, `workspace.rs`, `web.rs` | Edit-group recovery at ordinary Git roots, multiple sessions and manual dispatch | B2–B4, D1 |
-| `loop_runner.rs`, `mcp.rs` | Two tool-free reviewers, one writer, explicit single-server stdio calls | B3, C1 |
-| `generation.rs`, `images.rs`, `harness.rs` | Image support, screenshot feedback and project Playwright runs | B6, C4 |
-| `provider.rs`, `remote.rs`, `terminal.rs`, `ssh.rs` | Five provider families, HTTP/3 client, terminal and SSH | C3, C5, D1–D3 |
 
 ## A · Reliable completion and recovery
 
@@ -34,7 +17,7 @@ Implement A1 and A2 first, then A3–A6. Use SQLite migrations and replay fixtur
 | A3 | Stream public model text, tool status, stdout and stderr with heartbeats, idle deadlines, retry countdown and reconnect cursors. | Disconnect mid-JSON and mid-command. Never run partial arguments. Replay events once, show elapsed time and allow Ctrl+C/Z or UI cancellation throughout. |
 | A4 | Model-aware context accounting, proactive and background compaction, child summaries, media limits, prompt caching and tool result retrieval. | Force multiple overflows. Retain user constraints, current diff, unresolved errors, call/result pairs and goal evidence. Bound repeated input size. |
 | A5 | Scoped allow, ask and deny policies for files, shell, network, secrets, plugins and agents. Support structured questions, forms, saved decisions and revocation. | Test path traversal, symlinks, untrusted instructions, stale approvals and child escalation on each OS. Fail closed when isolation is unavailable. |
-| A6 | Reserve shared token, request, elapsed-time and cost budgets across agents, retries, images and integrations. Track model rates, cached input, estimates and provider limits separately. | Race two jobs for the last reservation, restart and reconcile usage once. Show unknown prices or balances explicitly. No automatic paid fallback. |
+| A6 | Reserve shared token, request, elapsed-time and cost budgets across agents, retries, images and integrations. Track model rates, cached input, estimates and provider limits separately. | Race two jobs for the last reservation, restart and reconcile usage once. Show unknown prices or balances explicitly. Limit automatic consultation to the configured advisor policy. |
 | A7 | Layer scoped instructions inside the workspace, discover skill metadata on demand, support configurable agents, commands, plan/build transitions, initialization and review. | Verify nested precedence, user overrides, skill reload, read-only planning and prompt injection boundaries. Never scan unrelated user folders. |
 
 ## B · Coding and collaboration
@@ -74,7 +57,7 @@ Use local generated fixtures and mock providers in CI. Keep private keys, person
 
 ### Reference inventory
 
-Each line assigns direct entries under an OpenCode package directory to a primary row. A file and directory with the same stem share a row. The check strips the final .ts or .tsx extension. Nested APIs and modules outside these roots still require manual review. Recheck the reference diff when changing revisions, including changes inside existing files.
+The `@project` token stands for the reference checkout name. Set `REFERENCE_NAME` if the directory has been renamed. Each line assigns direct entries under a package directory to a primary row. A file and directory with the same stem share a row. The check strips the final .ts or .tsx extension. Nested APIs and modules outside these roots still require manual review. Recheck the reference diff when changing revisions, including changes inside existing files.
 
 ```text
 core/src A1 session
@@ -112,7 +95,7 @@ core/src/tool/plugin A5 question
 core/src/tool/plugin A7 skill
 core/src/tool/plugin B1 cd edit file-diff glob grep patch read write
 core/src/tool/plugin B3 cross-session subagent
-core/src/tool/plugin B4 opencode session-search
+core/src/tool/plugin B4 @project session-search
 core/src/tool/plugin B5 shell
 core/src/tool/plugin C1 mcp-events mcp-resource
 core/src/tool/plugin C2 classify codemode-agents.md codemode-agents codemode-worker websearch
@@ -168,7 +151,7 @@ desktop/plugins A4 context
 desktop/plugins A6 usage
 desktop/plugins B5 terminal
 desktop/plugins B6 browser
-desktop/plugins C2 opencode.d plugin.schema.json tsconfig.json types
+desktop/plugins C2 @project.d plugin.schema.json tsconfig.json types
 desktop/plugins C4 media microsoft-office sources
 desktop/plugins C5 pairing ssh wsl
 desktop/plugins D1 btw details file review rune-ui
@@ -176,9 +159,9 @@ desktop/plugins D3 debug updater
 tui/src/feature-plugins D1 home prompt sidebar system
 ```
 
-Run the offline inventory check from the Supercode root with a local OpenCode checkout. It reads Git tree names at the pinned revision. Supply a second argument such as `HEAD` to compare another local revision.
+Run the offline inventory check from the Supercode root with a local reference checkout. It reads Git tree names at the pinned revision. Supply a second argument such as `HEAD` to compare another local revision.
 
 ```sh
 rustc --edition=2021 rust/scripts/check-parity.rs -o /tmp/supercode-check-parity
-/tmp/supercode-check-parity /path/to/opencode
+/tmp/supercode-check-parity /path/to/reference
 ```

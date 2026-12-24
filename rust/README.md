@@ -1,13 +1,8 @@
 # SUPERCODE
 
-A Rust CLI with one tool, Bash. The model writes a command, sees the result,
-and reviews the result before finishing a coding task. Bash runs without
-an allowlist or approval prompts.
+Supercode is an on-device autonomous coding agent. It uses Bash for editing, building and debugging. Rust coordinates tool execution, verification, cancellation and recovery.
 
-**Run only in a trusted environment.** Commands can change or delete anything
-your account can access, use the network, and read credentials including
-`.env`. The CLI removes the four provider API key variables from the Bash environment, but
-that does not isolate files. Commands and results go to the selected model and local history. Use a disposable account or container for unfamiliar projects.
+Use an installed Ollama model and disable Advisor for local-only inference. Model commands run under a project file policy on supported systems. Network access is enabled by default. Explicit shell commands and SSH use your account permissions. Keep credentials outside the project.
 
 **Network access** depends on the owner in `~/.supercode/.env`. With an owner,
 the default listener is **0.0.0.0:8743**. Without one, only loopback is allowed.
@@ -194,18 +189,11 @@ make test-ollama-phonebook
 OLLAMA_MODEL=inkling-2-mini:26b-a5b-nvfp4 make test-ollama
 ```
 
-In Setup, save the desired cloud provider key using **Save key only**.
-Return to Ollama, select an advisor and its model, then apply. Advisor mode
-defaults to Off. A normal Ollama task stays local. For one paid consultation,
-type `/advisor Implement a Rust counter and test overflow handling`.
-The cloud provider receives the task text following the command and a fixed
-advisory prompt. Keep secrets out of that text. The request excludes the
-session, project files, images and tools. It permits up to 1,536 output
-tokens and has no automatic retry. Ollama receives the suggestions, edits
-and verifies locally. The local journal records the advice. An interrupted
-task can be continued without calling the advisor again. Local Ollama usage
-counts toward tokens, with zero provider fees. Cloud price estimates depend
-on availability. Do not configure a cloud-backed Ollama model for offline work.
+**Advisor is on by default.** In **Setup → Ollama**, select a cloud provider and model or uncheck the advisor switch and apply. Setup stores these preferences in `~/.supercode/settings.jsonl`. A previous explicit Off remains off. Use `SUPERCODE_ADVISOR=off` to disable consultations for a process.
+
+Automatic advice requires a provider key saved through **Save key only**. Two failed checks or repeated premature completion attempts can trigger one paid consultation. Automatic requests include only fixed technology and failure labels. The explicit command `/advisor TASK` sends your task text. Omit secrets. The advisor gets no files, history, tools or images. The agent records the attempt before sending it, limits output to 1,536 tokens and never retries that consultation for the same goal. Ollama continues locally if automatic advice is unavailable.
+
+The Dashboard refreshes every two seconds while visible. **Local AI** and **Cloud AI** count API calls and reported input, output and total tokens across the current owner's sessions in this folder. Advisor calls count as cloud. Older unclassified calls appear separately. Prices in USD, KRW and HKD are estimates. Ollama calls assume a locally hosted model. Avoid cloud-backed models for offline work.
 
 ## Server, web console and remote client
 
@@ -526,8 +514,7 @@ the next model step is asked to revise the plan using the observed failures.
 
 - Type `/todo` or `/progress` in the session to see completed and failed
   steps, unfinished items, and token counts from SQLite without a model call.
-- Place project skills in `.opencode/skills/NAME/SKILL.md`,
-  `.agents/skills/NAME/SKILL.md` or `.supercode/skills/NAME/SKILL.md`.
+- Place project skills in `.agents/skills/NAME/SKILL.md` or `.supercode/skills/NAME/SKILL.md`.
   Use letters, digits, hyphens and underscores for names. The prompt lists
   up to 32 paths. The agent can read relevant instructions with Bash.
 - Model commands default to 120 seconds with up to 600 seconds on request.
@@ -540,9 +527,6 @@ the next model step is asked to revise the plan using the observed failures.
   progress saved. The retry does not execute previously completed tools.
 - CI blocks paid test targets. Run `make test` for local regression tests.
   The Rust coding test uses scripted provider messages and a real compiler.
-
-These features adapt the [OpenCode session runner](https://github.com/anomalyco/opencode/tree/f75967e54b/packages/core/src/session/runner)
-and its shell, skills and task-list behavior in Rust.
 
 ## Memory and the Bash loop
 
@@ -580,7 +564,7 @@ can read or save more through `"$SUPERCODE" memory` in Bash. Keep secrets out.
   Bash environment excludes provider keys. Export `SUPERCODE_IMAGES=0`
   before starting Supercode to disable this helper.
 - OpenAI Responses uses JSON with `store: false`. A three-second HTTP/3
-  probe selects QUIC or HTTPS over TCP. The Rust port of OpenCode’s retry policy
+  probe selects QUIC or HTTPS over TCP. The retry policy
   retries transient model failures up to ten times with jitter and limits timeout
   retries to three. Backoff is cancellable. Completed Bash commands are never
   replayed by this policy. The Makefile sets the reqwest HTTP/3 build flag.
