@@ -10,6 +10,29 @@ const assert = require('node:assert')
           headless: true,
         })
   try {
+    const probe = require('./ui-probe.cjs')
+    let broken = true
+    const server = require('node:http').createServer((req, res) => {
+      res.setHeader('Content-Type', 'text/html')
+      res.end(`<button onclick="document.querySelector('span').textContent='${broken ? 'wrong' : 'moved'}'">Go</button><span>ready</span>`)
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const spec = {
+        url: 'http://127.0.0.1:' + server.address().port,
+        steps: [
+          { action: 'click', selector: 'button' },
+          { action: 'expect', selector: 'span', value: 'moved' },
+        ],
+      }
+      await assert.rejects(probe(browser, { ...spec, url: 'https://example.invalid' }), /loopback/)
+      await assert.rejects(probe(browser, spec), /Timeout/)
+      broken = false
+      assert.match(await probe(browser, spec), /PASS 1/)
+      console.log('PASS browser interaction failure and replay')
+    } finally {
+      server.close()
+    }
     const ctx = await browser.newContext({
       ignoreHTTPSErrors: true,
       viewport: { width: 390, height: 844 },

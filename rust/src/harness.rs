@@ -72,6 +72,9 @@ the project process you launch. For browser bugs collect Playwright page errors,
 the DOM, simulate real inputs and compare screenshots. For Lua use tracebacks and assertions.
 If tooling is missing, try an available equivalent before declaring a blocker. Never suppress
 test failures or print secrets. Keep diagnostics noninteractive and time-bound.
+For temporary development services you can use a Bash tool command of the exact form
+/service-test {{"start":"exec ...","ready":"...","check":"..."}}. Run the server in the foreground.
+For a project with Playwright and Chromium installed use /ui-probe {{"url":"http://127.0.0.1:PORT","steps":[{{"action":"click","selector":"button"}},{{"action":"expect","selector":"main","value":"expected visible text"}}]}}. Optional start and ready scripts manage its server. Keep all work inside the project.
 For graphical games, implement and integrate original art, then run a separate playtest.
 Do not treat creation, printing source, or syntax checks as execution. For LÖVE, run love
 on a temporary project copy, inject input events, assert state changes, capture a frame
@@ -109,6 +112,9 @@ else
 fi"#;
 
 pub fn direct(input: &str) -> Option<&str> {
+    if crate::probe::matches(input) {
+        return Some(input);
+    }
     match input {
         "/ui-test" => return Some(UI_TEST),
         "/diff" => return Some(crate::project::DIFF),
@@ -133,7 +139,7 @@ pub fn direct(input: &str) -> Option<&str> {
 }
 
 pub fn run(session: &mut Session, input: &str, command: &str) -> Result<(ExitStatus, String)> {
-    let (status, text) = if input.trim() == "/ui-test" {
+    let (status, text) = if input.trim() == "/ui-test" || crate::probe::matches(input) {
         crate::activity::show("🌐 Running project browser tests");
         agent_execute(
             command,
@@ -170,7 +176,12 @@ pub fn agent_execute(
     scratch: &tempfile::TempDir,
     timeout: Option<std::time::Duration>,
 ) -> Result<(ExitStatus, String)> {
+    let prepared = crate::probe::matches(command)
+        .then(|| crate::probe::script(command))
+        .transpose()?;
+    let command = prepared.as_deref().unwrap_or(command);
     let mut bash = crate::platform::agent_bash(cwd, scratch.path())?;
+    bash.args(["-o", "pipefail"]);
     bash.env(
         "SUPERCODE_SCREENSHOT",
         scratch.path().join("screenshot.png"),

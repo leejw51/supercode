@@ -16,6 +16,7 @@ mod mcp;
 mod network;
 mod ollama;
 mod platform;
+mod probe;
 mod project;
 mod provider;
 mod usage;

@@ -69,7 +69,7 @@ in the console to change it for subsequent turns. Web setup stores keys and
 preferences in a private plaintext `~/.supercode/settings.jsonl` file.
 The API returns configuration status only. The next model call uses the
 new settings. Listing models does not guarantee tool or vision support.
-OpenAI and Ollama use Responses. Claude, Grok and Gemini use their
+OpenAI and most Ollama models use Responses. Qwen3 uses native structured Ollama actions. Claude, Grok and Gemini use their
 Chat Completions compatibility endpoints. Choose models supporting tools
 and, for image work, vision.
 
@@ -155,7 +155,9 @@ Completed steps and their command output remain in session history.
   Helpers that require private settings, image API credentials or history
   cannot use your normal home directory. Supercode still saves the session and
   supplies project notes. Network access and file metadata are not isolated.
-  Direct commands such as `!cat` and other platforms lack this OS restriction.
+  Linux autonomous commands require Bubblewrap at `/usr/bin/bwrap`.
+  Windows currently refuses autonomous Bash until a project sandbox is available.
+  Explicit direct shell commands such as `!cat` run with host privileges.
   Use a separate session when switching projects.
 - Model inspection commands time out after ten seconds. The agent receives
   the timeout as a tool result and can continue. Builds and tests should use
@@ -633,7 +635,7 @@ Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
   An in-flight request can exceed the threshold.
 - Set `SUPERCODE_DISABLE_AGENT_BASH=1` to refuse model shell calls. Set
   `SUPERCODE_AGENT_NETWORK=deny` to block sandboxed child networking on
-  macOS. Other platforms refuse these commands if deny is requested.
+  macOS. Linux also isolates networking when deny is requested.
   These controls do not restrict explicit `!` commands or provider requests.
 - OpenAI tool turns stream public text previews. Set `SUPERCODE_STREAM=0`
   to disable streaming. Bash progress shows elapsed time and bytes. Opt in
@@ -657,3 +659,27 @@ Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
   `/proposal ID` and `/apply ID`. Changes to overlapping files block the
   merge. Review new files carefully, particularly generated build artifacts.
   A successful merge gets its own undo checkpoint.
+
+### Live updates and application checks
+
+Use **Update task** during a running web coding task to send a correction.
+Supercode journals the text, discards obsolete pending actions and includes
+the update in the next inference and completion review. Running commands
+are allowed to finish. Use **Cancel** for immediate interruption.
+
+`/service-test` runs a short-lived foreground server, waits for a readiness
+command and propagates the test exit status. Keep the service in the
+foreground with `exec`. Use an isolated loopback port. The example requires
+Python and curl in the execution environment.
+
+```text
+/service-test {"start":"exec python3 -m http.server 8099 --bind 127.0.0.1","ready":"curl -fsS http://127.0.0.1:8099","check":"python3 -m unittest"}
+/ui-probe {"url":"http://127.0.0.1:8099","steps":[{"action":"click","selector":"button"},{"action":"expect","selector":"main","value":"Saved"}]}
+```
+
+The browser probe requires Playwright and Chromium accessible inside the
+project sandbox. Optional start and ready fields have the same meaning
+as above. Supported actions include click, fill, press and expect. A probe
+must assert visible text. JavaScript exceptions, console errors and HTTP
+failures fail the check. Use a synthetic app without secrets. The agent can
+receive a screenshot on success. No automatic browser installation occurs.
