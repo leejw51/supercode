@@ -86,6 +86,10 @@ fn main() {
                 .strip_suffix(".ts")
                 .or_else(|| name.strip_suffix(".tsx"))
                 .unwrap_or(name);
+            // Exclude the upstream-only handler outside the product scope.
+            if (root, stem) == ("cli/src/commands/handlers", "acp") {
+                continue;
+            }
             actual.insert(format!("{root}/{stem}"));
         }
     }

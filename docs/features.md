@@ -45,8 +45,8 @@ Implement A1 and A2 first, then A3–A6. Use SQLite migrations and replay fixtur
 
 | ID | Deliverable | Required regression test |
 | --- | --- | --- |
-| D1 | TUI, web and desktop command palette, tabs, mentions, stash, side questions, timeline, review annotations, file tree, editor handoff, agent, model and context panels. | Run the same task on each surface. Check keyboard navigation, Korean IME, narrow layouts, themes, accessibility and state restoration. |
-| D2 | ACP editor integration, versioned API, SDK, RPC, event subscriptions, headless structured output and service management. | Run contract fixtures for attach, prompt, permissions, cancellation, reconnect, compatibility and unsupported operations. |
+| D1 | TUI, web and desktop command palette, tabs, mentions, stash, side questions, timeline, review annotations, file tree, agent, model and context panels. | Run the same task on each surface. Check keyboard navigation, Korean IME, narrow layouts, themes, accessibility and state restoration. |
+| D2 | Versioned API, SDK, RPC, event subscriptions, headless structured output and service management. | Run contract fixtures for attach, prompt, permissions, cancellation, reconnect, compatibility and unsupported operations. |
 | D3 | Config inspection and reload, migrations, feature flags, diagnostics, redacted logs, plugin startup, notifications, updates, uninstall and platform packaging. | Test clean install, offline upgrade, rollback and removal without deleting projects. Scan exported diagnostics and packages for synthetic secrets. |
 
 ## Coverage and release criteria
@@ -135,7 +135,7 @@ cli/src/commands/handlers C2 plugin
 cli/src/commands/handlers C3 auth models
 cli/src/commands/handlers C5 machine pair
 cli/src/commands/handlers D1 default mini
-cli/src/commands/handlers D2 acp api.test api run serve service
+cli/src/commands/handlers D2 api.test api run serve service
 cli/src/commands/handlers D3 debug reload uninstall upgrade
 desktop/features B3 subagents
 desktop/features B4 history projects session-menu

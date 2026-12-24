@@ -2,7 +2,7 @@
 
 Supercode takes a task from a selected folder through implementation, debugging and verification. Use Bash for tools that already exist, including Git, Make, compilers, debuggers and Playwright. Rust owns the state that must survive a failed command, cancellation or restart. Leptos exposes that state in the browser and desktop app.
 
-The [feature inventory](docs/features.md) defines acceptance tests for 21 workstreams. All remain open for at least one scenario. The offline inventory check maps 351 module names across nine roots. This measures planning coverage only.
+The [feature inventory](docs/features.md) defines acceptance tests for 21 workstreams. All remain open for at least one scenario. The offline inventory check maps 350 in-scope module names across nine roots. This measures planning coverage only.
 
 ## Current priorities
 
@@ -57,7 +57,7 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 | ID | Available now | Next acceptance gate |
 | --- | --- | --- |
 | D1 | CLI, web and desktop sessions, progress and usage | Command palette, file navigation, annotations and keyboard accessibility |
-| D2 | Remote API and command execution | Versioned SDK, editor protocol, subscriptions and reconnect contract tests |
+| D2 | Remote API and command execution | Versioned SDK, subscriptions and reconnect contract tests |
 | D3 | Local settings, audit logs, packaging and CI | Redacted diagnostics, upgrades, rollback and clean uninstall tests |
 
 ## Verification record
