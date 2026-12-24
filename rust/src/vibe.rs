@@ -466,7 +466,7 @@ fn planner_can_leave_unneeded_nodes_idle() {
     assert!(planned_tasks(&json!({"tasks":[null]}), 1).is_err());
 }
 
-// Execution is deterministic. Never ask a model to reinterpret a bare Run.
+// Route bare run requests to every selected node. Each agent picks its own launcher.
 fn run_only(text: &str) -> bool {
     matches!(
         text.trim().to_ascii_lowercase().as_str(),
@@ -587,15 +587,52 @@ fn clear_agent_history(dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+// Discover launchers without running a build, reading source or printing a directory
+// listing in the terminal. Only a selected launch is sent as a tool call.
+const LAUNCHERS: &str = r#"if [ -f Cargo.toml ]; then echo 'cargo run'; echo 'cargo run --quiet'; fi
+for f in GNUmakefile makefile Makefile; do
+  if [ -f "$f" ]; then
+    if grep -Eq '^run[[:space:]]*:' "$f"; then echo 'make run'
+    elif grep -Eq '^start[[:space:]]*:' "$f"; then echo 'make start'
+    fi
+    break
+  fi
+done
+if [ -f package.json ]; then
+  for name in start dev; do
+    if grep -Eq "\"$name\"[[:space:]]*:" package.json; then echo "npm run $name"; fi
+  done
+fi
+if [ -f go.mod ]; then echo 'go run .'; fi
+for f in *; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  case "$f" in -*|*[!a-zA-Z0-9_.-]*|test*|*_test.*|checks|*.test.*) continue;; esac
+  if [ -x "$f" ]; then echo "./$f"; fi
+  case "$f" in
+    *.py) echo "python3 $f";;
+    *.js|*.mjs|*.cjs) echo "node $f";;
+    *.sh) echo "bash $f";;
+    *.rb) echo "ruby $f";;
+    *.lua) echo "lua $f";;
+    *.rs) if [ ! -f Cargo.toml ] && [ ! -e "${f%.rs}" ] && [ ! -L "${f%.rs}" ]; then echo "rustc --edition=2021 $f -o ${f%.rs} && ./${f%.rs}"; fi;;
+  esac
+done
+true"#;
+
 pub(crate) struct RemoteShell<'a> {
     batch: &'a Batch,
     target: &'a Target,
     assignment: &'a str,
     master: &'a str,
+    launchers: Option<String>,
     step: i64,
 }
 
 impl RemoteShell<'_> {
+    pub(crate) fn launchers(&self) -> Option<&str> {
+        self.launchers.as_deref()
+    }
+
     pub(crate) fn context(&self) -> String {
         format!(
             "Bash runs on SSH node {:02} in its own project directory. No local host access, sudo or secrets. The Master prompt below is context. Perform only the assigned work on this node, including shared requirements. Never perform another node's assignment.\nMaster prompt:\n{}\nYour assignment:\n{}",
@@ -648,9 +685,18 @@ async fn worker(
 ) -> Result<()> {
     b.preview(&t.id, json!({"assignment":assignment}));
     b.mark(&t.id, "thinking", 0)?;
-    let (exit, _) = timeout(Duration::from_secs(30), execute(t, "pwd")).await??;
+    let launch = run_only(assignment) && !assignment.eq_ignore_ascii_case("make");
+    let (exit, choices) = timeout(
+        Duration::from_secs(30),
+        execute(t, if launch { LAUNCHERS } else { "pwd" }),
+    )
+    .await??;
     ensure!(exit == 0, "Remote project unavailable");
     t.channel.enter_project(&t.cwd).await?;
+    ensure!(
+        !launch || !choices.trim().is_empty(),
+        "No recognized launcher. Specify the program or command to run."
+    );
     let (model, origin) = local_model(c).await?;
     let api = crate::Api {
         provider: Provider::Ollama,
@@ -665,6 +711,7 @@ async fn worker(
         target: t,
         assignment,
         master: goal,
+        launchers: launch.then_some(choices),
         step: 0,
     };
     let dir = b
@@ -677,7 +724,9 @@ async fn worker(
     let answer = api
         .turn_with_shell(&mut session, assignment, &vec![], Some(&mut shell))
         .await?;
-    t.channel.transcript(&answer);
+    if !launch {
+        t.channel.transcript(&answer);
+    }
     b.mark(&t.id, "verified", shell.step)
 }
 
@@ -886,6 +935,42 @@ mod tests {
         for bad in ["01: task\n1: duplicate", "03:", "65: task", "00: test"] {
             assert!(numbered_tasks(bad).is_err());
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bare_run_discovers_launchers_without_running_tests() -> Result<()> {
+        assert!(run_only("run"));
+        assert!(!run_only("run tests"));
+        assert!(!run_only("run helloworld in rust"));
+        script(TEST_DIR, LAUNCHERS)?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        for (file, body) in [
+            ("Cargo.toml", "[package]"),
+            ("hello.rs", "fn main() {}"),
+            ("Makefile", "test:\n\ttouch BAD\nrun:\n\t./demo\n"),
+            (
+                "package.json",
+                r#"{"scripts":{"start":"node app.js","test":"touch BAD"}}"#,
+            ),
+            ("test.py", ""),
+            ("app.py", ""),
+            ("bad;touch BAD.py", ""),
+        ] {
+            std::fs::write(root.join(file), body)?;
+        }
+        let out = std::process::Command::new("/bin/bash")
+            .current_dir(root)
+            .args(["-c", LAUNCHERS])
+            .output()?;
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8(out.stdout)?,
+            "cargo run\ncargo run --quiet\nmake run\nnpm run start\npython3 app.py\n"
+        );
+        assert!(!root.join("BAD").exists());
         Ok(())
     }
 

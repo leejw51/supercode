@@ -49,6 +49,12 @@ const server = new Server(
                 stream.end()
                 return
               }
+              if (body.includes("run='if [ -f Cargo.toml ]; then echo")) {
+                stream.write('./demo\ncargo run\n')
+                stream.exit(0)
+                stream.end()
+                return
+              }
               if (body.includes("run='./demo'")) {
                 stream.write('AI-RUN')
                 stream.exit(0)

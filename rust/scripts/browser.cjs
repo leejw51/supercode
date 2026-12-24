@@ -594,7 +594,10 @@ const assert = require('node:assert')
           if (cargo) assert(body.instructions.includes('Master prompt:\n01: run hello world in rust'))
           let command = 'make test'
           if (repair) command = 'make fix'
-          else if (runProject) command = './demo'
+          else if (runProject) {
+            assert(body.instructions.includes('Available launchers:'))
+            command = JSON.stringify(body.input.at(-1)).includes('Run only.') ? './demo' : 'cargo test'
+          }
           else if (cargo) command = 'cargo test'
           else if (missing) command = 'rustc hello.rs -o hello && ./hello'
           const phase = repair ? 'edit' : 'verify'
@@ -868,10 +871,15 @@ const assert = require('node:assert')
       await p.waitForFunction(
         () =>
           [...document.querySelectorAll('.vsNode .xterm-rows')].filter((el) =>
-            el.textContent.includes('AI-RUN'),
+            el.textContent.replace(/\s/g, '').includes('AI-RUN'),
           ).length === 4,
-      )
-      assert(phases.length > calls)
+        null,
+        { timeout: 16000 },
+      ).catch(async (error) => {
+        console.log('Launch output', await p.locator('.vsNode .xterm-rows').evaluateAll((rows) => rows.map((r) => r.textContent.slice(-100))))
+        throw error
+      })
+      assert.deepEqual(phases.slice(calls), Array(8).fill('verify'))
       console.log('PASS Master run executes the AI-selected command and keeps the result on all nodes')
       // A new numbered prompt must not reuse the previous four-node batch.
       await p.fill('#vibeGoal', '01: qsort\n02: bubble sort')
