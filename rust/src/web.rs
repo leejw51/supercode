@@ -17,51 +17,247 @@ struct App {
     library: Arc<Mutex<Library>>,
     auth: Arc<Mutex<Auth>>,
     origins: Vec<String>,
+    desktop: Option<String>,
 }
 
-pub fn router(agent: Shared, origins: Vec<String>, library: Library, auth: Auth) -> Result<Router> {
+pub fn router(
+    agent: Shared,
+    origins: Vec<String>,
+    library: Library,
+    auth: Auth,
+    desktop: Option<String>,
+) -> Result<Router> {
     let app = App {
         agent,
         library: Arc::new(Mutex::new(library)),
         auth: Arc::new(Mutex::new(auth)),
         origins,
+        desktop: desktop.clone(),
     };
-    Ok(Router::new()
-        .route("/",get(||async{Html(include_str!("../web/index.html"))}))
-        .route("/manifest.webmanifest",get(||async{([("content-type","application/manifest+json")],include_bytes!("../web/manifest.webmanifest").as_slice())}))
-        .route("/sw.js",get(||async{([("content-type","text/javascript")],include_bytes!("../web/sw.js").as_slice())}))
-        .route("/icon.svg",get(||async{([("content-type","image/svg+xml")],include_bytes!("../web/icon.svg").as_slice())}))
-        .route("/faces.css",get(||async{([("content-type","text/css")],include_bytes!("../web/faces.css").as_slice())}))
-        .route("/icon-180.png",get(||async{([("content-type","image/png")],include_bytes!("../web/icon-180.png").as_slice())}))
-        .route("/icon-192.png",get(||async{([("content-type","image/png")],include_bytes!("../web/icon-192.png").as_slice())}))
-        .route("/icon-512.png",get(||async{([("content-type","image/png")],include_bytes!("../web/icon-512.png").as_slice())}))
-        .route("/maskable.png",get(||async{([("content-type","image/png")],include_bytes!("../web/maskable.png").as_slice())}))
-        .route("/fonts/{name}",get(|axum::extract::Path(name):axum::extract::Path<String>|async move{
-            match include!(concat!(env!("OUT_DIR"),"/fonts.rs")){
-                Some((mime,bytes))=>([("content-type",mime)],bytes).into_response(),
-                None=>StatusCode::NOT_FOUND.into_response()
-            }
-        }))
-        .route("/style.css",get(||async{([("content-type","text/css")],include_str!("../web/style.css"))}))
-        .route("/library.js",get(||async{([("content-type","text/javascript")],include_str!("../web/library.js"))}))
-        .route("/app.js",get(||async{([("content-type","text/javascript")],include_str!("../web/app.js"))}))
-        .route("/signer.js",get(||async{([("content-type","text/javascript")],include_str!("../web/signer.bundle.js"))}))
-        .route("/terminal.js",get(||async{([("content-type","text/javascript")],include_str!("../web/terminal.bundle.js"))}))
-        .route("/terminal.css",get(||async{([("content-type","text/css")],include_str!("../web/terminal.bundle.css"))}))
-        .route("/harbour.png",get(||async{([("content-type","image/png")],include_bytes!("../web/harbour.png").as_slice())}))
-        .route("/bot.png",get(||async{([("content-type","image/png")],include_bytes!("../web/bot.png").as_slice())}))
-        .route("/ui.js",get(||async{([("content-type","text/javascript")],include_str!("../web/ui.bundle.js"))}))
-        .route("/sparks.js",get(||async{([("content-type","text/javascript")],include_str!("../web/sparks.bundle.js"))}))
-        .route("/album",post(upload_asset))
-        .route("/album/{id}",get(download_asset))
-        .route("/ssh",get(ssh))
-        .route("/api",post(api))
-        .layer(DefaultBodyLimit::max(12*1024*1024))
+    let entry = desktop
+        .as_ref()
+        .map_or("/".to_owned(), |p| format!("{p}/index.html"));
+    let assets = Router::new()
+        .route(
+            &entry,
+            get(|| async { Html(include_str!("../web/index.html")) }),
+        )
+        .route(
+            "/manifest.webmanifest",
+            get(|| async {
+                (
+                    [("content-type", "application/manifest+json")],
+                    include_bytes!("../web/manifest.webmanifest").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/sw.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_bytes!("../web/sw.js").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/icon.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    include_bytes!("../web/icon.svg").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/faces.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css")],
+                    include_bytes!("../web/faces.css").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/icon-180.png",
+            get(|| async {
+                (
+                    [("content-type", "image/png")],
+                    include_bytes!("../web/icon-180.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/icon-192.png",
+            get(|| async {
+                (
+                    [("content-type", "image/png")],
+                    include_bytes!("../web/icon-192.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/icon-512.png",
+            get(|| async {
+                (
+                    [("content-type", "image/png")],
+                    include_bytes!("../web/icon-512.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/maskable.png",
+            get(|| async {
+                (
+                    [("content-type", "image/png")],
+                    include_bytes!("../web/maskable.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/fonts/{name}",
+            get(
+                |axum::extract::Path(name): axum::extract::Path<String>| async move {
+                    match include!(concat!(env!("OUT_DIR"), "/fonts.rs")) {
+                        Some((mime, bytes)) => ([("content-type", mime)], bytes).into_response(),
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
+                },
+            ),
+        )
+        .route(
+            "/style.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css")],
+                    include_str!("../web/style.css"),
+                )
+            }),
+        )
+        .route(
+            "/library.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/library.js"),
+                )
+            }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/signer.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/signer.bundle.js"),
+                )
+            }),
+        )
+        .route(
+            "/terminal.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/terminal.bundle.js"),
+                )
+            }),
+        )
+        .route(
+            "/terminal.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css")],
+                    include_str!("../web/terminal.bundle.css"),
+                )
+            }),
+        )
+        .route(
+            "/harbour.png",
+            get(|| async {
+                (
+                    [("content-type", "image/png")],
+                    include_bytes!("../web/harbour.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/bot.png",
+            get(|| async {
+                (
+                    [("content-type", "image/png")],
+                    include_bytes!("../web/bot.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/ui.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/ui.bundle.js"),
+                )
+            }),
+        )
+        .route(
+            "/sparks.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/sparks.bundle.js"),
+                )
+            }),
+        );
+    let assets = assets
+        .route(
+            "/boot.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/boot.js"),
+                )
+            }),
+        )
+        .route(
+            "/console.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../frontend/dist/console.js"),
+                )
+            }),
+        )
+        .route(
+            "/console_bg.wasm",
+            get(|| async {
+                (
+                    [("content-type", "application/wasm")],
+                    include_bytes!("../frontend/dist/console_bg.wasm").as_slice(),
+                )
+            }),
+        );
+    let endpoints = Router::new()
+        .route("/album", post(upload_asset))
+        .route("/album/{id}", get(download_asset))
+        .route("/ssh", get(ssh))
+        .route("/api", post(api));
+    let routes = match desktop {
+        Some(prefix) => assets.nest(&prefix, endpoints),
+        None => assets.merge(endpoints),
+    };
+    Ok(routes.layer(DefaultBodyLimit::max(12*1024*1024))
         .layer(axum::middleware::map_response(|mut r:Response|async move{
             let h=r.headers_mut();
             h.insert("cache-control","no-store".parse().unwrap());
             h.insert("x-content-type-options","nosniff".parse().unwrap());
-            h.insert("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'; media-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'".parse().unwrap());
+            h.insert("content-security-policy","default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'; media-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'".parse().unwrap());
             r
         })).with_state(app))
 }
@@ -83,20 +279,39 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
     if !app.origins.iter().any(|allowed| allowed == origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let token = cookie(&headers);
+    let token = app.session_token(&headers);
     let action = v["action"].as_str().unwrap_or("");
     {
         let mut auth = app.auth.lock().unwrap();
+        if app.desktop.is_some() && matches!(action, "challenge" | "login" | "logout") {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         match action {
-            "challenge"=>return Json(auth.challenge(origin)).into_response(),
-            "login" if !v["challenge"].as_str().is_some_and(|message|message.lines().nth(1)==Some(&format!("Authorize Bash access at {origin}"))) =>return StatusCode::UNAUTHORIZED.into_response(),
-            "login"=>return match auth.login(v.clone()){
-                Ok(id)=>([("set-cookie",format!("__Host-sc={id}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600"))],Json(json!({}))).into_response(),
-                Err(_)=>StatusCode::UNAUTHORIZED.into_response()
-            },
-            "logout"=>{auth.logout(token);return ([("set-cookie","__Host-sc=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")],Json(json!({}))).into_response()},
-            _ if !auth.valid(token)=>return StatusCode::UNAUTHORIZED.into_response(),
-            _=>{}
+            "challenge" => return Json(auth.challenge(origin)).into_response(),
+            "login"
+                if !v["challenge"].as_str().is_some_and(|message| {
+                    message.lines().nth(1) == Some(&format!("Authorize Bash access at {origin}"))
+                }) =>
+            {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            "login" => {
+                return match auth.login(v.clone()) {
+                    Ok(id) => (
+                        [("set-cookie", app.session_cookie(&id, 3600))],
+                        Json(json!({})),
+                    )
+                        .into_response(),
+                    Err(_) => StatusCode::UNAUTHORIZED.into_response(),
+                };
+            }
+            "logout" => {
+                auth.logout(token);
+                return ([("set-cookie", app.session_cookie("", 0))], Json(json!({})))
+                    .into_response();
+            }
+            _ if !auth.valid(token) => return StatusCode::UNAUTHORIZED.into_response(),
+            _ => {}
         }
     }
     if matches!(
@@ -280,6 +495,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
         }
         let mut state = hub.snapshot()?;
         if action == "state" {
+            state["desktop"] = json!(app.desktop.is_some());
             use sha3::Digest;
             state["vaultSession"] = json!(alloy_primitives::hex::encode(sha3::Sha3_256::digest(
                 token.as_bytes()
@@ -376,17 +592,23 @@ fn records(db: &Library, v: &Value) -> Result<Value> {
     }
 }
 
-fn cookie(headers: &HeaderMap) -> &str {
-    headers
-        .get("cookie")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| {
-            s.split(';')
-                .find_map(|x| x.trim().strip_prefix("__Host-sc="))
-        })
-        .unwrap_or("")
+impl App {
+    fn session_cookie(&self, id: &str, age: u32) -> String {
+        format!("__Host-sc={id}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}")
+    }
+    fn session_token<'a>(&'a self, headers: &'a HeaderMap) -> &'a str {
+        // Desktop routes are nested under the per-launch capability.
+        if let Some(prefix) = &self.desktop {
+            return prefix;
+        }
+        let name = "__Host-sc=";
+        headers
+            .get("cookie")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').find_map(|x| x.trim().strip_prefix(name)))
+            .unwrap_or("")
+    }
 }
-
 async fn ssh(
     State(app): State<App>,
     headers: HeaderMap,
@@ -398,7 +620,7 @@ async fn ssh(
     if !app.origins.iter().any(|s| s == origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let token = cookie(&headers).to_owned();
+    let token = app.session_token(&headers).to_owned();
     if !app.auth.lock().unwrap().valid(&token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
@@ -411,7 +633,7 @@ async fn ssh(
 
 fn album_owner(app: &App, headers: &HeaderMap) -> Option<crate::workspace::Workspace> {
     let auth = app.auth.lock().ok()?;
-    if !auth.valid(cookie(headers)) {
+    if !auth.valid(app.session_token(headers)) {
         return None;
     }
     auth.workspace().ok().flatten()

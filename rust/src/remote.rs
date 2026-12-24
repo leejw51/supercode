@@ -231,6 +231,7 @@ pub async fn serve(
         origins.clone(),
         crate::library(provider)?,
         auth,
+        None,
     )?;
     eprintln!(
         "SUPERCODE • https://{addr} • {} • TCP web / UDP HTTP/3",

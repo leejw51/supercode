@@ -27,11 +27,9 @@ function warn(error) {
   timer = setTimeout(() => ($('alert').hidden = true), 5000)
 }
 async function api(action, fields = {}) {
-  const response = await fetch('/api', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action, consoleId: activeSession, ...fields }),
-  })
+  const response = await window.consoleApi.request(
+    JSON.stringify({ action, consoleId: activeSession, ...fields }),
+  )
   if (response.status === 401) {
     if (action !== 'login') await locked()
     throw Error('Sign-in required. Check your wallet and setup code.')
@@ -47,7 +45,8 @@ async function locked() {
   activeSession = null
   currentWallet = null
   $('secret').value = ''
-  $('eventRows').replaceChildren()
+  window.consoleApi.events([])
+  window.consoleApi.sessions(0, [])
   $('tiles').replaceChildren()
   window.lockVault()
   window.closeSSH?.()
@@ -93,7 +92,7 @@ async function refresh(session = activeSession) {
   clearTimeout(poll)
   const data = await api('state', session ? { session, provider: activeProvider } : {})
   if (ticket !== refreshId) return
-  await window.resumeVault(data.wallet, data.vaultSession)
+  if (!data.desktop) await window.resumeVault(data.wallet, data.vaultSession)
   if (ticket !== refreshId) return
   const restore = currentWallet !== data.wallet && (await window.openSSH(data.wallet).catch(warn))
   if (ticket !== refreshId) return
@@ -103,7 +102,8 @@ async function refresh(session = activeSession) {
   renderTeam(data)
   if (data.busy || data.sessions.some((item) => item.busy))
     poll = setTimeout(() => refresh().catch(warn), 2000)
-  $('desk').hidden = $('logout').hidden = false
+  $('desk').hidden = false
+  $('logout').hidden = data.desktop
   $('login').hidden = true
   if (restore) {
     tab('shell', false)
@@ -307,22 +307,12 @@ function tab(active, save = true) {
   if (save && (active === 'shell') === $('ssh').hidden)
     api('ssh-view', { open: active === 'shell' }).catch(warn)
   $('secret').value = ''
-  for (const [button, page] of Object.entries({
-    chat: 'console',
-    notes: 'notebook',
-    overview: 'dashboard',
-    records: 'browser',
-    setup: 'settings',
-    shell: 'ssh',
-    logs: 'events',
-    album: 'gallery',
-  })) {
-    if (!$(page)) continue
-    const entering = $(page).hidden && active === button
-    $(page).hidden = active !== button
-    if (entering) window.transitionPage($(page), $(button))
-    $(button).classList.toggle('active', active === button)
-  }
+  window.consoleApi.navigate(active)
+  requestAnimationFrame(() => {
+    const page = document.querySelector('#desk > section:not([hidden])')
+    if (page) window.transitionPage(page, $(active))
+    if (active === 'shell') window.showSSH()
+  })
 }
 bind('chat', async () => {
   tab('chat')
@@ -448,27 +438,20 @@ bind('shell', async () => {
   await window.openSSH(currentWallet)
 })
 
-function renderSessions(data) {
-  const list = $('sessions')
-  list.replaceChildren()
-  for (const item of data.sessions) {
-    const b = document.createElement('button')
-    b.className = 'chip' + (item.id === data.active ? ' chosen' : '') + (item.busy ? ' busy' : '')
-    b.setAttribute('aria-pressed', String(item.id === data.active))
-    b.textContent = item.title
-    b.title = '#' + item.id + ' · ' + item.title
-    b.onclick = async () => {
-      try {
-        await api('switch-session', { provider: activeProvider, id: item.id })
-        await refresh(item.id)
-        window.slideIn($('log'))
-      } catch (e) {
-        warn(e)
-      }
-    }
-    list.append(b)
+window.switchSession = async (id) => {
+  try {
+    await api('switch-session', { provider: activeProvider, id })
+    await refresh(id)
+    window.slideIn($('log'))
+  } catch (e) {
+    warn(e)
   }
-  list.querySelector('.chosen')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+function renderSessions(data) {
+  window.consoleApi.sessions(data.active, data.sessions)
+  requestAnimationFrame(() =>
+    $('sessions').querySelector('.chosen')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+  )
   $('send').disabled = !!data.busy || pendingRuns.has(data.active)
   $('send').textContent = $('send').disabled ? 'Working…' : 'Send ↑'
 }
@@ -656,7 +639,8 @@ $('protocol').textContent = protocol.startsWith('h3')
   : protocol === 'h2'
     ? 'HTTP/2'
     : protocol.toUpperCase()
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {})
+if (location.protocol === 'https:' && 'serviceWorker' in navigator)
+  navigator.serviceWorker.register('/sw.js').catch(() => {})
 let captureTarget
 bind('capture', async () => {
   const target = JSON.stringify([currentWallet, activeProvider, activeSession])
@@ -691,33 +675,14 @@ bind('askScreen', async () => {
   $('screenSheet').close()
   $('send').click()
 })
-let events = []
-function drawLogs() {
-  const q = $('logQuery').value.trim().toLowerCase(),
-    filter = $('logFilter').value
-  $('eventRows').replaceChildren()
-  for (const r of events) {
-    if (!r.event.includes(q) || (filter && r.ok !== (filter === 'ok'))) continue
-    const line = document.createElement('div')
-    line.className = 'event ' + (r.ok ? 'ok' : 'fail')
-    for (const text of [new Date(r.time).toLocaleString(), r.event, r.status, r.ms + ' ms']) {
-      const part = document.createElement('span')
-      part.textContent = text
-      line.append(part)
-    }
-    $('eventRows').append(line)
-  }
-}
 async function loadLogs() {
-  events = (await api('logs')).rows
-  drawLogs()
+  window.consoleApi.events((await api('logs')).rows)
 }
 bind('logs', async () => {
   tab('logs')
   await loadLogs()
 })
 bind('reloadLogs', loadLogs)
-$('logQuery').oninput = $('logFilter').onchange = drawLogs
 
 let asset,
   albumTicket = 0,
@@ -735,7 +700,7 @@ async function gallery(more = false) {
     const b = document.createElement('button'),
       name = document.createElement('strong'),
       meta = document.createElement('small')
-    const url = '/album/' + item.id
+    const url = 'album/' + item.id
     name.textContent = item.name
     meta.textContent = [sizeLabel(item.bytes), item.tags].join('  ')
     if (item.mime.startsWith('image/')) {
@@ -828,7 +793,7 @@ $('assetFiles').onchange = async (e) => {
       progress.value = 0
       await new Promise((resolve, reject) => {
         const req = new XMLHttpRequest()
-        req.open('POST', '/album?' + params)
+        req.open('POST', 'album?' + params)
         req.upload.onprogress = (e) => {
           if (e.lengthComputable) progress.value = e.loaded / e.total
         }

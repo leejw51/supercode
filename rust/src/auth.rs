@@ -33,6 +33,7 @@ fn settings(path: &PathBuf) -> Result<(Option<Address>, Option<String>)> {
 }
 
 pub struct Auth {
+    desktop: Option<String>,
     file: PathBuf,
     owner: Option<Address>,
     pin: Option<String>,
@@ -42,10 +43,24 @@ pub struct Auth {
 }
 impl Auth {
     pub fn workspace(&self) -> Result<Option<crate::workspace::Workspace>> {
+        if self.desktop.is_some() {
+            return Ok(Some(crate::workspace::Workspace::desktop()?));
+        }
         self.owner.map(crate::workspace::Workspace::new).transpose()
     }
     pub fn has_owner(&self) -> bool {
         self.owner.is_some()
+    }
+    pub fn desktop(token: String) -> Self {
+        Self {
+            desktop: Some(token),
+            file: PathBuf::new(),
+            owner: None,
+            pin: None,
+            setup: None,
+            challenges: HashMap::new(),
+            sessions: HashMap::new(),
+        }
     }
     pub fn new(file: PathBuf) -> Result<Self> {
         let (owner, pin) = settings(&file)?;
@@ -71,6 +86,7 @@ impl Auth {
             None
         };
         Ok(Self {
+            desktop: None,
             file,
             owner,
             pin,
@@ -93,6 +109,9 @@ impl Auth {
         serde_json::json!({"challenge":challenge,"setup":self.setup.is_some()})
     }
     pub fn valid(&self, token: &str) -> bool {
+        if let Some(capability) = &self.desktop {
+            return token == capability;
+        }
         self.sessions
             .get(token)
             .is_some_and(|t| *t > Instant::now())
@@ -101,6 +120,7 @@ impl Auth {
         self.sessions.remove(token);
     }
     pub fn login(&mut self, v: Value) -> Result<String> {
+        ensure!(self.desktop.is_none(), "desktop has no login");
         let field = |k: &str| v[k].as_str().context("missing proof");
         let challenge = field("challenge")?;
         ensure!(

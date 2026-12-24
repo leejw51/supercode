@@ -256,7 +256,7 @@ function ask(t) {
           : 'Use saved password'
         : 'Continue'
   el('promptWarning').textContent =
-    canSave && !t.prompt.record
+    canSave && !t.prompt.record && wallet !== 'desktop'
       ? 'Vault unavailable. Sign in again to unlock or enter a password manually.'
       : ''
   el('sshPrompt').showModal()
@@ -467,7 +467,7 @@ function connect(t, resume = false) {
     if (live) rememberFolder(t, value.slice(11))
     return true
   })
-  const ws = (t.ws = new WebSocket('wss://' + location.host + '/ssh'))
+  const ws = (t.ws = new WebSocket(new URL('ssh', location.href).href.replace(/^http/, 'ws')))
   ws.binaryType = 'arraybuffer'
   render()
   focus()
@@ -587,6 +587,7 @@ window.openSSH = async (address) => {
   }
   active = chosen
   if (active) syncStatus(active)
+  el('vaultStatus').parentElement.hidden = address === 'desktop'
   el('vaultStatus').textContent = root ? 'Vault unlocked' : 'Sign in again to unlock the vault.'
   el('unlockVault').hidden = !!root
   render()

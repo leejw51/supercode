@@ -14,6 +14,7 @@ mod provider;
 use clap::Parser;
 use cli::Mode;
 use provider::Provider;
+mod desktop;
 mod files;
 mod harness;
 mod remote;
@@ -313,6 +314,10 @@ async fn start() -> Result<()> {
     shutdown::listen()?;
     if let Mode::Server(s) = mode {
         eprintln!("Bash runs without confirmation or sandbox.");
+        if s.desktop {
+            let provider = Provider::selected(s.agent.local, cli.provider)?;
+            return desktop::serve(provider).await;
+        }
         let auth = auth::Auth::new(
             env::home_dir()
                 .context("missing home")?

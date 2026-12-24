@@ -1,0 +1,74 @@
+// Use a disposable home so neither the local owner nor any provider keys are used.
+const { webkit } = require('playwright')
+const { spawn } = require('node:child_process')
+const { createInterface } = require('node:readline')
+const { once } = require('node:events')
+const { mkdtempSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { resolve, join } = require('node:path')
+const assert = require('node:assert/strict')
+
+async function test() {
+  const home = mkdtempSync(join(tmpdir(), 'supercode-test-'))
+  const backend = spawn(resolve(process.argv[2] || 'target/debug/supercode'), ['--desktop'], {
+    cwd: home,
+    env: { HOME: home, PATH: process.env.PATH },
+    stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  const exited = once(backend, 'exit')
+  let browser
+  try {
+    const lines = createInterface({ input: backend.stdout })[Symbol.asyncIterator]()
+    const url = new URL((await lines.next()).value)
+
+    assert.equal(url.hostname, '127.0.0.1')
+    assert.match(url.pathname, /^\/[a-f0-9]{64}\/index\.html$/)
+    assert.equal((await fetch(url.origin + '/api', { method: 'POST' })).status, 404)
+    assert.equal(
+      (
+        await fetch(new URL('api', url), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{"action":"challenge"}',
+        })
+      ).status,
+      403,
+    )
+    browser = await webkit.launch()
+    const page = await browser.newPage()
+    page.setDefaultTimeout(20000)
+    await page.goto(url.href)
+    await page.waitForSelector('#desk')
+    await page.reload()
+    await page.waitForSelector('#desk')
+    assert.equal(await page.isVisible('#login'), false)
+    assert.equal(await page.isVisible('#logout'), false)
+    await page.waitForSelector('#sessions .chosen')
+    await page.click('#logs')
+    await page.waitForSelector('#eventRows .event')
+    await page.fill('#logQuery', 'no-such-event')
+    await page.waitForSelector('#eventRows .event', { state: 'detached' })
+    await page.click('#shell')
+    await page.waitForSelector('#ssh')
+    console.log('Desktop WebKit direct session and SSH panel passed')
+  } finally {
+    backend.stdin.end()
+    if (browser) await browser.close()
+    const timer = setTimeout(() => backend.kill('SIGKILL'), 5000)
+    const [status] = await exited
+    clearTimeout(timer)
+    rmSync(home, { recursive: true, force: true })
+    assert.equal(status, 0)
+  }
+}
+test().catch((error) => {
+  console.error(
+    error.name,
+    'desktop test failed',
+    error.stack
+      .split('\n')
+      .filter((l) => l.includes('test-desktop.cjs'))
+      .join('\n'),
+  )
+  process.exitCode = 1
+})

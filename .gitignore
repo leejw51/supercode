@@ -12,3 +12,8 @@
 *.pfx
 id_rsa
 id_ed25519
+*.p8
+*.p12.base64
+*.keychain-db
+*.mobileprovision
+*.provisionprofile

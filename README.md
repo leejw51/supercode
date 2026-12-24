@@ -9,13 +9,35 @@ Run a single task from the command line, resume a project session, or start a se
 > [!WARNING]
 > **Supercode can run unrestricted Bash commands without approval.** It can read credentials, change or delete files, and access the network with your account's permissions. Commands and output enter local history and may be sent to your model provider. Use a disposable account or container for unfamiliar projects.
 
-## Install from source
+## macOS desktop
 
-You need a recent stable Rust toolchain with Rust 2024 support, Bash, Make, C build tools, and the Cap’n Proto compiler. The web console also uses OpenSSL 3 for certificate setup. Browser bundles are included, so building the executable does not require Node.js.
+Open **Supercode.app** to start a local workspace in `~/Supercode`. No wallet or login is required. Use **Setup** to select a model provider. The app starts its own backend on a free port on `127.0.0.1` and closes it on quit. It does not start HTTP/3 or Tailscale.
 
-On macOS, install the Cap’n Proto compiler with `brew install capnp`. From the repository root, run
+The desktop app uses a separate session directory at `~/.supercode/user/desktop`. Provider settings are shared with the CLI. The wallet-backed SSH password vault is unavailable in desktop mode. The browser server still requires authentication.
+
+### Build the app
+
+On macOS 14 or later with Xcode, stable Rust, and Node.js 22 or newer, run these commands from the repository root.
 
 ```bash
+brew install capnp trunk
+rustup target add wasm32-unknown-unknown
+cargo install tauri-cli --version 2.12.4 --locked
+npm ci --prefix rust
+make package
+```
+
+The local build is ad-hoc signed for the build machine’s architecture. Find `Supercode.dmg`, `Supercode.app.zip`, and `SHA256SUMS` in `rust/dist/`. Both packages include the Tauri shell and Rust backend with the Leptos WebAssembly console embedded. No separate server process needs to be started manually.
+
+## Install the CLI from source
+
+You need a recent stable Rust toolchain with Rust 2024 support, Bash, Make, C build tools, the Cap’n Proto compiler, and Trunk. The web console also uses OpenSSL 3 for certificate setup. Browser bundles are included, so building the executable does not require Node.js.
+
+On macOS, run these commands from the repository root.
+
+```bash
+brew install capnp trunk
+rustup target add wasm32-unknown-unknown
 make -C rust install
 export PATH="$HOME/bin:$PATH"
 supercode --help
@@ -111,6 +133,12 @@ make test
 Run `make format` from the repository root or `rust/` with rustfmt, Ruff, and the npm dependencies installed. It formats Rust, JavaScript, HTML, CSS, Python, and Bash sources and skips generated bundles.
 
 Run `make web` after changing bundled JavaScript or CSS. Run `make test-browser` with Chrome installed to exercise the web console and a disposable SSH server. See the [development guide](rust/README.md#development) for additional tests.
+
+## CI and release builds
+
+[Integration](.github/workflows/ci.yml) runs for pull requests and pushes to `main`. It builds the Rust/Leptos frontend and tests the backend, WebKit desktop flow, Chrome web console, and disposable SSH server. Tests use temporary homes and require no provider keys.
+
+[Release macOS](.github/workflows/release-macos.yml) runs manually on `main` or for a `v*` tag. It runs integration tests before building the Apple Silicon package. Signing and notarization use repository Actions secrets only in the release job. The workflow uploads the ZIP, DMG and checksums as Actions artifacts. Publishing a GitHub Release is a separate step.
 
 ## License
 

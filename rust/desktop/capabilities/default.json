@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "The console uses only its own backend and needs no Tauri commands.",
+  "windows": ["main"],
+  "permissions": []
+}

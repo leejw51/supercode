@@ -14,7 +14,12 @@ pub struct Workspace {
 }
 impl Workspace {
     pub fn new(owner: alloy_primitives::Address) -> Result<Self> {
-        let address = format!("{owner:#x}");
+        Self::open(format!("{owner:#x}"))
+    }
+    pub fn desktop() -> Result<Self> {
+        Self::open("desktop".into())
+    }
+    fn open(address: String) -> Result<Self> {
         let dir = std::env::home_dir()
             .context("HOME")?
             .join(".supercode/user")

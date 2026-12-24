@@ -1,25 +1,30 @@
 export RUSTFLAGS := --cfg reqwest_unstable
 .DEFAULT_GOAL := help
-.PHONY: help cert build web format test test-unit test-integration test-remote test-shutdown test-browser install
+.PHONY: help cert build web format test test-unit test-integration test-remote test-shutdown test-browser install wasm package package-build package-bundle test-desktop
 
 help:
-	@printf '%s\n' 'SUPERCODE' '  make cert              Configure private Tailscale HTTPS (port 443)' '  make build             Build the debug binary' '  make web               Bundle the web client (npm ci first)' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-unit         Run Rust tests' '  make test-integration  Test HTTP/3, web, SQLite and shutdown' '  make test-browser      Run Playwright and local mock SSH (Chrome)' '  make install           Install release to ~/bin/supercode'
+	@printf '%s\n' 'SUPERCODE' '  make cert              Configure private Tailscale HTTPS (port 443)' '  make build             Build the debug binary' '  make package           Build a macOS Tauri app and DMG' '  make web               Bundle the web client (npm ci first)' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-unit         Run Rust tests' '  make test-integration  Test HTTP/3, web, SQLite and shutdown' '  make test-browser      Run Playwright and local mock SSH (Chrome)' '  make install           Install release to ~/bin/supercode'
 
 cert:
 	python3 scripts/tailscale-cert.py
 
-web:
+wasm:
+	cd frontend && NO_COLOR=true RUSTFLAGS='$(WEB_FLAGS)' trunk build --release --locked --filehash=false
+
+web: wasm
 	npm run build
 
 format:
 	cargo fmt --all
+	cargo fmt --manifest-path frontend/Cargo.toml
+	cargo fmt --manifest-path desktop/Cargo.toml
 	npm run format
 	ruff format --no-cache scripts
 
-build:
+build: wasm
 	cargo build --locked
 test: test-unit test-integration
-test-unit:
+test-unit: wasm
 	cargo test --locked
 	python3 scripts/test-tailscale.py
 test-integration: test-remote test-shutdown
@@ -30,7 +35,34 @@ test-browser: build
 	bash scripts/test-browser.sh
 test-shutdown: build
 	python3 scripts/test-shutdown.py
-install:
+install: wasm
 	cargo build --release --locked
 	mkdir -p "$(HOME)/bin"
 	install -m 755 target/release/supercode "$(HOME)/bin/supercode"
+
+test-desktop: build
+	node scripts/test-desktop.cjs
+
+TRIPLE = $(shell rustc -vV | sed -n 's/^host: //p')
+BUNDLE = desktop/target/release/bundle
+APP = $(BUNDLE)/macos/Supercode.app
+package: package-build
+	$(MAKE) package-bundle
+
+# Avoid embedding the builder's home directory in Rust panic locations.
+package-build: export RUSTFLAGS += --remap-path-prefix=$(HOME)=/builder
+package-build: WEB_FLAGS := --remap-path-prefix=$(HOME)=/builder
+package-build: web
+	cargo build --release --locked
+	mkdir -p desktop/binaries
+	cp target/release/supercode desktop/binaries/supercode-$(TRIPLE)
+	cd desktop && CI=true cargo tauri build --no-bundle -- --locked
+
+package-bundle:
+	cd desktop && CI=true cargo tauri bundle --bundles app,dmg
+	test -x "$(APP)/Contents/MacOS/supercode"
+	codesign --verify --deep --strict "$(APP)"
+	mkdir -p dist
+	ditto -c -k --norsrc --keepParent "$(APP)" dist/Supercode.app.zip
+	cp $(BUNDLE)/dmg/Supercode_*.dmg dist/Supercode.dmg
+	cd dist && shasum -a 256 Supercode.app.zip Supercode.dmg > SHA256SUMS

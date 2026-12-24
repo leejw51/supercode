@@ -11,3 +11,10 @@ __pycache__/
 *.py[cod]
 npm-debug.log*
 *.key
+
+/desktop/target/
+/desktop/gen/
+/desktop/binaries/
+/dist/
+/frontend/target/
+/frontend/dist/

@@ -21,6 +21,8 @@ pub struct Cli {
 
 #[derive(Args)]
 pub struct Server {
+    #[arg(long, hide = true, conflicts_with = "bind")]
+    pub desktop: bool,
     /// Serve without reading the terminal
     #[arg(long)]
     pub headless: bool,

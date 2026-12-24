@@ -13,9 +13,13 @@ the default listener is **0.0.0.0:8743**. Without one, only loopback is allowed.
 Use `supercode --bind 127.0.0.1:8743` to stay local after owner setup.
 Keep this service on a trusted private network. Both web and native clients can run unrestricted Bash.
 
+## Desktop app
+
+For the login-free Tauri app, see the [macOS build instructions](../README.md#macos-desktop). The network and wallet instructions below apply to the standalone server.
+
 ## Run
 
-Use a recent stable Rust toolchain, Bash, Make, C build tools, and Cap’n Proto (`brew install capnp` on macOS). From this directory:
+Use a recent stable Rust toolchain, Bash, Make, C build tools, Cap’n Proto and Trunk (`brew install capnp trunk` on macOS). Install the WASM target with `rustup target add wasm32-unknown-unknown`. From this directory:
 
 ```bash
 make install
@@ -430,7 +434,10 @@ can read or save more through `"$SUPERCODE" memory` in Bash. Keep secrets out.
 ## Development
 
 Run `make` for help. Use Node 22+ and `npm ci` before testing.
-The browser bundles are checked in. Run `make web` after editing the bundle sources.
+The console components live in `frontend/src`. Trunk compiles them to WebAssembly before Cargo embeds them in the backend. Run `make web` to build the console and regenerate the checked-in JavaScript integration bundles. Use `make build` before running Cargo directly on a fresh checkout.
+
+- `make test-desktop` launches WebKit against a disposable desktop backend (`npx playwright install webkit` first).
+- `make package` builds the Rust frontend, backend and Tauri shell for the host Mac.
 
 - `make test` runs Rust unit tests, a mock model, disposable HTTP/3 and web
   integration tests, schema migrations, credential checks and signal tests.

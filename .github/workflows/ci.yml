@@ -1,0 +1,45 @@
+name: Integration
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install build and browser tools
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+          brew install capnp trunk openssl@3
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          cd rust
+          npm ci
+          npx --no-install playwright install webkit
+      - name: Build Leptos and browser integrations
+        run: make web
+      - name: Rust, Python, HTTP/3 and shutdown tests
+        run: make test
+      - name: Login-free desktop console in WebKit
+        run: make -C rust test-desktop
+      - name: Chrome, IME and disposable SSH server
+        env:
+          TEST_WEBKIT: "1"
+        # Browser automation errors may include generated wallet input values.
+        run: |
+          if ! make test-browser > "$RUNNER_TEMP/browser.log" 2>&1; then
+            grep -E '^PASS [a-zA-Z, ]+$' "$RUNNER_TEMP/browser.log" || true
+            echo "::error::Browser tests failed. Reproduce with make test-browser."
+            exit 1
+          fi

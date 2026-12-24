@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Supercode",
+  "identifier": "com.github.leejw51.supercode",
+  "app": { "windows": [] },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "category": "DeveloperTool",
+    "shortDescription": "Supercode coding agent with a local web console and SSH terminal",
+    "icon": ["icons/icon.png", "icons/icon.icns"],
+    "externalBin": ["binaries/supercode"],
+    "macOS": { "minimumSystemVersion": "14.0", "signingIdentity": "-" }
+  }
+}
