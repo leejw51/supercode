@@ -82,7 +82,7 @@ jobs:
         with:
           name: Supercode-macOS-arm64
           path: |
-            rust/dist/Supercode.app.zip
+            rust/dist/Supercode-macos-apple-silicon-arm64.app.zip
             rust/dist/Supercode.dmg
             rust/dist/supercode-cli-macos-arm64.tar.gz
             rust/dist/SHA256SUMS

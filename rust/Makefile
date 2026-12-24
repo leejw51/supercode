@@ -47,6 +47,7 @@ TRIPLE = $(shell rustc -vV | sed -n 's/^host: //p')
 BUNDLE = desktop/target/release/bundle
 APP = $(BUNDLE)/macos/Supercode.app
 ARCH = $(subst aarch64,arm64,$(firstword $(subst -, ,$(TRIPLE))))
+APP_ARCHIVE = Supercode-macos-$(if $(filter arm64,$(ARCH)),apple-silicon-)$(ARCH).app.zip
 CLI_ARCHIVE = supercode-cli-macos-$(ARCH).tar.gz
 
 ifeq ($(findstring apple-darwin,$(TRIPLE)),apple-darwin)
@@ -67,10 +68,10 @@ package-bundle:
 	test -x "$(APP)/Contents/MacOS/supercode"
 	codesign --verify --deep --strict "$(APP)"
 	mkdir -p dist
-	ditto -c -k --norsrc --keepParent "$(APP)" dist/Supercode.app.zip
+	ditto -c -k --norsrc --keepParent "$(APP)" dist/$(APP_ARCHIVE)
 	cp $(BUNDLE)/dmg/Supercode_*.dmg dist/Supercode.dmg
 	COPYFILE_DISABLE=1 tar -czf "$(CURDIR)/dist/$(CLI_ARCHIVE)" -C "$(APP)/Contents/MacOS" supercode -C "$(CURDIR)" LICENSE README.md
-	cd dist && shasum -a 256 Supercode.app.zip Supercode.dmg $(CLI_ARCHIVE) > SHA256SUMS
+	cd dist && shasum -a 256 $(APP_ARCHIVE) Supercode.dmg $(CLI_ARCHIVE) > SHA256SUMS
 else
 package: export RUSTFLAGS += --remap-path-prefix=$(HOME)=/builder
 package: WEB_FLAGS := --remap-path-prefix=$(HOME)=/builder

@@ -58,7 +58,7 @@ jobs:
               cp "$dir/$file" release/
             done
           }
-          collect Supercode-macOS-arm64 Supercode.app.zip Supercode.dmg supercode-cli-macos-arm64.tar.gz
+          collect Supercode-macOS-arm64 Supercode-macos-apple-silicon-arm64.app.zip Supercode.dmg supercode-cli-macos-arm64.tar.gz
           for arch in x86_64 arm64; do
             collect "windows-$arch" "Supercode-windows-$arch.zip" "supercode-cli-windows-$arch.zip"
             collect "linux-$arch" "Supercode-linux-$arch.tar.gz" "supercode-cli-linux-$arch.tar.gz"

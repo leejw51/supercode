@@ -41,7 +41,7 @@ npm ci --prefix rust
 make package
 ```
 
-The local build is ad-hoc signed for the build machine’s architecture. Find `Supercode.dmg`, `Supercode.app.zip`, `supercode-cli-macos-arm64.tar.gz` (Apple Silicon), and `SHA256SUMS` in `rust/dist/`. The desktop packages include the Tauri shell and Rust backend with the Leptos WebAssembly console embedded. No separate server process needs to be started manually.
+The local build is ad-hoc signed for the build machine’s architecture. Find `Supercode.dmg`, `Supercode-macos-apple-silicon-arm64.app.zip`, `supercode-cli-macos-arm64.tar.gz` (Apple Silicon), and `SHA256SUMS` in `rust/dist/`. The desktop packages include the Tauri shell and Rust backend with the Leptos WebAssembly console embedded. No separate server process needs to be started manually.
 
 ## Install the CLI from source
 
