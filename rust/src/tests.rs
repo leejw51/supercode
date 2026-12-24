@@ -1715,3 +1715,73 @@ async fn declined_web_command_never_reaches_bash() -> Result<()> {
     assert_eq!(mock.join().unwrap()?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn cancel_one_writer_preserves_sibling_proposal() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let work = d.path().join("repo");
+    std::fs::create_dir(&work)?;
+    ensure!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?
+            .success(),
+        "git"
+    );
+    let mut session = store::Session::open(d.path().join("db"), work.to_str().unwrap(), false)?;
+    let (api, mock) = scripted_model(vec![
+        step("write", "edit", "echo yes > result"),
+        step("write", "edit", "echo yes > result"),
+        step("verify", "verify", "test -s result"),
+        reply("Ready"),
+        reply("DONE"),
+    ])?;
+    let run = activity::Activity::web(true);
+    let images = vec![];
+    let task = run.clone().scope(api.turn(
+        &mut session,
+        "/parallel write first || write second",
+        &images,
+    ));
+    let control = async {
+        let mut cancelled = None;
+        let mut count = 0;
+        while count < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let Some(p) = run.approval() else { continue };
+            let n = p["worker"].as_u64().unwrap();
+            if cancelled.is_none() {
+                let jobs = run.workers();
+                let id = jobs.iter().find(|w| w["number"] == n).unwrap()["id"]
+                    .as_str()
+                    .unwrap();
+                assert!(activity::Activity::web(true).cancel_worker(id).is_err());
+                run.cancel_worker(id).unwrap();
+                cancelled = Some(n);
+            } else if cancelled != Some(n) {
+                run.decide(p["id"].as_str().unwrap(), true).unwrap();
+                count += 1;
+            }
+        }
+    };
+    let (out, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(task, control)
+    })
+    .await?;
+    let out = out?;
+    assert!(out.contains("Worker cancelled") && out.contains("/proposal "));
+    assert!(run.workers().is_empty() && !run.stop.is_cancelled());
+    assert_eq!(mock.join().unwrap()?.len(), 5);
+    assert!(!work.join("result").exists());
+    assert_eq!(
+        checkpoint::local(&session, "/proposals")
+            .unwrap()?
+            .lines()
+            .count(),
+        2
+    );
+    let status = journal::progress(&session)?;
+    assert!(status.contains("1 steps passed · 1 failed"), "{status}");
+    Ok(())
+}

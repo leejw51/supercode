@@ -261,8 +261,9 @@ fn Chat() -> impl IntoView {
             <div id="log" aria-live="polite">
             </div>
             <div class="composer">
+                <div id="workerControls"></div>
                 <section id="bashApproval" hidden=true>
-                    <strong>"Run this Bash command?"</strong>
+                    <strong id="approvalTitle">"Run this Bash command?"</strong>
                     <pre id="approvalCommand"></pre>
                     <button id="denyBash">"Decline and pause"</button>
                     <button id="allowBash" class="primary">"Allow once"</button>

@@ -537,27 +537,19 @@ impl Api {
         };
         let first = job(a);
         let second = job(b);
-        let images = vec![];
         let run = async {
             activity::show("Two local agents working on isolated copies");
             let (x, y) = tokio::join!(
-                self.worker_turn(&mut left.session, &first, &images),
-                self.worker_turn(&mut right.session, &second, &images)
+                self.worker_turn(1, &mut left, &first, &base),
+                self.worker_turn(2, &mut right, &second, &base)
             );
             ensure!(!activity::cancelled(), "Cancelled");
             let mut reports = vec![];
             let mut blocked = false;
-            for (idx, (worker, result)) in [(&left, x), (&right, y)].into_iter().enumerate() {
-                let report = match result {
-                    Ok(answer) => format!("{}\n{}", answer, worker.retain(session, &base)?),
-                    Err(e) => {
-                        blocked = true;
-                        format!("Failed: {e}")
-                    }
-                };
-                journal::PARENT
-                    .with(|p| p.append("worker", json!({"worker":idx+1,"report":report})))?;
-                reports.push(format!("Worker {}\n{}", idx + 1, report));
+            for result in [x, y] {
+                let (failed, report) = result?;
+                blocked |= failed;
+                reports.push(report);
             }
             let answer = reports.join("\n\n");
             advance_request(
@@ -573,13 +565,34 @@ impl Api {
     }
     async fn worker_turn(
         &self,
-        s: &mut store::Session,
+        number: usize,
+        worker: &mut crate::checkpoint::Worker,
         prompt: &str,
-        images: &images::Images,
-    ) -> Result<String> {
+        base: &str,
+    ) -> Result<(bool, String)> {
+        journal::PARENT.with(|p| p.append("worker_started", json!({"worker":number})))?;
+        let s = &mut worker.session;
         let (log, _) = journal::Journal::open(s, false)?;
-        journal::CURRENT
-            .scope(log, self.drive_loop(s, prompt, images, None, None))
-            .await
+        let images = vec![];
+        let result = activity::worker(
+            number,
+            journal::CURRENT.scope(log, self.drive_loop(s, prompt, &images, None, None)),
+        )
+        .await;
+        let (failed, report) = match result {
+            Ok(answer) => (false, format!("{}\n{}", answer, worker.retain(base)?)),
+            Err(e) => (true, format!("Failed: {e}")),
+        };
+        journal::PARENT.with(|p| {
+            p.append(
+                "worker",
+                json!({"worker":number,"report":report,"failed":failed}),
+            )
+        })?;
+        activity::show(format!(
+            "Worker {number} · {}",
+            if failed { "stopped" } else { "saved" }
+        ));
+        Ok((failed, format!("Worker {number}\n{report}")))
     }
 }

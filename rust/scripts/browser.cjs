@@ -236,7 +236,7 @@ const assert = require('node:assert')
       await p.unroute('**/api')
       console.log('PASS album and synthetic screen question')
 
-      let request, decision
+      let request, decision, stopped
       await p.route('**/api', async (route) => {
         const body = route.request().postDataJSON()
         if (body.action === 'run' && body.input === 'approval-fixture') {
@@ -245,8 +245,19 @@ const assert = require('node:assert')
         }
         if (body.action === 'progress') {
           return route.fulfill({
-            json: { busy: true, approval: { id: 'single', command: 'echo <test>' } },
+            json: {
+              busy: true,
+              workers: [
+                { number: 1, id: 'first' },
+                { number: 2, id: 'second' },
+              ],
+              approval: { worker: 1, id: 'single', command: 'echo <test>' },
+            },
           })
+        }
+        if (body.action === 'cancel-worker') {
+          stopped = body
+          return route.fulfill({ json: { ok: true } })
         }
         if (body.action === 'approve-bash') {
           decision = body
@@ -259,8 +270,12 @@ const assert = require('node:assert')
       await p.click('#send')
       await p.waitForSelector('#bashApproval')
       assert.equal(await p.textContent('#approvalCommand'), 'echo <test>')
+      assert.match(await p.textContent('#approvalTitle'), /Worker 1/)
+      await p.click('#workerControls button:has-text("Stop worker 2")')
       await p.click('#allowBash')
       await p.waitForSelector('#send:enabled')
+      assert.equal(stopped.worker, 'second')
+      assert.equal(stopped.session, decision.session)
       assert.equal(decision.approval, 'single')
       assert.equal(decision.allow, true)
       assert.equal(decision.session, request.request().postDataJSON().session)

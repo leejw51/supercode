@@ -143,6 +143,13 @@ impl Workspace {
     }
     fn sessions(&self, p: Provider, cwd: &str) -> Result<Vec<Value>> {
         Ok(self
+            .all_sessions(p, cwd)?
+            .into_iter()
+            .filter(|r| r["archived"] != true)
+            .collect())
+    }
+    fn all_sessions(&self, p: Provider, cwd: &str) -> Result<Vec<Value>> {
+        Ok(self
             .read("sessions.jsonl")?
             .into_iter()
             .filter(|v| v["provider"] == p.name() && v["cwd"] == cwd)
@@ -291,7 +298,7 @@ impl Hub {
         let mut sources = vec![];
         for provider in crate::provider::ALL {
             let mut ids = owner
-                .sessions(provider, &self.cwd)?
+                .all_sessions(provider, &self.cwd)?
                 .iter()
                 .filter_map(|r| r["id"].as_i64())
                 .collect::<Vec<_>>();
@@ -419,7 +426,53 @@ impl Hub {
         self.insert(s);
         Ok(())
     }
+    fn archive(&mut self, id: i64, archive: bool) -> Result<String> {
+        ensure!(id != self.active, "Switch to a different session first");
+        if let Some(agent) = self.agents.get(&id) {
+            ensure!(
+                agent.try_lock().is_ok() && Arc::strong_count(agent) == 1,
+                "Session busy"
+            );
+        }
+        self.owner()?.edit("sessions.jsonl", |rows| {
+            let entry = rows
+                .iter_mut()
+                .find(|r| {
+                    r["provider"] == self.provider.name() && r["cwd"] == self.cwd && r["id"] == id
+                })
+                .context("Unknown session")?;
+            ensure!(entry["master"] != true, "Cannot archive the master session");
+            ensure!(
+                (entry["archived"] == true) != archive,
+                "Session already in requested state"
+            );
+            entry["archived"] = json!(archive);
+            Ok(())
+        })?;
+        self.agents.remove(&id);
+        self.runs.remove(&id);
+        Ok(format!(
+            "{} session #{id}",
+            if archive { "Archived" } else { "Restored" }
+        ))
+    }
     pub fn route(&mut self, input: &str, session: i64) -> Result<Option<String>> {
+        if input.trim() == "/archives" {
+            let rows = self
+                .owner()?
+                .all_sessions(self.provider, &self.cwd)?
+                .into_iter()
+                .filter(|r| r["archived"] == true)
+                .map(|r| json!({"id":r["id"],"title":r["title"]}))
+                .collect::<Vec<_>>();
+            return Ok(Some(serde_json::to_string_pretty(&rows)?));
+        }
+        let mut words = input.split_whitespace();
+        if let Some(action @ ("/archive" | "/unarchive")) = words.next() {
+            let id = words.next().context("Expected a session ID")?.parse()?;
+            ensure!(words.next().is_none(), "Expected one session ID");
+            return self.archive(id, action == "/archive").map(Some);
+        }
         if let Some(path) = crate::project::cd(input) {
             let base = crate::project::workspace_dir(&self.base(session)?, &path)?;
             if self.attached() {

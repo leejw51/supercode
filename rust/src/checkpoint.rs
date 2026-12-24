@@ -353,7 +353,7 @@ impl Repo {
 }
 
 impl Worker {
-    pub fn retain(&self, parent: &Session, before: &str) -> Result<String> {
+    pub fn retain(&self, before: &str) -> Result<String> {
         let after = self.repo.capture()?;
         if after == before {
             return Ok("No file changes".into());
@@ -366,15 +366,7 @@ impl Worker {
                     .args(["update-ref", &format!("refs/tasks/{id}/{side}"), hash]),
             )?;
         }
-        parent.library.db.execute(
-            "INSERT INTO agent_progress(session,cwd,goal,kind,detail) VALUES (?,?,?,'proposal',?)",
-            rusqlite::params![
-                parent.id,
-                parent.library.cwd,
-                parent.items.len().saturating_sub(1) as i64,
-                id.to_string()
-            ],
-        )?;
+        crate::journal::PARENT.with(|log| log.append_raw("proposal", id.to_string()))?;
         Ok(format!("Review /proposal {id} then /apply {id}"))
     }
 }

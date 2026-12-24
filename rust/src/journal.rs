@@ -88,15 +88,12 @@ impl Journal {
         ))
     }
     pub fn append(&self, kind: &str, detail: Value) -> Result<()> {
+        self.append_raw(kind, detail.to_string())
+    }
+    pub fn append_raw(&self, kind: &str, detail: String) -> Result<()> {
         self.db.execute(
             "INSERT INTO agent_progress(session,cwd,goal,kind,detail) VALUES(?,?,?,?,?)",
-            params![
-                self.session,
-                self.cwd,
-                self.goal as i64,
-                kind,
-                detail.to_string()
-            ],
+            params![self.session, self.cwd, self.goal as i64, kind, detail],
         )?;
         Ok(())
     }
@@ -156,7 +153,7 @@ pub fn progress(session: &Session) -> Result<String> {
         "SELECT kind, detail FROM agent_progress
         WHERE session=?1 AND cwd=?2 AND goal=(
             SELECT goal FROM agent_progress WHERE session=?1 AND cwd=?2 ORDER BY id DESC LIMIT 1)
-        AND kind IN ('started','result','paused','done','interrupted','resumed','usage')
+        AND kind IN ('started','result','paused','done','interrupted','resumed','usage','worker')
         ORDER BY id",
     )?;
     let mut rows = query.query(params)?;
@@ -177,6 +174,13 @@ pub fn progress(session: &Session) -> Result<String> {
         found = true;
         let item: Value = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
         match row.get_ref(0)?.as_str()? {
+            "worker" => {
+                if item["failed"] == true {
+                    failed += 1;
+                } else {
+                    completed += 1;
+                }
+            }
             "started" => current = Some(item),
             "result" => {
                 if let Some(call) = current.take() {

@@ -22,6 +22,7 @@ function showProgress(session) {
   const version = ++progressVersion
   clearTimeout(progressTimer)
   $('bashApproval').hidden = true
+  $('workerControls').replaceChildren()
   if (!$('send').disabled) return
   const provider = activeProvider
   const current = () =>
@@ -31,10 +32,37 @@ function showProgress(session) {
     try {
       const status = await api('progress', { session, provider })
       if (current()) {
+        const controls = $('workerControls')
+        const workers = status.workers || []
+        const key = JSON.stringify(workers)
+        if (controls.dataset.state !== key || controls.childElementCount !== workers.length) {
+          controls.dataset.state = key
+          controls.replaceChildren(
+            ...workers.map((worker) => {
+              const button = document.createElement('button')
+              button.textContent =
+                (worker.cancelling ? 'Stopping' : 'Stop') + ' worker ' + worker.number
+              button.disabled = worker.cancelling
+              button.onclick = async () => {
+                if (!current()) return
+                button.disabled = true
+                try {
+                  await api('cancel-worker', { session, provider, worker: worker.id })
+                } catch (e) {
+                  button.disabled = false
+                  warn(e)
+                }
+              }
+              return button
+            }),
+          )
+        }
         const gate = $('bashApproval')
         const approval = status.approval
         gate.hidden = !approval
         if (approval) {
+          $('approvalTitle').textContent =
+            (approval.worker ? 'Worker ' + approval.worker + ' · ' : '') + 'Run this Bash command?'
           $('approvalCommand').textContent = approval.command
           const decide = async (allow) => {
             if (!current()) return
@@ -404,6 +432,7 @@ $('send').onclick = async () => {
     pendingRuns.delete(session)
     if (activeSession === session) {
       $('bashApproval').hidden = true
+      $('workerControls').replaceChildren()
       $('send').disabled = false
       $('send').textContent = 'Send ↑'
     }

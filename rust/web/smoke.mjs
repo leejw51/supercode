@@ -199,7 +199,17 @@ assert.equal(
   'session-one',
 )
 assert.equal((await post('state', { session: second })).busy, true)
+await post('run', { session: first, input: '/archive ' + second }, 400)
 assert.equal((await slow).output.trim(), 'session-two')
+await post('run', { session: first, input: '/archive ' + first }, 400)
+await post('run', { session: first, input: '/archive ' + second })
+assert(!(await post('state')).sessions.some((s) => s.id === second))
+await post('switch-session', { id: second }, 400)
+const archived = await post('run', { session: first, input: '/archives' })
+assert.deepEqual(JSON.parse(archived.output), [{ id: second, title: 'Parallel work' }])
+await post('run', { session: first, input: '/unarchive ' + second })
+assert(JSON.stringify((await post('state', { session: second })).rows).includes('session-two'))
+console.log('PASS archive, busy rejection and session restoration')
 assert(!JSON.stringify((await post('state')).rows).includes('session-two'))
 const destination = { host: 'build.example', port: 22, user: 'dev', label: 'Build' }
 await post('favorite', { ...destination, password: 'ignored-test-data' })

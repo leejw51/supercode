@@ -13,6 +13,7 @@ pub struct Activity {
     foreground: bool,
     ask_bash: bool,
     pending: Mutex<Option<Approval>>,
+    workers: Mutex<std::collections::BTreeMap<usize, (String, CancellationToken)>>,
     sequence: tokio::sync::Mutex<()>,
 }
 pub type Run = Arc<Activity>;
@@ -30,6 +31,7 @@ impl Activity {
         let run = Arc::new(Self {
             ask_bash,
             pending: Mutex::default(),
+            workers: Mutex::default(),
             sequence: tokio::sync::Mutex::new(()),
             stop: crate::STOP.child_token(),
             label: Mutex::new("Starting".into()),
@@ -99,7 +101,69 @@ pub fn interrupt() {
         crate::STOP.cancel();
     }
 }
+tokio::task_local! {static WORKER: (usize,CancellationToken);}
+impl Activity {
+    pub fn workers(&self) -> Vec<serde_json::Value> {
+        self.workers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(number, (id, token))| {
+                serde_json::json!({
+                    "number":number,"id":id,"cancelling":token.is_cancelled()
+                })
+            })
+            .collect()
+    }
+    pub fn cancel_worker(&self, id: &str) -> Result<()> {
+        let workers = self.workers.lock().unwrap();
+        let Some((_, token)) = workers.values().find(|(key, _)| key == id) else {
+            bail!("Worker no longer active")
+        };
+        token.cancel();
+        Ok(())
+    }
+}
+
+pub async fn worker<T>(
+    number: usize,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let Ok(run) = CURRENT.try_with(Arc::clone) else {
+        return work.await;
+    };
+    let stop = run.stop.child_token();
+    let id = format!("{:032x}", rand::random::<u128>());
+    run.workers
+        .lock()
+        .unwrap()
+        .insert(number, (id, stop.clone()));
+    let result = WORKER
+        .scope((number, stop.clone()), async {
+            tokio::select! {
+                biased;
+                _=stop.cancelled()=>Err(anyhow::anyhow!("Worker cancelled")),
+                result=work=>result,
+            }
+        })
+        .await;
+    run.workers.lock().unwrap().remove(&number);
+    let mut pending = run.pending.lock().unwrap();
+    if pending.as_ref().is_some_and(|p| p.worker == Some(number)) {
+        pending.take();
+    }
+    anyhow::ensure!(!stop.is_cancelled(), "Worker cancelled");
+    result
+}
+
 pub fn cancelled() -> bool {
+    if WORKER
+        .try_with(|(_, stop)| stop.is_cancelled())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+
     CURRENT
         .try_with(|a| a.stop.is_cancelled())
         .unwrap_or_else(|_| crate::STOP.is_cancelled())
@@ -144,6 +208,7 @@ pub fn preview(prefix: &str, text: &str) {
 // Only model-generated Bash in web/desktop turns uses this optional gate.
 // Parallel writers share one prompt slot. A decision expires with the turn.
 struct Approval {
+    worker: Option<usize>,
     id: String,
     command: String,
     reply: tokio::sync::oneshot::Sender<bool>,
@@ -154,7 +219,7 @@ impl Activity {
             .lock()
             .unwrap()
             .as_ref()
-            .map(|p| serde_json::json!({"id":p.id,"command":p.command}))
+            .map(|p| serde_json::json!({"id":p.id,"command":p.command,"worker":p.worker}))
     }
     pub fn decide(&self, id: &str, allow: bool) -> Result<()> {
         let mut slot = self.pending.lock().unwrap();
@@ -175,6 +240,7 @@ impl Activity {
         let (reply, rx) = tokio::sync::oneshot::channel();
         crate::journal::record("approval_requested", serde_json::json!(id))?;
         *self.pending.lock().unwrap() = Some(Approval {
+            worker: WORKER.try_with(|(n, _)| *n).ok(),
             id: id.clone(),
             command: command.to_owned(),
             reply,

@@ -648,6 +648,10 @@ Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
   If a later write fails, earlier writes roll back in reverse order unless
   changed again. Inspect any reported conflicts. A process crash can
   interrupt the group. Keep a separate backup for critical edits.
+- `/archive ID` hides an idle server session without deleting its history.
+  Switch away first. `/archives` shows archived IDs and titles for the
+  current owner, project and provider. Use `/unarchive ID` to restore.
+  Archived sessions still contribute to folder usage.
 - `/fork` or `/fork N` creates a separate server session with a copy of the
   transcript through user turn N. The folder and project notes are shared.
 - `/checkpoint-diff ID [PATH]` previews a checkpoint. Add a single
@@ -655,7 +659,10 @@ Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
 - With Ollama at a Git project root, `/parallel TASK A || TASK B` runs two
   writers against private filtered copies. They share the parent request
   and token thresholds. Worker scratch directories are disposable. Their
-  changes are proposals, never an automatic merge. Use `/proposals`,
+  changes are proposals, never an automatic merge. In the web console,
+  stop one worker independently. A completed proposal is saved immediately,
+  even if its sibling is still working. Cancelling discards that worker's
+  unfinished private copy. Use `/proposals`,
   `/proposal ID` and `/apply ID`. Changes to overlapping files block the
   merge. Review new files carefully, particularly generated build artifacts.
   A successful merge gets its own undo checkpoint.

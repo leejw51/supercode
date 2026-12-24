@@ -533,6 +533,11 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
         {
             return Ok(json!({"ok":true,"output":out,"switched":true}));
         }
+        if action=="cancel-worker" {
+            let run=hub.runs.get(&id).and_then(|r|r.upgrade()).context("Task no longer active")?;
+            run.cancel_worker(v["worker"].as_str().context("Missing worker")?)?;
+            return Ok(json!({"ok":true}));
+        }
         if action=="approve-bash" {
             let run=hub.runs.get(&id).and_then(|r|r.upgrade()).context("Task no longer active")?;
             run.decide(v["approval"].as_str().context("Missing approval")?,v["allow"].as_bool().context("Missing decision")?)?;
@@ -550,7 +555,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             {
                 run.cancel();
             }
-            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"approval":run.as_ref().and_then(|r|r.approval()),"recent":run.map(|r|r.recent())}));
+            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"workers":run.as_ref().map(|r|r.workers()),"approval":run.as_ref().and_then(|r|r.approval()),"recent":run.map(|r|r.recent())}));
         }
         let guard = live.try_lock_owned();
         let ask = action == "run" && crate::settings::read()?.get("WEB_ASK_BASH").is_some_and(|v|v!=false);
