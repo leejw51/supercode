@@ -142,7 +142,7 @@ pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
         // No fallback to an unrestricted shell if namespaces are unavailable.
         let mut cmd = Command::new("/usr/bin/bwrap");
         cmd.env_clear()
-            .args(["--die-with-parent", "--new-session", "--unshare-all"]);
+            .args(["--die-with-parent", "--unshare-all"]);
         if offline.as_deref() != Some("deny") {
             cmd.arg("--share-net");
         }

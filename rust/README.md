@@ -639,3 +639,21 @@ Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
   to disable streaming. Bash progress shows elapsed time and bytes. Opt in
   to the latest output line with `SUPERCODE_PREVIEW_OUTPUT=1` in trusted
   projects. Output may contain sensitive data.
+
+### Local work and review
+
+- `/file {"op":"read","path":"src/lib.rs","line":1,"limit":30}` returns
+  lines and a version. Use `/file {"op":"replace","path":"src/lib.rs","version":"VERSION","old":"before","new":"after"}`
+  to replace one unique match. Re-read after any change. Text files must
+  be regular workspace files up to 1 MiB. This direct command changes files.
+- `/fork` or `/fork N` creates a separate server session with a copy of the
+  transcript through user turn N. The folder and project notes are shared.
+- `/checkpoint-diff ID [PATH]` previews a checkpoint. Add a single
+  space-free relative path to `/undo ID` or `/redo ID` for selective recovery.
+- With Ollama at a Git project root, `/parallel TASK A || TASK B` runs two
+  writers against private filtered copies. They share the parent request
+  and token thresholds. Worker scratch directories are disposable. Their
+  changes are proposals, never an automatic merge. Use `/proposals`,
+  `/proposal ID` and `/apply ID`. Changes to overlapping files block the
+  merge. Review new files carefully, particularly generated build artifacts.
+  A successful merge gets its own undo checkpoint.

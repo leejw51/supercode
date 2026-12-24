@@ -1502,3 +1502,64 @@ echo 1 >> writes"#;
     assert_eq!(run(&["get", "Lee"])?, "123");
     Ok(())
 }
+
+#[tokio::test]
+async fn isolated_writers_propose_and_apply_nonconflicting_changes() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let work = d.path().join("repo");
+    std::fs::create_dir(&work)?;
+    ensure!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?
+            .success(),
+        "git"
+    );
+    std::fs::write(work.join("base"), "known")?;
+    std::fs::write(work.join(".env"), "dummy")?;
+    let mut s = store::Session::open(d.path().join("db"), work.to_str().unwrap(), false)?;
+    let (api, mock) = scripted_model(vec![
+        step(
+            "write",
+            "edit",
+            "test ! -f .env && test -e base && echo x > left",
+        ),
+        step(
+            "write",
+            "edit",
+            "test ! -f .env && test -e base && echo y > right",
+        ),
+        step("test", "verify", "test -f left || test -f right"),
+        step("test", "verify", "test -f left || test -f right"),
+        reply("Ready"),
+        reply("Ready"),
+        reply("DONE"),
+        reply("DONE"),
+    ])?;
+    api.turn(&mut s, "/parallel create left || create right", &vec![])
+        .await?;
+    mock.join().unwrap()?;
+    assert!(!work.join("left").exists() && !work.join("right").exists());
+    let proposals = checkpoint::local(&s, "/proposals").unwrap()?;
+    assert_eq!(proposals.lines().count(), 3);
+    for id in proposals.lines().skip(1) {
+        assert!(
+            checkpoint::local(&s, &format!("/proposal {id}"))
+                .unwrap()?
+                .contains("new file")
+        );
+        checkpoint::local(&s, &format!("/apply {id}")).unwrap()?;
+        assert!(
+            checkpoint::local(&s, &format!("/apply {id}"))
+                .unwrap()
+                .is_err()
+        );
+    }
+    assert!(work.join("left").exists() && work.join("right").exists());
+    assert_eq!(
+        usage::dashboard(&s.library.db, s.id, work.to_str().unwrap())?["calls"],
+        8
+    );
+    Ok(())
+}

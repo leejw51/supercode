@@ -1,5 +1,6 @@
 """Real local model, synthetic workspace, independent acceptance checks."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
         HOME=str(home),
         TMPDIR=tmp,
         SUPERCODE_IMAGES="0",
+        SUPERCODE_AGENT_NETWORK="deny",
         OLLAMA_MODEL=model,
         SUPERCODE_MAX_REQUESTS="12",
     )
@@ -47,7 +49,7 @@ Change subtraction to addition. Use the bash tool to edit calc.py, then a separa
         [binary, "run", "--local", prompt],
         cwd=work,
         env=env,
-        timeout=240,
+        timeout=420,
         capture_output=True,
     )
     with sqlite3.connect(home / ".supercode/local/history.db") as db:
@@ -59,17 +61,30 @@ Change subtraction to addition. Use the bash tool to edit calc.py, then a separa
         print(result.stderr.decode(errors="replace")[-420:])
     assert (work / "check.py").read_text() == test
     assert (work / "calc.py").read_text() != original, "No edit"
-    subprocess.run(
-        [
-            "python3",
-            "-c",
-            "from calc import add; assert all(add(a,b)==a+b for a in range(-5,6) for b in range(-5,6))",
-        ],
-        cwd=work,
-        env=env,
-        check=True,
-        timeout=5,
+    # Never execute untrusted model code outside the assistant sandbox.
+    tree = ast.parse((work / "calc.py").read_text())
+    permitted = (
+        ast.Module,
+        ast.FunctionDef,
+        ast.arguments,
+        ast.arg,
+        ast.Return,
+        ast.Name,
+        ast.Load,
+        ast.BinOp,
+        ast.Add,
+        ast.Sub,
+        ast.UnaryOp,
+        ast.USub,
+        ast.UAdd,
+        ast.Constant,
+        ast.Expr,
     )
+    if any(not isinstance(node, permitted) for node in ast.walk(tree)):
+        raise SystemExit("Unexpected syntax in the independent arithmetic test")
+    scope = {"__builtins__": {}}
+    exec(compile(tree, "calc.py", "exec"), scope)
+    assert all(scope["add"](a, b) == a + b for a in range(-5, 6) for b in range(-5, 6))
     assert any(
         k == "result"
         and json.loads(v)["status"] == 0

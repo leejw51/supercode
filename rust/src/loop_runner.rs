@@ -174,6 +174,18 @@ impl Api {
         prompt: &str,
         images: &images::Images,
     ) -> Result<String> {
+        if prompt.split_whitespace().next() == Some("/parallel") {
+            ensure!(images.is_empty(), "Parallel tasks accept text only");
+            return self
+                .parallel(
+                    session,
+                    prompt
+                        .trim()
+                        .strip_prefix("/parallel ")
+                        .context("Expected two tasks")?,
+                )
+                .await;
+        }
         if prompt.split_whitespace().next() == Some("/advisor") {
             ensure!(
                 self.provider == crate::Provider::Ollama
@@ -435,5 +447,83 @@ impl Api {
                 }
             }
         }
+    }
+}
+
+impl Api {
+    async fn parallel(&self, session: &mut store::Session, input: &str) -> Result<String> {
+        ensure!(
+            self.provider == crate::Provider::Ollama,
+            "Parallel writers require local Ollama"
+        );
+        let (a, b) = input
+            .split_once(" || ")
+            .context("Use /parallel TASK A || TASK B")?;
+        ensure!(
+            !a.trim().is_empty() && !b.trim().is_empty(),
+            "Provide both tasks"
+        );
+        let repo =
+            crate::checkpoint::Repo::open(session)?.context("Start at a Git project root")?;
+        let base = repo.capture()?;
+        let mut left = repo.worker(&base)?;
+        let mut right = repo.worker(&base)?;
+        let (parent, _) = journal::Journal::open(session, false)?;
+        advance_request(
+            session,
+            vec![json!({"role":"user","content":format!("/parallel {input}")})],
+        )?;
+        parent.append("begin", json!({"workers":2}))?;
+        let job = |task: &str| {
+            format!(
+                "Implement this independent task in the private project copy. Only change requested source files. Verify behavior. No commits, no external services. Task: {task}"
+            )
+        };
+        let first = job(a);
+        let second = job(b);
+        let images = vec![];
+        let run = async {
+            activity::show("Two local agents working on isolated copies");
+            let (x, y) = tokio::join!(
+                self.worker_turn(&mut left.session, &first, &images),
+                self.worker_turn(&mut right.session, &second, &images)
+            );
+            ensure!(!activity::cancelled(), "Cancelled");
+            let mut reports = vec![];
+            let mut blocked = false;
+            for (idx, (worker, result)) in [(&left, x), (&right, y)].into_iter().enumerate() {
+                let report = match result {
+                    Ok(answer) => format!("{}\n{}", answer, worker.retain(session, &base)?),
+                    Err(e) => {
+                        blocked = true;
+                        format!("Failed: {e}")
+                    }
+                };
+                journal::PARENT
+                    .with(|p| p.append("worker", json!({"worker":idx+1,"report":report})))?;
+                reports.push(format!("Worker {}\n{}", idx + 1, report));
+            }
+            let answer = reports.join("\n\n");
+            advance_request(
+                session,
+                vec![
+                    json!({"role":"assistant","type":"message","content":[{"type":"output_text","text":answer}]}),
+                ],
+            )?;
+            journal::PARENT.with(|p| p.finish(if blocked { "paused" } else { "done" }))?;
+            Ok(answer)
+        };
+        journal::PARENT.scope(parent, run).await
+    }
+    async fn worker_turn(
+        &self,
+        s: &mut store::Session,
+        prompt: &str,
+        images: &images::Images,
+    ) -> Result<String> {
+        let (log, _) = journal::Journal::open(s, false)?;
+        journal::CURRENT
+            .scope(log, self.drive_loop(s, prompt, images, None, None))
+            .await
     }
 }

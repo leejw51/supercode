@@ -153,7 +153,7 @@ pub fn local(s: &Session, input: &str) -> Option<Result<String>> {
         "/checkpoints" => Some(restore(s, input.trim())),
         cmd if matches!(
             cmd.split_whitespace().next(),
-            Some("/undo" | "/redo" | "/checkpoint-diff")
+            Some("/undo" | "/redo" | "/checkpoint-diff" | "/proposal" | "/apply" | "/proposals")
         ) =>
         {
             Some(restore(s, cmd))
@@ -163,22 +163,29 @@ pub fn local(s: &Session, input: &str) -> Option<Result<String>> {
 }
 
 fn restore(s: &Session, action: &str) -> Result<String> {
-    let mut query=s.library.db.prepare("SELECT detail FROM agent_progress WHERE session=? AND cwd=? AND kind='git' ORDER BY id DESC LIMIT 10")?;
+    let proposal = matches!(
+        action.split_whitespace().next(),
+        Some("/proposal" | "/apply" | "/proposals")
+    );
+    let kind = if proposal { "proposal" } else { "git" };
+    let mut query=s.library.db.prepare("SELECT detail FROM agent_progress WHERE session=? AND cwd=? AND kind=? ORDER BY id DESC LIMIT 10")?;
     let ids = query
-        .query_map(rusqlite::params![s.id, s.library.cwd], |r| {
+        .query_map(rusqlite::params![s.id, s.library.cwd, kind], |r| {
             r.get::<_, String>(0)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let Some(id) = ids.first() else {
         return Ok("No Git checkpoints in this session.".into());
     };
-    if action == "/checkpoints" {
+    if matches!(action, "/checkpoints" | "/proposals") {
         return Ok(format!("Latest first\n{}", ids.join("\n")));
     }
     let repo = Repo::open(s)?.context("Open the original Git project root")?;
     let mut parts = action.split_whitespace();
     let action = parts.next().context("missing command")?;
-    let selected = parts.next().unwrap_or(id);
+    let specified = parts.next();
+    ensure!(!proposal || specified.is_some(), "Specify a proposal ID");
+    let selected = specified.unwrap_or(id);
     let path = parts.next().map(crate::edit::relative).transpose()?;
     ensure!(
         parts.next().is_none() && ids.iter().any(|s| s == selected),
@@ -217,7 +224,7 @@ fn restore(s: &Session, action: &str) -> Result<String> {
         }
         output(&mut cmd)
     };
-    if action == "/checkpoint-diff" {
+    if matches!(action, "/checkpoint-diff" | "/proposal") {
         let data = diff(&from, &to, true)?;
         ensure!(
             data.len() <= 1024 * 1024,
@@ -227,7 +234,26 @@ fn restore(s: &Session, action: &str) -> Result<String> {
     }
     let current = repo.capture()?;
     ensure!(
-        current == from || (path.is_some() && diff(&current, &from, false)?.is_empty()),
+        current == from
+            || (path.is_some() && diff(&current, &from, false)?.is_empty())
+            || (proposal && path.is_none() && {
+                let paths = |a: &str, b: &str| -> Result<std::collections::BTreeSet<Vec<u8>>> {
+                    Ok(output(repo.cmd().args([
+                        "diff",
+                        "--no-renames",
+                        "--name-only",
+                        "-z",
+                        a,
+                        b,
+                        "--",
+                    ]))?
+                    .split(|b| *b == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_vec())
+                    .collect())
+                };
+                paths(&from, &to)?.is_disjoint(&paths(&from, &current)?)
+            }),
         "Files differ from the checkpoint. No files restored."
     );
     let patch = diff(&from, &to, false)?;
@@ -241,6 +267,9 @@ fn restore(s: &Session, action: &str) -> Result<String> {
             apply.arg("--check");
         }
         output(apply.arg(file.path()))?;
+    }
+    if proposal {
+        repo.save(s, &current)?;
     }
     Ok(format!("Restored {action} · {id}"))
 }
@@ -275,4 +304,66 @@ pub(crate) fn excluded(name: &str) -> bool {
             .iter()
             .any(|v| s.contains(v))
     })
+}
+
+// Workers use independent indexes and checkout directories, with only the
+// filtered snapshot as input. The project index and branch never change.
+pub struct Worker {
+    _private: tempfile::TempDir,
+    repo: Repo,
+    pub session: Session,
+}
+impl Repo {
+    pub fn worker(&self, before: &str) -> Result<Worker> {
+        let private = tempfile::Builder::new()
+            .prefix("supercode-job-")
+            .tempdir_in(self.cwd.join(".git"))?;
+        let cwd = private.path().join("project");
+        std::fs::create_dir(&cwd)?;
+        let repo = Repo {
+            cwd: cwd.clone(),
+            dir: self.dir.clone(),
+            index: tempfile::tempdir()?,
+        };
+        output(repo.cmd().args(["read-tree", before]))?;
+        output(repo.cmd().args(["checkout-index", "--all"]))?;
+        output(git(&cwd).args(["init", "-q", "--template="]))?;
+        let session = Session::open(
+            private.path().join("state"),
+            cwd.to_str().context("invalid workspace path")?,
+            false,
+        )?;
+        Ok(Worker {
+            _private: private,
+            repo,
+            session,
+        })
+    }
+}
+
+impl Worker {
+    pub fn retain(&self, parent: &Session, before: &str) -> Result<String> {
+        let after = self.repo.capture()?;
+        if after == before {
+            return Ok("No file changes".into());
+        }
+        let id = uuid::Uuid::from_u128(rand::random());
+        for (side, hash) in [("before", before), ("after", &after)] {
+            output(
+                self.repo
+                    .cmd()
+                    .args(["update-ref", &format!("refs/tasks/{id}/{side}"), hash]),
+            )?;
+        }
+        parent.library.db.execute(
+            "INSERT INTO agent_progress(session,cwd,goal,kind,detail) VALUES (?,?,?,'proposal',?)",
+            rusqlite::params![
+                parent.id,
+                parent.library.cwd,
+                parent.items.len().saturating_sub(1) as i64,
+                id.to_string()
+            ],
+        )?;
+        Ok(format!("Review /proposal {id} then /apply {id}"))
+    }
 }

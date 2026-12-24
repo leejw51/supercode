@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 
 tokio::task_local! {pub static CURRENT: Journal;}
+tokio::task_local! {pub static PARENT: Journal;}
 
 pub struct Journal {
     db: Connection,
@@ -120,7 +121,12 @@ pub fn record(kind: &str, detail: Value) -> Result<()> {
 }
 
 pub fn usage(counts: crate::usage::Counts) -> Result<String> {
-    CURRENT
+    let ledger = if PARENT.try_with(|_| ()).is_ok() {
+        &PARENT
+    } else {
+        &CURRENT
+    };
+    ledger
         .try_with(|j| {
             let mut totals = j.totals.borrow_mut();
             let line = totals.record(counts);
@@ -234,7 +240,12 @@ impl Journal {
 }
 
 pub fn reserve(model: Option<&str>) -> Result<()> {
-    CURRENT
+    let ledger = if PARENT.try_with(|_| ()).is_ok() {
+        &PARENT
+    } else {
+        &CURRENT
+    };
+    ledger
         .try_with(|j| {
             let max = std::env::var("SUPERCODE_MAX_REQUESTS")
                 .ok()
