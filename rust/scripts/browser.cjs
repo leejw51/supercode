@@ -701,7 +701,35 @@ const assert = require('node:assert')
       assert.deepEqual(routed.rows.map((r) => r.id).sort(), four.slice(0, 2).sort())
       assert.equal(await p.locator('.vsNode[data-phase]').count(), 2)
       console.log('PASS explicit routing without idle workers')
+      await p.evaluate(async (ids) => {
+        for (const id of ids) await api('disconnect', { id })
+      }, four.slice(1))
+      await p.waitForFunction(
+        () => document.querySelectorAll('.vsNode[data-state=Offline]').length === 3,
+      )
+      await nodes.nth(1).locator('small').click()
+      const approveGridLogin = async () => {
+        await p.waitForSelector('#approvePrompt:text("Use saved password")')
+        assert(await p.isVisible('#vibe'))
+        await p.click('#approvePrompt')
+      }
+      await approveGridLogin()
+      await p.waitForFunction(
+        () => document.querySelectorAll('.vsNode[data-state=Live]').length === 2,
+      )
+      const folders = () =>
+        p.evaluate(async (ids) => {
+          const { rows } = await api('tabs')
+          return ids.map((id) => rows.find((row) => row.id === id).cwd)
+        }, four)
+      const beforeQuick = await folders()
       await p.click('#vibeQuick')
+      for (let i = 0; i < 2; i++) {
+        await p.waitForSelector('#sshPrompt[open]')
+        assert.equal((await p.evaluate(() => api('vibe-status'))).batch, routed.batch)
+        await approveGridLogin()
+      }
+      console.log('PASS Offline reconnect and Quick Start authentication before dispatch')
       await p.waitForSelector('.vsRain')
       assert.equal(await p.locator('.vsRain').count(), 4)
       if (process.env.VIBE_SCREENSHOT) {
@@ -725,6 +753,7 @@ const assert = require('node:assert')
         await p.locator('#vibe').screenshot({ path: 'target/vibe-shell-preview/quick.png' })
       }
       await p.waitForSelector('#vibeStatus:text("4/4 verified")')
+      assert.deepEqual(await folders(), beforeQuick)
       assert.equal(parallel, 4)
       assert.equal(await p.locator('.vsNode[data-phase=verified]').count(), 4)
       // A new numbered prompt must not reuse the previous four-node batch.
@@ -741,6 +770,13 @@ const assert = require('node:assert')
         assert.equal(await nodes.nth(i).locator('.vsReplay,.vsRain').count(), 0)
       }
       console.log('PASS Quick Start followed by 01: qsort, 02: bubble sort')
+      await p.click('#vibeHome')
+      await p.waitForFunction(async (ids) => {
+        const { rows } = await api('tabs')
+        return ids.every((id) => rows.find((t) => t.id === id)?.cwd?.endsWith('/vibeshell/' + id))
+      }, four)
+      await p.waitForSelector('#vibeHome:enabled')
+      console.log('PASS default folder and pwd for each GUID')
       const baseline = await p.innerText('#vibeScale')
       const head = nodes.nth(1).locator('.vsHead strong')
       await head.click()

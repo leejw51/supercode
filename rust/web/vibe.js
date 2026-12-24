@@ -11,7 +11,7 @@ const node = (tag, cls, text = '') => {
 }
 const guid = (id) => id.replace(/^(........)(....)(....)(....)(.*)$/, '$1-$2-$3-$4-$5')
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-export function vibeShell(tabs, select, openGrid) {
+export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder, autoConnect) {
   const view = $('vibeView'),
     page = $('vibe'),
     world = node('div', 'vsWorld')
@@ -279,13 +279,14 @@ export function vibeShell(tabs, select, openGrid) {
     if (inline?.t === t && (t.prompt || !t.ws || !inline.host.contains(t.panel))) release()
     const state = t.prompt
       ? 'Auth'
-      : t.ws?.readyState === 1
+      : t.ready && t.ws?.readyState === 1
         ? 'Live'
         : t.ws
           ? 'Connecting'
           : 'Offline'
     status.textContent = inline === card ? (korean() ? '입력 중' : 'Typing') : state
     button.dataset.state = state
+    if (!card.task) card.activity.textContent = t.cwd || 'Manual SSH'
     if (!term || t.prompt || !t.ws) {
       unmount(card)
       screen.style.visibility = ''
@@ -518,7 +519,10 @@ export function vibeShell(tabs, select, openGrid) {
       }
       button.onclick = (e) => {
         if (dragged && e.detail) return
-        if (!t.term || t.prompt || t.ws?.readyState !== 1) expand.click()
+        if (!t.ws && !t.admin) {
+          ensureConnected([t], () => !page.hidden && cards.has(t.id)).catch(warn)
+          paint(card)
+        } else if (!t.term || t.prompt || t.ws?.readyState !== 1) expand.click()
         else {
           if (head.contains(e.target)) frameNode(framed === button ? null : button)
           else if (framed !== button) frameNode()
@@ -600,6 +604,7 @@ export function vibeShell(tabs, select, openGrid) {
     if (group && !group.includes(t?.id)) group = null
     selected = t
     page.hidden = false
+    visibleTabs().forEach(autoConnect)
     layout()
     if (camera && camera.width === width && camera.height === height) {
       autoFit = false
@@ -661,7 +666,7 @@ export function vibeShell(tabs, select, openGrid) {
   const korean = () => document.documentElement.lang === 'ko'
   const available = () =>
     visibleTabs().flatMap((t, i) =>
-      !t.admin && !t.prompt && t.ws?.readyState === 1 ? [{ id: t.id, slot: i + 1 }] : [],
+      !t.admin && t.ready && !t.prompt && t.ws?.readyState === 1 ? [{ id: t.id, slot: i + 1 }] : [],
     )
   $('vibeDirection').onclick = () => {
     vertical = !vertical
@@ -672,6 +677,8 @@ export function vibeShell(tabs, select, openGrid) {
   function updateMaster() {
     const n = available().length,
       ko = korean()
+    $('vibeHome').textContent = ko ? '기본 폴더로' : 'Default folders'
+    $('vibeHome').disabled = busy || !cards.size || !$('vibeStop').hidden
     $('vibeCloseAll').textContent = ko ? 'SSH 세션 모두 닫기' : 'Close all SSH sessions'
     $('vibeExit').textContent = ko ? 'SSH 화면으로' : 'Back to SSH'
     const label = ko ? 'SSH ' + n + '개 · 자동 배분' : n + ' SSH · Auto assign'
@@ -787,22 +794,74 @@ export function vibeShell(tabs, select, openGrid) {
     }
     requestAnimationFrame(tick)
   }
-  $('vibeQuick').onclick = async () => {
+  $('vibeHome').onclick = async () => {
     if (busy) return
-    const group = visibleTabs().slice(0, 4)
-    if (group.length !== 4 || group.some((t) => t.admin || t.prompt || t.ws?.readyState !== 1)) {
+    busy = true
+    release()
+    const nodes = visibleTabs().filter((t) => !t.admin)
+    try {
+      nodes.forEach(autoConnect)
+      const results = await Promise.all(
+        nodes.map(async (t) => {
+          const c = cards.get(t.id)
+          if (!c) return false
+          try {
+            await ensureConnected([t], () => !page.hidden && cards.get(t.id) === c)
+            if (!(await defaultFolder(t))) return false
+            c.manualBatch = c.batch
+            c.preview = null
+            c.task = null
+            c.screen.classList.remove('vsReplay')
+            effects.stop(c)
+            showSurface(c)
+            return true
+          } catch {
+            return false
+          }
+        }),
+      )
+      const count = results.filter(Boolean).length
+      const failed = nodes.filter((_, i) => !results[i]).map((t) => visibleTabs().indexOf(t) + 1)
       warn(
         Error(
-          'Connect and authenticate standard SSH nodes 1–4 first. Use Test 2×2 for one server.',
+          (korean() ? '기본 폴더 확인 ' : 'Default folders verified ') +
+            count +
+            '/' +
+            nodes.length +
+            (failed.length
+              ? (korean() ? ' · 확인 필요 ' : ' · Check nodes ') + failed.join(', ')
+              : ''),
         ),
       )
-      return
+    } finally {
+      busy = false
+      updateMaster()
     }
+  }
+  $('vibeQuick').onclick = async () => {
+    if (busy) return
+    const nodes = visibleTabs()
+    const group = nodes.slice(0, 4)
+    if (group.some((t) => t.admin))
+      return warn(Error('Quick Start requires standard SSH nodes 1–4.'))
     const goal =
       'Node 1: MPSC\nNode 2: Quicksort\nNode 3: Sliding window\nNode 4: Binary tree insertion and inversion\nAll in Rust. Write and run tests.'
     busy = true
     $('vibeQuick').disabled = true
     try {
+      const current = () => {
+        const now = visibleTabs()
+        return !page.hidden && nodes.length === now.length && nodes.every((t, i) => now[i] === t)
+      }
+      await ensureConnected(
+        nodes.filter((t) => !t.admin),
+        current,
+      )
+      if (group.length !== 4)
+        throw Error('Quick Start needs four SSH sessions. Use Test 2×2 for one server.')
+      const checked = await Promise.all(group.map((t) => defaultFolder(t, true)))
+      if (!current() || checked.includes(false))
+        throw Error('Check SSH folders before Quick Start.')
       await api('vibe-start', { goal, quick: true, targets: group.map((t) => ({ id: t.id })) })
       group.forEach(launch)
       await poll()
@@ -846,7 +905,7 @@ export function vibeShell(tabs, select, openGrid) {
       }
       for (const row of data.rows) {
         const c = cards.get(row.id)
-        if (!c) continue
+        if (!c || (c.manualBatch && c.manualBatch === data.batch)) continue
         c.stop.hidden =
           !data.running || !['queued', 'thinking', 'executing', 'reviewing'].includes(row.state)
         if (row.preview?.assignment) {

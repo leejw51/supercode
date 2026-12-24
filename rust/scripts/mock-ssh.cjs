@@ -57,7 +57,8 @@ const server = new Server(
             })
             return
           }
-          if (info.command.startsWith('exec /bin/sh -c ')) return session.emit('shell', a)
+          if (info.command.startsWith('exec /bin/sh -c '))
+            return session.emit('shell', a, info.command.match(/'([a-f0-9]{32})'$/)?.[1])
           const marker = info.command.match(/SC-SUDO-[a-f0-9]+:/)?.[0]
           if (!marker) return r()
           const c = a()
@@ -68,15 +69,29 @@ const server = new Server(
         })
         session
           .on('pty', (a) => a())
-          .on('shell', (a) => {
+          .on('shell', (a, id) => {
             const channel = a()
             channel.write(
-              'Welcome to disposable SSH test\r\n\x1b]7;file://host/tmp/demo%20folder\x07',
+              'Welcome to disposable SSH test\r\n\x1b]7;file://host/tmp/demo%20folder\x07\x1b]1337;SupercodePrompt=/mock-root\x07',
             )
             let input = ''
             channel.setEncoding('utf8')
             channel.on('data', (text) => {
               input += text
+              if (input.endsWith('&& pwd\r') && id) {
+                const folder = input.match(
+                  /"\$HOME(\/\.supercode\/user\/[^/]+\/vibeshell\/[a-f0-9]{32})"/,
+                )?.[1]
+                if (!folder?.endsWith('/' + id)) throw Error('Wrong GUID destination')
+                channel.write(
+                  '\r\n/mock-root' +
+                    folder +
+                    '\r\n\x1b]1337;CurrentDir=/mock-root' +
+                    folder +
+                    '\x07\x1b]1337;SupercodePrompt=/mock-root\x07',
+                )
+                input = ''
+              }
               const inline = input.match(/inline-([01])-하이\r$/)
               if (inline) channel.write('\r\nOK-' + inline[1] + '\r\n')
               if (input.endsWith('folder-update'))

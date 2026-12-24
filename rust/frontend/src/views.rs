@@ -731,6 +731,7 @@ fn Ssh() -> impl IntoView {
                     <span id="vibeCount"></span>
                     <button id="vibeAll" hidden=true>"All"</button>
                     <button id="vibeQuick" title="Run MPSC, quicksort, sliding window and binary tree insertion and inversion in Rust on nodes 1–4">"⚡ QUICK START"</button>
+                    <button id="vibeHome">"Default folders"</button>
                     <button id="vibeAdd">"＋ Add Session"</button>
                     <div class="vsTests">
                     <span>"Test"</span>

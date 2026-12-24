@@ -234,8 +234,9 @@ function dismiss() {
   el('migrateSSH').checked = false
   el('sshPrompt').close()
 }
-function ask(t) {
-  if (t !== active || !t?.prompt || el('ssh').hidden || el('sshPrompt').open) return
+function ask(t, grid = false) {
+  if (!t?.prompt || el('ssh').hidden || el('sshPrompt').open) return
+  if (!grid && (t !== active || vibe.visible())) return
   promptTab = t
   const { kind, prompt } = t.prompt
   const canSave = kind === 'password' || kind === 'sudo'
@@ -305,7 +306,7 @@ async function approve(login) {
     t.prompt = null
     dismiss()
     render()
-    t.term.focus()
+    if (!vibe.visible()) t.term.focus()
   } catch {
     el('promptWarning').textContent =
       'Vault unavailable or changed. Reconnect or enter a password without saving.'
@@ -362,6 +363,39 @@ async function openGrid(source, side) {
   }
   return group.map((t) => t.id)
 }
+// Opening the browser socket does not mean the remote shell is authenticated.
+async function ensureConnected(group, current) {
+  const sockets = group.map((t) => {
+    if (!t.ws || t.ws.readyState > 1) connect(t, false, true)
+    return t.ws
+  })
+  const deadline = Date.now() + 120000
+  while (current()) {
+    if (group.some((t, i) => tabs.get(t.id) !== t || t.ws !== sockets[i] || t.ws.readyState > 1))
+      throw Error('SSH connection interrupted. Click Offline to retry.')
+    const waiting = group.find((t) => t.prompt)
+    if (waiting) ask(waiting, true)
+    else if (group.every((t) => t.ready && t.ws.readyState === 1)) return
+    if (Date.now() >= deadline) throw Error('SSH login timed out. Please retry.')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw Error('SSH selection changed. Please retry.')
+}
+function defaultFolder(t, onlyHome = false) {
+  if (t.admin || t.prompt || !t.ready || t.ws?.readyState !== 1 || t.folderRequest)
+    return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const request = crypto.getRandomValues(new Uint32Array(1))[0]
+    const finish = (ok) => {
+      clearTimeout(timer)
+      t.folderRequest = null
+      resolve(ok)
+    }
+    const timer = setTimeout(() => finish(false), 8000)
+    t.folderRequest = { request, finish }
+    t.ws.send(JSON.stringify({ vibeHome: request, onlyHome }))
+  })
+}
 const vibe = vibeShell(
   tabs,
   (t) => {
@@ -369,7 +403,7 @@ const vibe = vibeShell(
     active = t
     expand(true)
     syncStatus(t)
-    if (!t.term) connect(t)
+    if (!t.ws) connect(t)
     else {
       render()
       focus()
@@ -377,6 +411,11 @@ const vibe = vibeShell(
     api('select-tab', { id: t.id }).catch(warn)
   },
   openGrid,
+  ensureConnected,
+  defaultFolder,
+  (t) => {
+    if (!t.admin && !t.ws) connect(t, false, true)
+  },
 )
 window.showVibe = () => vibe.show(active)
 window.hideVibe = () => {
@@ -491,6 +530,7 @@ function addTab(row) {
 }
 function connect(t, resume = false, background = false) {
   if (t.term) disconnect(t)
+  t.ready = false
   if (!resume && !background) active = t
   el('pty').append(t.panel)
   t.panel.hidden = t !== active
@@ -543,7 +583,16 @@ function connect(t, resume = false, background = false) {
     if (ws !== t.ws) return
     if (typeof e.data === 'string') {
       const request = JSON.parse(e.data)
+      if (request.kind === 'vibeHome') {
+        if (t.folderRequest?.request === request.request) t.folderRequest.finish(request.ok)
+        return
+      }
+      if (request.kind === 'ready') {
+        t.ready = true
+        return
+      }
       if (request.kind === 'live') {
+        t.ready = request.ready || t.admin
         // Apply the boundary in xterm's write queue so replay cannot overwrite a saved path.
         terminal.write('', () => {
           live = true

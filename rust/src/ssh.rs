@@ -138,6 +138,7 @@ use tokio::sync::broadcast;
 type Rooms = HashMap<String, Arc<Room>>;
 static ROOMS: std::sync::LazyLock<Mutex<Rooms>> = std::sync::LazyLock::new(Default::default);
 struct Screen {
+    ready: bool,
     output: VecDeque<u8>,
     prompt: Option<Message>,
 }
@@ -149,6 +150,13 @@ struct Room {
     stop: tokio_util::sync::CancellationToken,
 }
 impl Room {
+    fn home_result(&self, request: u64, ok: bool) {
+        let _ = self.output.send(Message::Text(
+            json!({"kind":"vibeHome","request":request,"ok":ok})
+                .to_string()
+                .into(),
+        ));
+    }
     fn emit(&self, msg: Message) {
         let mut screen = self.screen.lock().unwrap();
         match &msg {
@@ -210,6 +218,7 @@ pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String
                 output: broadcast::channel(512).0,
                 control: Mutex::default(),
                 screen: Mutex::new(Screen {
+                    ready: false,
                     output: VecDeque::new(),
                     prompt: None,
                 }),
@@ -230,12 +239,13 @@ pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String
             room
         }
     };
-    let (mut out, history, prompt) = {
+    let (mut out, history, prompt, ready) = {
         let screen = room.screen.lock().unwrap();
         (
             room.output.subscribe(),
             screen.output.iter().copied().collect::<Vec<u8>>(),
             screen.prompt.clone(),
+            screen.ready,
         )
     };
     for chunk in history.chunks(65536) {
@@ -244,7 +254,9 @@ pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String
             .await?;
     }
     socket
-        .send(Message::Text(r#"{"kind":"live"}"#.into()))
+        .send(Message::Text(
+            json!({"kind":"live","ready":ready}).to_string().into(),
+        ))
         .await?;
     if let Some(p) = prompt {
         socket.send(p).await?;
@@ -336,6 +348,12 @@ async fn run(
         )?);
     }
     let mut folders = FolderSignals::default();
+    let mut home_request: Option<u64> = None;
+    let suffix = format!(
+        "/.supercode/user/{}/vibeshell/{}",
+        owner.address,
+        dest["id"].as_str().context("session id")?
+    );
     let mut last_folder = dest["cwd"].as_str().unwrap_or_default().to_string();
     let mut tail = Vec::new();
     let mut admin_pending: Option<String> = None;
@@ -392,9 +410,20 @@ async fn run(
             },
             data=output.recv()=>{
                 let Some(data)=data else {break};
-                if let Some(path)=folders.feed(&data)&&path!=last_folder{
-                    let id=dest["id"].as_str().context("session id")?;
-                    if owner.set_ssh_folder(id,&path).is_ok(){last_folder=path;}
+                if let Some(path)=folders.feed(&data){
+                    let mut screen = room.screen.lock().unwrap();
+                    if !screen.ready {
+                        screen.ready = true;
+                        let _ = room.output.send(Message::Text(r#"{"kind":"ready"}"#.into()));
+                    }
+                    drop(screen);
+                    if path != last_folder {
+                        let id=dest["id"].as_str().context("session id")?;
+                        if owner.set_ssh_folder(id,&path).is_ok(){last_folder=path;}
+                    }
+                }
+                if let Some(home) = &folders.prompt_home && let Some(request) = home_request.take() {
+                    room.home_result(request, last_folder == format!("{home}{suffix}"));
                 }
                 if admin_pending.is_some() && data.iter().any(|&c|c!=b' '){
                     room.answered();admin_pending=None;deadline=None;
@@ -420,10 +449,24 @@ async fn run(
                 room.emit(Message::Binary(data));
             },
             msg=incoming.recv()=>match msg.map(Ok::<_,()>){
-                Some(Ok(Message::Binary(data)))=>{if admin_pending.is_none() && pending.is_none(){sudo.input(&data);input.try_send(data)?;}},
+                Some(Ok(Message::Binary(data)))=>{if admin_pending.is_none() && pending.is_none(){folders.prompt_home=None;sudo.input(&data);input.try_send(data)?;}},
                 Some(Ok(Message::Text(frame)))=>{
                     let v:Value=serde_json::from_str(&frame)?;
-                    if let Some(id)=v["reply"].as_str(){
+                    if let Some(request) = v["vibeHome"].as_u64() {
+                        let at_prompt = folders.prompt_home.as_ref();
+                        if dest["admin"] == true || pending.is_some() || admin_pending.is_some() || home_request.is_some() {
+                            room.home_result(request,false);
+                        } else if v["onlyHome"] == true && at_prompt.is_none_or(|home| *home != last_folder) {
+                            room.home_result(request,true);
+                        } else if at_prompt.is_none() {
+                            room.home_result(request,false);
+                        } else {
+                            folders.prompt_home=None;
+                            home_request=Some(request);
+                            let command=format!("builtin cd -P -- \"$HOME{suffix}\" && pwd\r");
+                            input.try_send(bytes::Bytes::from(command))?;
+                        }
+                    } else if let Some(id)=v["reply"].as_str(){
 
                         if admin_pending.as_deref()==Some(id){
                             room.answered();admin_pending=None;
@@ -477,10 +520,13 @@ pub fn channel(id: &str) -> Result<Channel> {
         .get(id)
         .cloned()
         .context("Connect the SSH session first")?;
-    ensure!(
-        room.screen.lock().unwrap().prompt.is_none(),
-        "Finish authentication first"
-    );
+    {
+        let screen = room.screen.lock().unwrap();
+        ensure!(
+            screen.ready && screen.prompt.is_none(),
+            "Finish authentication first"
+        );
+    }
     let path = room
         .control
         .lock()
@@ -534,6 +580,7 @@ impl Channel {
 // OSC notifications arrive on the PTY, including when there are no browser subscribers.
 #[derive(Default)]
 struct FolderSignals {
+    prompt_home: Option<String>,
     pending: Vec<u8>,
     escape: bool,
     reading: bool,
@@ -546,6 +593,12 @@ impl FolderSignals {
                 self.pending.clear();
                 self.reading = true;
             } else if self.reading && (byte == 7 || self.escape && byte == b'\\') {
+                if let Some(home) = self.pending.strip_prefix(b"1337;SupercodePrompt=") {
+                    self.prompt_home = std::str::from_utf8(home)
+                        .ok()
+                        .filter(|v| v.starts_with('/'))
+                        .map(str::to_owned);
+                }
                 if let Some(path) = Self::parse(&self.pending) {
                     last = Some(path);
                 }
@@ -615,5 +668,54 @@ fn split_folder_signals_and_quoted_login() -> Result<()> {
     let args = shell_words::split(&login_script(path, "desktop", &"a".repeat(32))?)?;
     assert_eq!(args.len(), 8);
     assert_eq!(args[5], path);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn ssh_login_uses_private_guid_or_saved_folder() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().canonicalize()?.join("remote home");
+    std::fs::create_dir(&home)?;
+    let shell = home.join("test-shell");
+    std::fs::write(&shell, "#!/bin/sh\npwd -P\n")?;
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700))?;
+    let login = |id: &str, cwd: &str| -> Result<_> {
+        Ok(std::process::Command::new("/bin/sh")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &home)
+            .env("SHELL", &shell)
+            .args([
+                "-c",
+                include_str!("ssh-start.sh"),
+                "supercode",
+                cwd,
+                "desktop",
+                id,
+            ])
+            .output()?)
+    };
+    let root = home.join(".supercode/user/desktop/vibeshell");
+    let id = "a".repeat(32);
+    let folder = root.join(&id);
+    for cwd in ["", home.to_str().unwrap()] {
+        let result = login(&id, cwd)?;
+        assert!(result.status.success());
+        assert_eq!(
+            String::from_utf8(result.stdout)?,
+            format!("\x1b]1337;CurrentDir={0}\x07{0}\n", folder.display())
+        );
+    }
+    let saved = folder.join("saved folder");
+    std::fs::create_dir(&saved)?;
+    assert!(
+        String::from_utf8(login(&id, saved.to_str().unwrap())?.stdout)?
+            .ends_with(&format!("{}\n", saved.display()))
+    );
+    let other = "b".repeat(32);
+    symlink(&folder, root.join(&other))?;
+    assert!(!login(&other, "")?.status.success());
     Ok(())
 }

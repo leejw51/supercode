@@ -267,8 +267,7 @@ impl Workspace {
                     ensure!(rows.len()<64,"connection list full");
                     let source=rows.iter().find(|r|r["id"]==id).context("unknown tab")?;
                     // Only copy connection metadata. Never inherit privilege, credentials or PTY state.
-                    let mut item=json!({"id":session_id(),"host":source["host"],"port":source["port"],"user":source["user"],"label":source["label"]});
-                    if source["cwd"].is_string(){item["cwd"]=source["cwd"].clone();}
+                    let item=json!({"id":session_id(),"host":source["host"],"port":source["port"],"user":source["user"],"label":source["label"]});
                     crate::ssh::command(&item)?;
                     rows.insert(0,item);
                 }else if action=="rename-tab"{
@@ -321,14 +320,11 @@ impl Workspace {
                     continue;
                 }
                 ensure!(rows.len() < 64, "Not enough free SSH slots (64 maximum)");
-                let mut row = json!({
+                let row = json!({
                     "id":session_id(),"gridSource":id,"gridSlot":slot,
                     "host":source["host"],"user":source["user"],
                     "port":source["port"],"label":source["label"]
                 });
-                if source["cwd"].is_string() {
-                    row["cwd"] = source["cwd"].clone();
-                }
                 rows.push(row.clone());
                 grid.push(row);
             }
@@ -778,7 +774,10 @@ fn vibe_sessions_are_independent_and_bounded() -> Result<()> {
         assert_eq!(uuid.get_version_num(), 4);
         assert!(seen.insert(uuid));
         assert_eq!(row["host"], "localhost");
-        assert_eq!(row["cwd"], "/work/demo");
+        assert_eq!(
+            row["cwd"].as_str(),
+            (row["id"] == *id).then_some("/work/demo")
+        );
         assert_eq!(row["admin"] == true, row["id"] == *id);
     }
     Ok(())
@@ -793,11 +792,14 @@ fn ssh_grid_reuses_ids_and_rejects_partial_allocations() -> Result<()> {
     };
     let open = json!({"action":"open-tab","host":"localhost","user":"dev","port":22});
     let id = ws.ssh(&open)?["rows"][0]["id"].clone();
+    ws.set_ssh_folder(id.as_str().unwrap(), "/work/demo")?;
     let grid = |side| ws.ssh(&json!({"action":"grid-tabs","side":side,"id":id}));
     assert!(grid(4).is_err());
     let four = grid(2)?;
     assert_eq!(four["rows"].as_array().unwrap().len(), 4);
     assert_eq!(four["rows"][0]["id"], id);
+    assert_eq!(four["rows"][0]["cwd"], "/work/demo");
+    assert!(four["rows"][1]["cwd"].is_null());
     let nine = grid(3)?;
     assert_eq!(nine["rows"].as_array().unwrap().len(), 9);
     assert_eq!(grid(2)?, four);
