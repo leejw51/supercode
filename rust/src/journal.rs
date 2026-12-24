@@ -90,11 +90,77 @@ impl Journal {
     pub fn append(&self, kind: &str, detail: Value) -> Result<()> {
         self.append_raw(kind, detail.to_string())
     }
-    pub fn append_raw(&self, kind: &str, detail: String) -> Result<()> {
+    fn append_raw(&self, kind: &str, detail: String) -> Result<()> {
         self.db.execute(
             "INSERT INTO agent_progress(session,cwd,goal,kind,detail) VALUES(?,?,?,?,?)",
             params![self.session, self.cwd, self.goal as i64, kind, detail],
         )?;
+        Ok(())
+    }
+    pub fn pending_parallel(s: &Session) -> Result<bool> {
+        Ok(s.library.db.query_row(
+            "WITH latest AS (SELECT goal FROM agent_progress WHERE session=?1 AND cwd=?2 ORDER BY id DESC LIMIT 1)
+             SELECT EXISTS(SELECT 1 FROM agent_progress WHERE session=?1 AND cwd=?2 AND goal=(SELECT goal FROM latest)
+                AND kind='begin' AND json_extract(detail,'$.workers')=2)
+             AND NOT EXISTS(SELECT 1 FROM agent_progress WHERE session=?1 AND cwd=?2 AND goal=(SELECT goal FROM latest)
+                AND kind='done')",
+            params![s.id,s.library.cwd],|r|r.get(0))?)
+    }
+    pub fn parallel_resume(s: &Session) -> Result<(Self, String)> {
+        let index: i64 = s
+            .library
+            .db
+            .query_row(
+                "SELECT goal FROM agent_progress WHERE session=? AND cwd=? AND kind='begin'
+             AND json_extract(detail,'$.workers')=2 ORDER BY id DESC LIMIT 1",
+                params![s.id, s.library.cwd],
+                |r| r.get(0),
+            )
+            .optional()?
+            .context("No parallel task in this folder")?;
+        let done:bool=s.library.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_progress WHERE session=? AND cwd=? AND goal=? AND kind='done')",
+            params![s.id,s.library.cwd,index],|r|r.get(0))?;
+        anyhow::ensure!(!done, "Latest parallel task already completed");
+        let index = usize::try_from(index)?;
+        let prompt = crate::task::text(s.items.get(index).context("Missing parallel request")?);
+        let tasks = prompt
+            .strip_prefix("/parallel ")
+            .context("Invalid parallel request")?;
+        let (log, recovery) = Self::open_at(s, true, Some(index))?;
+        anyhow::ensure!(recovery.is_some(), "Cannot restore parallel task");
+        Ok((log, tasks.to_string()))
+    }
+
+    pub fn saved_worker(&self, number: usize) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT json_extract(detail,'$.report') FROM agent_progress
+             WHERE session=? AND cwd=? AND goal=? AND kind='worker'
+             AND json_extract(detail,'$.worker')=? AND json_extract(detail,'$.failed')=0
+             ORDER BY id DESC LIMIT 1",
+                params![self.session, self.cwd, self.goal as i64, number as i64],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+    pub fn finish_worker(
+        &self,
+        number: usize,
+        failed: bool,
+        report: &str,
+        proposal: Option<String>,
+    ) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        if let Some(id) = proposal {
+            self.append_raw("proposal", id)?;
+        }
+        self.append(
+            "worker",
+            json!({"worker":number,"report":report,"failed":failed}),
+        )?;
+        tx.commit()?;
         Ok(())
     }
     pub fn finish(&self, kind: &str) -> Result<()> {
@@ -161,6 +227,7 @@ pub fn progress(session: &Session) -> Result<String> {
     let mut remaining = vec![];
     let mut completed = 0;
     let mut failed = 0;
+    let mut worker_status = std::collections::HashMap::new();
     let mut state = "Unfinished";
     let mut found = false;
     let mut cost = String::new();
@@ -175,11 +242,7 @@ pub fn progress(session: &Session) -> Result<String> {
         let item: Value = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
         match row.get_ref(0)?.as_str()? {
             "worker" => {
-                if item["failed"] == true {
-                    failed += 1;
-                } else {
-                    completed += 1;
-                }
+                worker_status.insert(item["worker"].as_u64(), item["failed"] == true);
             }
             "started" => current = Some(item),
             "result" => {
@@ -215,6 +278,13 @@ pub fn progress(session: &Session) -> Result<String> {
     }
     if !found {
         return Ok("📋 No saved steps in this folder yet.".into());
+    }
+    for error in worker_status.values() {
+        if *error {
+            failed += 1;
+        } else {
+            completed += 1;
+        }
     }
     let mut out = format!("📋 {state} · {completed} steps passed · {failed} failed{cost}");
     if let Some(call) = current {

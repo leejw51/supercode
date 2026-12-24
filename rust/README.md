@@ -662,7 +662,11 @@ Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
   changes are proposals, never an automatic merge. In the web console,
   stop one worker independently. A completed proposal is saved immediately,
   even if its sibling is still working. Cancelling discards that worker's
-  unfinished private copy. Use `/proposals`,
+  unfinished private copy. After interruption, use `/parallel resume`
+  in the original session to restart unfinished workers from fresh copies
+  of the current project. Completed reports and usage survive restarts.
+  A plain `continue` also resumes the pair if it was the last unfinished
+  task. Review prior proposals before restarting a blocked worker. Use `/proposals`,
   `/proposal ID` and `/apply ID`. Changes to overlapping files block the
   merge. Review new files carefully, particularly generated build artifacts.
   A successful merge gets its own undo checkpoint.

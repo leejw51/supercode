@@ -37,7 +37,7 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 | --- | --- | --- |
 | B1 | Bash tools plus versioned batch replacements, preflight and conflict-aware rollback | Crash recovery during batches, large logs and formatter failures |
 | B2 | Private Git snapshots, diff, selective undo/redo, paths with spaces and preservation of unrelated edits | Exercise dirty worktrees and staged changes across platforms, add alternate VCS support |
-| B3 | Parallel reviewers, two isolated writers, cancellation per worker and immediate proposal storage | Restart unfinished workers and deduplicate delivery after crashes |
+| B3 | Parallel reviewers, two isolated writers, individual cancellation, transactional proposal records and restart of unfinished workers | Crash injection between Git object retention, journal commit and parent response delivery |
 | B4 | Project search, SQLite memory, owner-scoped sessions, fork by turn and reversible archive | Private transfer and redacted export/import including attachments |
 | B5 | Service readiness, SSH tabs and per-session PTY with input, resize, replay, interrupt and cleanup | Verify platform support, service port release and completion notifications |
 | B6 | Loopback Playwright probes, frames, dialogs, accessible names, forms, timing traces and error checks | Add multi-tab workflows, CPU and heap profiles and accessibility audits |
@@ -66,4 +66,5 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 - `make test-browser` passed dashboard refresh with synthetic counts, Korean input, SSH, private fork and a failing browser interaction followed by a successful replay.
 - `make test-ollama` repaired a faulty function and passed 121 independent checks with Glimmer, Inkling and Qwen. Glimmer is the default test model.
 - `make test-ollama-phonebook` passed with Glimmer and Inkling. Independent processes built the generated Rust project and exercised persisted phonebook entries. No paid cloud tests ran.
+- Phase 2 checks include `batch_preflights_and_rolls_back_on_late_conflict`, `private_checkpoint_undo_redo_and_conflict`, `cancel_one_writer_preserves_sibling_proposal` and `terminal_round_trip_and_replay`. Integration tests cover session archive and restore, PTY isolation and transcript exclusion. Browser fixtures exercise iframe forms, expected and unexpected dialogs, timing traces and worker controls.
 - Repeat tests after implementation changes. Check public content and commit metadata before publishing. Never include local paths, credentials or raw logs in reports.

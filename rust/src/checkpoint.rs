@@ -353,10 +353,10 @@ impl Repo {
 }
 
 impl Worker {
-    pub fn retain(&self, before: &str) -> Result<String> {
+    pub fn retain(&self, before: &str) -> Result<Option<String>> {
         let after = self.repo.capture()?;
         if after == before {
-            return Ok("No file changes".into());
+            return Ok(None);
         }
         let id = uuid::Uuid::from_u128(rand::random());
         for (side, hash) in [("before", before), ("after", &after)] {
@@ -366,7 +366,6 @@ impl Worker {
                     .args(["update-ref", &format!("refs/tasks/{id}/{side}"), hash]),
             )?;
         }
-        crate::journal::PARENT.with(|log| log.append_raw("proposal", id.to_string()))?;
-        Ok(format!("Review /proposal {id} then /apply {id}"))
+        Ok(Some(id.to_string()))
     }
 }

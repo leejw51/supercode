@@ -173,6 +173,10 @@ impl Api {
         prompt: &str,
         images: &images::Images,
     ) -> Result<String> {
+        if task::is_followup(prompt) && journal::Journal::pending_parallel(session)? {
+            ensure!(images.is_empty(), "Parallel tasks accept text only");
+            return self.parallel(session, "resume").await;
+        }
         if prompt.split_whitespace().next() == Some("/parallel") {
             ensure!(images.is_empty(), "Parallel tasks accept text only");
             return self
@@ -512,7 +516,13 @@ impl Api {
             self.provider == crate::Provider::Ollama,
             "Parallel writers require local Ollama"
         );
-        let (a, b) = input
+        let resumed = input.trim() == "resume";
+        let (parent, tasks) = if resumed {
+            journal::Journal::parallel_resume(session)?
+        } else {
+            (journal::Journal::open(session, false)?.0, input.to_string())
+        };
+        let (a, b) = tasks
             .split_once(" || ")
             .context("Use /parallel TASK A || TASK B")?;
         ensure!(
@@ -522,14 +532,23 @@ impl Api {
         let repo =
             crate::checkpoint::Repo::open(session)?.context("Start at a Git project root")?;
         let base = repo.capture()?;
-        let mut left = repo.worker(&base)?;
-        let mut right = repo.worker(&base)?;
-        let (parent, _) = journal::Journal::open(session, false)?;
+        let (mut left, mut right) = {
+            let pending = |number| -> Result<Option<crate::checkpoint::Worker>> {
+                if resumed && parent.saved_worker(number)?.is_some() {
+                    return Ok(None);
+                }
+                Ok(Some(repo.worker(&base)?))
+            };
+            (pending(1)?, pending(2)?)
+        };
         advance_request(
             session,
             vec![json!({"role":"user","content":format!("/parallel {input}")})],
         )?;
-        parent.append("begin", json!({"workers":2}))?;
+        parent.append(
+            if resumed { "resumed" } else { "begin" },
+            json!({"workers":2}),
+        )?;
         let job = |task: &str| {
             format!(
                 "Implement this independent task in the private project copy. Only change requested source files. Verify behavior. No commits, no external services. Task: {task}"
@@ -538,7 +557,11 @@ impl Api {
         let first = job(a);
         let second = job(b);
         let run = async {
-            activity::show("Two local agents working on isolated copies");
+            activity::show(if resumed {
+                "Resuming unfinished local workers"
+            } else {
+                "Two local agents working on isolated copies"
+            });
             let (x, y) = tokio::join!(
                 self.worker_turn(1, &mut left, &first, &base),
                 self.worker_turn(2, &mut right, &second, &base)
@@ -566,10 +589,19 @@ impl Api {
     async fn worker_turn(
         &self,
         number: usize,
-        worker: &mut crate::checkpoint::Worker,
+        worker: &mut Option<crate::checkpoint::Worker>,
         prompt: &str,
         base: &str,
     ) -> Result<(bool, String)> {
+        let Some(worker) = worker.as_mut() else {
+            let saved = journal::PARENT
+                .with(|p| p.saved_worker(number))?
+                .context("Missing saved result")?;
+            return Ok((
+                false,
+                format!("Worker {number} (already completed)\n{saved}"),
+            ));
+        };
         journal::PARENT.with(|p| p.append("worker_started", json!({"worker":number})))?;
         let s = &mut worker.session;
         let (log, _) = journal::Journal::open(s, false)?;
@@ -579,16 +611,19 @@ impl Api {
             journal::CURRENT.scope(log, self.drive_loop(s, prompt, &images, None, None)),
         )
         .await;
-        let (failed, report) = match result {
-            Ok(answer) => (false, format!("{}\n{}", answer, worker.retain(base)?)),
-            Err(e) => (true, format!("Failed: {e}")),
+        let (failed, report, proposal) = match result {
+            Ok(answer) => {
+                let blocked:bool=s.library.db.query_row("SELECT kind='paused' FROM agent_progress WHERE session=? AND cwd=? ORDER BY id DESC LIMIT 1",rusqlite::params![s.id,s.library.cwd],|r|r.get(0))?;
+                let proposal = worker.retain(base)?;
+                let note = proposal.as_ref().map_or_else(
+                    || "No file changes".to_owned(),
+                    |id| format!("Review /proposal {id} then /apply {id}"),
+                );
+                (blocked, format!("{answer}\n{note}"), proposal)
+            }
+            Err(e) => (true, format!("Failed: {e}"), None),
         };
-        journal::PARENT.with(|p| {
-            p.append(
-                "worker",
-                json!({"worker":number,"report":report,"failed":failed}),
-            )
-        })?;
+        journal::PARENT.with(|p| p.finish_worker(number, failed, &report, proposal))?;
         activity::show(format!(
             "Worker {number} · {}",
             if failed { "stopped" } else { "saved" }

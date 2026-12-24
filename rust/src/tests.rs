@@ -1783,5 +1783,36 @@ async fn cancel_one_writer_preserves_sibling_proposal() -> Result<()> {
     );
     let status = journal::progress(&session)?;
     assert!(status.contains("1 steps passed · 1 failed"), "{status}");
+    drop(session);
+    let mut restored = store::Session::open(d.path().join("db"), work.to_str().unwrap(), true)?;
+    let (retry, worker) = scripted_model(vec![
+        step("retry", "edit", "echo recovered > recovered"),
+        step("checked", "verify", "test -s recovered"),
+        reply("Ready"),
+        reply("DONE"),
+    ])?;
+    assert!(journal::Journal::pending_parallel(&restored)?);
+    let answer = retry.turn(&mut restored, "continue", &vec![]).await?;
+    assert!(!journal::Journal::pending_parallel(&restored)?);
+    assert_eq!(answer.matches("already completed").count(), 1);
+    assert_eq!(worker.join().unwrap()?.len(), 4);
+    assert_eq!(
+        checkpoint::local(&restored, "/proposals")
+            .unwrap()?
+            .lines()
+            .count(),
+        3
+    );
+    assert_eq!(
+        usage::dashboard(&restored.library.db, restored.id, work.to_str().unwrap())?["calls"],
+        9
+    );
+    assert!(journal::progress(&restored)?.contains("2 steps passed · 0 failed"));
+    assert!(
+        retry
+            .turn(&mut restored, "/parallel resume", &vec![])
+            .await
+            .is_err()
+    );
     Ok(())
 }
