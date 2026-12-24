@@ -67,4 +67,5 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 - `make test-ollama` repaired a faulty function and passed 121 independent checks with Glimmer, Inkling and Qwen. Glimmer is the default test model.
 - `make test-ollama-phonebook` passed with Glimmer and Inkling. Independent processes built the generated Rust project and exercised persisted phonebook entries. No paid cloud tests ran.
 - Phase 2 checks include `batch_preflights_and_rolls_back_on_late_conflict`, `private_checkpoint_undo_redo_and_conflict`, `cancel_one_writer_preserves_sibling_proposal` and `terminal_round_trip_and_replay`. Integration tests cover session archive and restore, PTY isolation and transcript exclusion. Browser fixtures exercise iframe forms, expected and unexpected dialogs, timing traces and worker controls.
+- `make test-ci` runs three offline CLI checks in GitHub Actions. It verifies paid test guards, protected paths and versioned batch edits with zero recorded provider requests.
 - Repeat tests after implementation changes. Check public content and commit metadata before publishing. Never include local paths, credentials or raw logs in reports.

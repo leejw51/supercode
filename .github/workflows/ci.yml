@@ -13,6 +13,9 @@ jobs:
   test:
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      SUPERCODE_ADVISOR: "off"
+      SUPERCODE_IMAGES: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -31,6 +34,8 @@ jobs:
         run: make web
       - name: Unit tests (Rust and Python)
         run: make test-unit
+      - name: Offline CLI, workspace boundaries and paid-test guards
+        run: make test-ci
       - name: Integration tests (HTTP/3, remote sessions and shutdown)
         run: make test-integration
       - name: Login-free desktop console in WebKit

@@ -1,15 +1,16 @@
 ifneq ($(strip $(CI)$(GITHUB_ACTIONS)),)
-unexport OPENAI_API_KEY OPENAI_API_CODE
+unexport OPENAI_API_KEY OPENAI_API_CODE ANTHROPIC_API_KEY GEMINI_API_KEY XAI_API_KEY
+export SUPERCODE_ADVISOR := off
 ifneq ($(filter test-agent-live test-phonebook-live,$(MAKECMDGOALS)),)
 $(error Live provider tests are disabled in CI)
 endif
 endif
 export RUSTFLAGS := --cfg reqwest_unstable
 .DEFAULT_GOAL := help
-.PHONY: help cert build web format test test-unit test-integration test-phonebook-live test-agent-live test-remote test-shutdown test-browser install wasm package package-build package-bundle test-desktop
+.PHONY: help cert build web format test test-unit test-integration test-ci test-phonebook-live test-agent-live test-remote test-shutdown test-browser install wasm package package-build package-bundle test-desktop
 
 help:
-	@printf '%s\n' 'SUPERCODE' '  make cert              Configure private Tailscale HTTPS (port 443)' '  make build             Build the debug binary' '  make package           Package Tauri desktop and supercode CLI for this host' '  make web               Bundle the web client (npm ci first)' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-ollama       Local Glimmer edit and verification' '  make test-ollama-phonebook  Local Glimmer Rust acceptance test' '  make test-agent-live   Run billable OpenAI coding test' '  make test-phonebook-live  Build and test a Rust phonebook via OpenAI (billable)' '  make test-unit         Run Rust tests' '  make test-integration  Test HTTP/3, web, SQLite and shutdown' '  make test-browser      Run Playwright and local mock SSH (Chrome)' '  make install           Install release to ~/bin/supercode'
+	@printf '%s\n' 'SUPERCODE' '  make cert              Configure private Tailscale HTTPS (port 443)' '  make build             Build the debug binary' '  make package           Package Tauri desktop and supercode CLI for this host' '  make web               Bundle the web client (npm ci first)' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-ci           Run offline CLI and CI safety checks' '  make test-ollama       Local Glimmer edit and verification' '  make test-ollama-phonebook  Local Glimmer Rust acceptance test' '  make test-agent-live   Run billable OpenAI coding test' '  make test-phonebook-live  Build and test a Rust phonebook via OpenAI (billable)' '  make test-unit         Run Rust tests' '  make test-integration  Test HTTP/3, web, SQLite and shutdown' '  make test-browser      Run Playwright and local mock SSH (Chrome)' '  make install           Install release to ~/bin/supercode'
 
 cert:
 	python3 scripts/tailscale-cert.py
@@ -38,6 +39,8 @@ test-unit: wasm
 	cargo test --locked
 	python3 scripts/test-tailscale.py
 test-integration: test-remote test-shutdown
+test-ci: build
+	python3 scripts/test-ci.py
 test-remote: build
 	bash scripts/test-remote.sh
 test-browser: build
