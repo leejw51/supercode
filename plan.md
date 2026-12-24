@@ -40,7 +40,7 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 | B3 | Parallel reviewers, two isolated local writers, proposal review and apply | Cancel and restart individual workers, deliver each result exactly once |
 | B4 | Project search, SQLite memory, owner-scoped sessions and fork by turn | Private transfer, archive and redacted export/import including attachments |
 | B5 | Process cancellation, SSH tabs and short-lived service readiness tests | Detach and reconnect to a persistent local PTY with stdin, resize and cleanup |
-| B6 | Loopback Playwright interaction, visible assertions, console and HTTP failures | Add frames, dialogs, traces, profiling and accessibility checks with synthetic fixtures |
+| B6 | Loopback Playwright probes, frames, dialogs, accessible names, forms, timing traces and error checks | Add multi-tab workflows, CPU and heap profiles and accessibility audits |
 
 ## Phase 3 — Integrations
 

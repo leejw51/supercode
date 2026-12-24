@@ -679,7 +679,13 @@ Python and curl in the execution environment.
 
 The browser probe requires Playwright and Chromium accessible inside the
 project sandbox. Optional start and ready fields have the same meaning
-as above. Supported actions include click, fill, press and expect. A probe
-must assert visible text. JavaScript exceptions, console errors and HTTP
+as above. Use `click`, `fill`, `press`, `check` (boolean) and `select` (option value).
+Assert visible text with `expect`, a form value with `value` or a visible
+element with `visible`. At least one assertion is required. Add a `frame`
+selector to target an iframe. Use `role` and `name` instead of `selector`
+to verify accessible names. A step can specify a dialog such as
+`{"type":"confirm","message":"Save?","accept":true}`. Unexpected dialogs
+are dismissed and fail the probe. Set `trace` to true for step numbers,
+actions and elapsed milliseconds without selectors or form values. JavaScript exceptions, console errors and HTTP
 failures fail the check. Use a synthetic app without secrets. The agent can
 receive a screenshot on success. No automatic browser installation occurs.

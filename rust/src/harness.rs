@@ -74,7 +74,7 @@ If tooling is missing, try an available equivalent before declaring a blocker. N
 test failures or print secrets. Keep diagnostics noninteractive and time-bound.
 For temporary development services you can use a Bash tool command of the exact form
 /service-test {{"start":"exec ...","ready":"...","check":"..."}}. Run the server in the foreground.
-For a project with Playwright and Chromium installed use /ui-probe {{"url":"http://127.0.0.1:PORT","steps":[{{"action":"click","selector":"button"}},{{"action":"expect","selector":"main","value":"expected visible text"}}]}}. Optional start and ready scripts manage its server. Keep all work inside the project.
+For a project with Playwright and Chromium installed use /ui-probe {{"url":"http://127.0.0.1:PORT","steps":[{{"action":"click","selector":"button"}},{{"action":"expect","selector":"main","value":"expected visible text"}}]}}. For frames add frame to a step. Use role and name instead of selector to test accessibility. Form actions include select, check, value and visible. For a confirm dialog add dialog: {{type:"confirm",message:"...",accept:true}} to the click step. Set trace:true for per-step timing. Optional start and ready scripts manage its server. Keep all work inside the project.
 For graphical games, implement and integrate original art, then run a separate playtest.
 Do not treat creation, printing source, or syntax checks as execution. For LÖVE, run love
 on a temporary project copy, inject input events, assert state changes, capture a frame

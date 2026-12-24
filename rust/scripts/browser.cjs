@@ -14,6 +14,13 @@ const assert = require('node:assert')
     let broken = true
     const server = require('node:http').createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html')
+      if (req.url === '/frames') return res.end('<iframe src="/form"></iframe>')
+      if (req.url === '/form')
+        return res.end(`
+        <select aria-label="Language"><option value="en">English</option><option value="ko">한국어</option></select>
+        <input type="checkbox" aria-label="Enable">
+        <button onclick="if (confirm('Save?') && document.querySelector('input').checked) this.textContent='Saved'">Apply</button>
+      `)
       res.end(
         `<button onclick="document.querySelector('span').textContent='${broken ? 'wrong' : 'moved'}'">Go</button><span>ready</span>`,
       )
@@ -31,6 +38,30 @@ const assert = require('node:assert')
       await assert.rejects(probe(browser, spec), /Timeout/)
       broken = false
       assert.match(await probe(browser, spec), /PASS 1/)
+      const framed = {
+        url: spec.url + '/frames',
+        trace: true,
+        steps: [
+          { frame: 'iframe', role: 'combobox', name: 'Language', action: 'select', value: 'ko' },
+          { frame: 'iframe', selector: 'select', action: 'value', value: 'ko' },
+          { frame: 'iframe', role: 'checkbox', name: 'Enable', action: 'check', value: true },
+          {
+            frame: 'iframe',
+            role: 'button',
+            name: 'Apply',
+            action: 'click',
+            dialog: { type: 'confirm', message: 'Save?', accept: true },
+          },
+          { frame: 'iframe', role: 'button', name: 'Saved', action: 'visible' },
+        ],
+      }
+      const trace = await probe(browser, framed)
+      assert.match(trace, /PASS 2/)
+      assert.equal(JSON.parse(trace.split('\n')[1]).length, 5)
+      assert.doesNotMatch(trace, /Language|Save|iframe/)
+      framed.steps[3].dialog.message = 'Wrong'
+      await assert.rejects(probe(browser, framed), /Unexpected dialog at step 4/)
+      console.log('PASS iframe, accessible form controls, dialogs and timing trace')
       console.log('PASS browser interaction failure and replay')
     } finally {
       server.close()
