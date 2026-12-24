@@ -132,17 +132,22 @@ pub fn askpass() -> Result<()> {
     Ok(())
 }
 
-// The server owns the PTY. Browsers subscribe to a bounded, memory-only replay.
-use std::collections::{HashMap, VecDeque};
+// The server owns the PTY and streams previous output in ordered pages.
+use std::collections::HashMap;
 use tokio::sync::broadcast;
 type Rooms = HashMap<String, Arc<Room>>;
 static ROOMS: std::sync::LazyLock<Mutex<Rooms>> = std::sync::LazyLock::new(Default::default);
 struct Screen {
     ready: bool,
-    output: VecDeque<u8>,
+    archive: crate::scrollback::Archive,
     prompt: Option<Message>,
 }
+struct Project {
+    path: String,
+    reply: tokio::sync::oneshot::Sender<bool>,
+}
 struct Room {
+    project: mpsc::Sender<Project>,
     input: mpsc::Sender<Message>,
     output: broadcast::Sender<Message>,
     screen: Mutex<Screen>,
@@ -161,10 +166,12 @@ impl Room {
         let mut screen = self.screen.lock().unwrap();
         match &msg {
             Message::Binary(bytes) => {
-                const LIMIT: usize = 4 * 1024 * 1024;
-                let remove = (screen.output.len() + bytes.len()).saturating_sub(LIMIT);
-                screen.output.drain(..remove);
-                screen.output.extend(bytes);
+                if screen.ready && screen.prompt.is_none() && screen.archive.append(bytes).is_err()
+                {
+                    let _ = self
+                        .output
+                        .send(Message::Text(r#"{"kind":"archiveError"}"#.into()));
+                }
             }
             Message::Text(_) => screen.prompt = Some(msg.clone()),
             _ => {}
@@ -176,6 +183,15 @@ impl Room {
         let _ = self
             .output
             .send(Message::Text(r#"{"kind":"answered"}"#.into()));
+    }
+}
+pub fn clear_screens(file: &std::path::Path) {
+    for room in ROOMS.lock().unwrap().values() {
+        if room.screen.lock().unwrap().archive.file == file {
+            let _ = room
+                .output
+                .send(Message::Text(r#"{"kind":"clear"}"#.into()));
+        }
     }
 }
 pub fn live(id: &str) -> bool {
@@ -213,13 +229,18 @@ pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String
         } else {
             ensure!(msg["resume"] != true, "session ended");
             let (input, rx) = mpsc::channel(64);
+            let (project, projects) = mpsc::channel(1);
             let room = Arc::new(Room {
+                project,
                 input,
                 output: broadcast::channel(512).0,
                 control: Mutex::default(),
                 screen: Mutex::new(Screen {
                     ready: false,
-                    output: VecDeque::new(),
+                    archive: crate::scrollback::Archive::new(
+                        &owner.dir.join("vibeshell/queue.sqlite"),
+                        &id,
+                    )?,
                     prompt: None,
                 }),
                 stop: Default::default(),
@@ -228,7 +249,7 @@ pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String
             let worker = room.clone();
             tokio::spawn(async move {
                 let mut event = crate::audit::Event::start("ssh-session");
-                let result = run(dest, &worker, rx, owner).await;
+                let result = run(dest, &worker, rx, projects, owner).await;
                 event.status(i32::from(result.is_err()));
                 worker.stop.cancel();
                 let mut rooms = ROOMS.lock().unwrap();
@@ -243,15 +264,20 @@ pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String
         let screen = room.screen.lock().unwrap();
         (
             room.output.subscribe(),
-            screen.output.iter().copied().collect::<Vec<u8>>(),
+            screen.archive.last()?,
             screen.prompt.clone(),
             screen.ready,
         )
     };
-    for chunk in history.chunks(65536) {
-        socket
-            .send(Message::Binary(bytes::Bytes::copy_from_slice(chunk)))
-            .await?;
+    let mut cursor = 0;
+    while cursor < history {
+        ensure!(auth.lock().unwrap().valid(&token), "expired");
+        let (next, chunk) = room.screen.lock().unwrap().archive.page(cursor, history)?;
+        if next == cursor {
+            break;
+        }
+        cursor = next;
+        socket.send(Message::Binary(chunk.into())).await?;
     }
     socket
         .send(Message::Text(
@@ -306,6 +332,7 @@ async fn run(
     dest: Value,
     room: &Room,
     mut incoming: mpsc::Receiver<Message>,
+    mut projects: mpsc::Receiver<Project>,
     owner: crate::workspace::Workspace,
 ) -> Result<()> {
     #[cfg(unix)]
@@ -348,6 +375,7 @@ async fn run(
         )?);
     }
     let mut folders = FolderSignals::default();
+    let mut entering: Option<Project> = None;
     let mut home_request: Option<u64> = None;
     let suffix = format!(
         "/.supercode/user/{}/vibeshell/{}",
@@ -390,6 +418,19 @@ async fn run(
         tokio::select! {
             _=crate::STOP.cancelled()=>break,
             _=room.stop.cancelled()=>break,
+            Some(job)=projects.recv()=>{
+                if job.reply.is_closed() {continue}
+                if dest["admin"]==true || pending.is_some() || admin_pending.is_some() || home_request.is_some()
+                    || folders.prompt_home.is_none() || !crate::vibe::approved(&job.path)
+                    || job.path != suffix {
+                    let _=job.reply.send(false);
+                    continue;
+                }
+                folders.prompt_home=None;
+                let command=format!("builtin cd -P -- \"$HOME{}\"\r",job.path);
+                input.try_send(bytes::Bytes::from(command))?;
+                entering=Some(job);
+            },
             _=expiry.tick(),if deadline.is_some()=>{
                 if deadline.is_some_and(|at|tokio::time::Instant::now()>=at){
                     room.answered();admin_pending=None;deadline=None;
@@ -421,6 +462,9 @@ async fn run(
                         let id=dest["id"].as_str().context("session id")?;
                         if owner.set_ssh_folder(id,&path).is_ok(){last_folder=path;}
                     }
+                }
+                if let Some(home) = &folders.prompt_home && let Some(job) = entering.take() {
+                    let _=job.reply.send(last_folder == format!("{home}{}",job.path));
                 }
                 if let Some(home) = &folders.prompt_home && let Some(request) = home_request.take() {
                     room.home_result(request, last_folder == format!("{home}{suffix}"));
@@ -510,6 +554,7 @@ fn ssh_destination_is_data() {
 // A missing control socket must never trigger a fresh login or a network fallback.
 #[derive(Clone)]
 pub struct Channel {
+    room: std::sync::Weak<Room>,
     path: std::path::PathBuf,
     pub stop: tokio_util::sync::CancellationToken,
 }
@@ -535,14 +580,49 @@ pub fn channel(id: &str) -> Result<Channel> {
         .filter(|p| p.exists())
         .context("Reconnect using a standard Unix SSH session")?;
     Ok(Channel {
+        room: Arc::downgrade(&room),
         path,
         stop: room.stop.clone(),
     })
 }
 impl Channel {
+    // Display agent output in the same scrollback as manual SSH. No control
+    // sequence from worker output can reach the terminal parser or PTY input.
+    pub fn transcript(&self, text: &str) {
+        if let Some(room) = self.room.upgrade() {
+            let clean: String = text
+                .chars()
+                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+                .collect();
+            room.emit(Message::Binary(
+                format!("\r\n{}\r\n", clean.replace('\n', "\r\n")).into(),
+            ));
+        }
+    }
+    pub async fn enter_project(&self, path: &str) -> Result<()> {
+        #[cfg(test)]
+        if self.path.is_dir() {
+            return Ok(());
+        }
+        let room = self.room.upgrade().context("Terminal disconnected")?;
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        room.project
+            .try_send(Project {
+                path: path.to_owned(),
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("Terminal busy"))?;
+        ensure!(
+            timeout(Duration::from_secs(10), rx).await??,
+            "Return to an idle shell to change folder"
+        );
+        Ok(())
+    }
+
     #[cfg(test)]
     pub fn fixture(home: std::path::PathBuf) -> Self {
         Self {
+            room: Default::default(),
             path: home,
             stop: Default::default(),
         }
@@ -634,9 +714,7 @@ impl FolderSignals {
 
 fn login_script(cwd: &str, owner: &str, terminal: &str) -> Result<String> {
     ensure!(
-        crate::vibe::approved(&format!(
-            "/.supercode/user/{owner}/vibeshell/{terminal}/project"
-        )),
+        crate::vibe::approved(&format!("/.supercode/user/{owner}/vibeshell/{terminal}")),
         "invalid session workspace"
     );
     ensure!(

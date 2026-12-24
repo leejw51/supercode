@@ -3,7 +3,7 @@ umask 077
 cd -P -- "$HOME" || exit 125
 base=$PWD
 [ "$base" != / ] || exit 125
-for part in .supercode user "$owner" vibeshell "$terminal" "$project"; do
+for part in .supercode user "$owner" vibeshell "$terminal"; do
   mkdir -p -- "$part" || exit 125
   [[ ! -L "$part" ]] || exit 125
   cd -P -- "$part" || exit 125

@@ -8,9 +8,9 @@ sc_root=$(
   pwd -P
 ) || exit 1
 sc_target=$1
-if [ -z "$sc_target" ] || [ "$sc_target" = "$HOME" ]; then
-  sc_target=$sc_root
-fi
+case "$sc_target" in
+  ""|"$HOME"|"$sc_root/project"|"$sc_root"/quick-*) sc_target=$sc_root ;;
+esac
 CDPATH='' cd "$sc_target" || { printf '%s\n' 'Cannot restore the saved SSH folder. Update the remote folder and reconnect.' >&2; exit 1; }
 printf '\033]1337;CurrentDir=%s\007' "$PWD"
 case "${SHELL##*/}" in
@@ -21,7 +21,7 @@ case "${SHELL##*/}" in
     ;;
   zsh)
     # Load the user's regular startup files, then install a session-local hook.
-    sc_dir=$(mktemp -d "$sc_root/.zsh.XXXXXXXX") || exit 1
+    sc_dir=$(mktemp -d "${sc_root%/*}/.zsh.XXXXXXXX") || exit 1
     export SC_START_DIR="$PWD" SC_ORIGINAL_ZDOTDIR="${ZDOTDIR:-$HOME}" ZDOTDIR="$sc_dir"
     for sc_file in .zshenv .zprofile .zshrc; do
       cat > "$sc_dir/$sc_file" <<'STARTUP'

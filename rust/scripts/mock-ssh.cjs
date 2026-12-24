@@ -6,6 +6,7 @@ const server = new Server(
   { hostKeys: [privateKey.export({ format: 'pem', type: 'pkcs1' })] },
   (client) => {
     let repaired = false,
+      failedBuild = false,
       fail = false
     client.on('authentication', (ctx) =>
       ctx.method === 'password' && ctx.password === 'test-only-42'
@@ -21,15 +22,31 @@ const server = new Server(
             let body = ''
             stream.on('data', (buf) => (body += buf.toString()))
             stream.on('end', () => {
-              if (body.includes("project='quick-")) {
-                const test = body.includes('rustc --edition=2021')
-                stream.write(test ? 'test result: ok. 1 passed; 0 failed' : 'written')
+              if (
+                !body.includes("project=") &&
+                (body.includes('> solution.rs') || body.includes("run='make test && make'"))
+              ) {
+                const test = body.includes("run='make test && make'")
+                if (
+                  body.includes('> checks.rs') &&
+                  (!body.includes('> Makefile') || !body.includes('> main.rs'))
+                )
+                  throw Error('Quick Start missing make targets')
+                if (test && !failedBuild) {
+                  failedBuild = true
+                  stream.write('error[E0425]: missing function')
+                  stream.exit(2)
+                  stream.end()
+                  return
+                }
+                stream.write(test ? 'test result: ok. 1 passed; 0 failed\nDemo output' : 'written')
                 stream.exit(0)
                 stream.end()
                 return
               }
+              if(body.includes("run='for f in Makefile")){stream.exit(0);stream.end();return}
               if (body.includes("run='inspect'")) throw Error('Phase name reached SSH')
-              if (body.includes("run='pwd && ls -la'")) {
+              if (body.includes("run='pwd'") || body.includes("run='pwd && ls -la'")) {
                 stream.write('project')
                 stream.exit(0)
                 stream.end()
@@ -78,6 +95,18 @@ const server = new Server(
             channel.setEncoding('utf8')
             channel.on('data', (text) => {
               input += text
+              const project = input.match(
+                /"\$HOME(\/\.supercode\/user\/[^/]+\/vibeshell\/([a-f0-9]{32}))"\r$/,
+              )
+              if (project) {
+                if (id !== project[2]) throw Error('Wrong project node')
+                channel.write(
+                  '\r\n\x1b]1337;CurrentDir=/mock-root' +
+                    project[1] +
+                    '\x07\x1b]1337;SupercodePrompt=/mock-root\x07$ ',
+                )
+                input = ''
+              }
               if (input.endsWith('&& pwd\r') && id) {
                 const folder = input.match(
                   /"\$HOME(\/\.supercode\/user\/[^/]+\/vibeshell\/[a-f0-9]{32})"/,
@@ -103,8 +132,10 @@ const server = new Server(
               if (input === '안녕하세요 🌐한글中文日本語하이 하이 Español العربية हिन्दी 🌏')
                 channel.write('Unicode OK\r\n')
               if (input.endsWith('sudo su\r')) channel.write('\r\nPassword: ')
+              if (input.includes('admin-only-42')) channel.write('Admin verified\r\n')
               if (input.includes('test-only-42')) channel.write('Approved login\r\n')
-              if (input.endsWith('a')) channel.write('Verified input\r\n')
+              if (input.endsWith('a'))
+                channel.write('Verified input\r\n\x1b]1337;SupercodePrompt=/mock-root\x07')
             })
           })
       }),

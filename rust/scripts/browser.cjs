@@ -579,7 +579,7 @@ const assert = require('node:assert')
         decision = { phase: 'inspect', command: 'inspect' }
       else if (item.verified && item.history.at(-1).output.includes('test passed'))
         decision = { phase: 'done' }
-      else if (item.history.at(-1)?.output.includes('fixture failed'))
+      else if (item.history.at(-1)?.output?.includes('fixture failed'))
         decision = { phase: 'edit', command: 'make fix' }
       else decision = { phase: 'verify', command: 'make test' }
       if (decision.phase) phases.push(decision.phase)
@@ -703,9 +703,9 @@ const assert = require('node:assert')
       console.log('PASS explicit routing without idle workers')
       await p.evaluate(async (ids) => {
         for (const id of ids) await api('disconnect', { id })
-      }, four.slice(1))
+      }, four)
       await p.waitForFunction(
-        () => document.querySelectorAll('.vsNode[data-state=Offline]').length === 3,
+        () => document.querySelectorAll('.vsNode[data-state=Offline]').length === 4,
       )
       await nodes.nth(1).locator('small').click()
       const approveGridLogin = async () => {
@@ -715,16 +715,16 @@ const assert = require('node:assert')
       }
       await approveGridLogin()
       await p.waitForFunction(
-        () => document.querySelectorAll('.vsNode[data-state=Live]').length === 2,
+        () => document.querySelectorAll('.vsNode[data-state=Live]').length === 1,
       )
       const folders = () =>
         p.evaluate(async (ids) => {
           const { rows } = await api('tabs')
           return ids.map((id) => rows.find((row) => row.id === id).cwd)
         }, four)
-      const beforeQuick = await folders()
+
       await p.click('#vibeQuick')
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < 3; i++) {
         await p.waitForSelector('#sshPrompt[open]')
         assert.equal((await p.evaluate(() => api('vibe-status'))).batch, routed.batch)
         await approveGridLogin()
@@ -752,8 +752,53 @@ const assert = require('node:assert')
         await p.waitForTimeout(900)
         await p.locator('#vibe').screenshot({ path: 'target/vibe-shell-preview/quick.png' })
       }
-      await p.waitForSelector('#vibeStatus:text("4/4 verified")')
-      assert.deepEqual(await folders(), beforeQuick)
+      await p
+        .waitForSelector('#vibeStatus:text("4/4 verified")', { timeout: 16000 })
+        .catch(async (e) => {
+          console.log(
+            'Quick states',
+            await p.evaluate(async () =>
+              (await api('vibe-status')).rows.map((r) => [r.state, r.step, r.preview?.exit]),
+            ),
+          )
+          throw e
+        })
+      const paths = await folders()
+      for (const [i, id] of four.entries()) {
+        assert(paths[i].endsWith('/vibeshell/' + id))
+        const tile = nodes.nth(i)
+        await tile.locator('.vsHead small').evaluate((el) => el.closest('.vsNode').click())
+        const pane = tile.locator('.vsTerminal')
+        assert(await pane.isVisible())
+        const bounds = await tile.boundingBox(),
+          rect = await pane.boundingBox()
+        assert(
+          rect.x >= bounds.x &&
+            rect.y >= bounds.y &&
+            rect.x + rect.width <= bounds.x + bounds.width &&
+            rect.y + rect.height <= bounds.y + bounds.height,
+        )
+        await p
+          .waitForFunction(
+            (i) =>
+              document
+                .querySelectorAll('.vsNode')
+                [i].querySelector('.xterm-rows')
+                ?.textContent.replace(/\s/g, '')
+                .includes('Demooutput'),
+            i,
+          )
+          .catch(async (e) => {
+            console.log(
+              'Fixture screen',
+              i,
+              (await pane.locator('.xterm-rows').textContent()).slice(-240),
+            )
+            throw e
+          })
+      }
+      assert((await p.innerText('#vibeHistory')).includes('Node 1: MPSC'))
+      console.log('PASS Quick Start project paths, retained output on click and Master history')
       assert.equal(parallel, 4)
       assert.equal(await p.locator('.vsNode[data-phase=verified]').count(), 4)
       // A new numbered prompt must not reuse the previous four-node batch.
@@ -833,6 +878,28 @@ const assert = require('node:assert')
       assert.equal(Math.round(saved.layout.camera[2] * 100) + '%', zoom)
       assert.equal(await p.innerText('#vibeScale'), zoom)
       assert.deepEqual(await nodes.evaluateAll((list) => list.map((n) => n.dataset.id)), four)
+      await p.waitForFunction(() =>
+        document.querySelector('#vibeHistory').textContent.includes('Node 1: MPSC'),
+      )
+      await nodes.nth(2).click()
+      await p.keyboard.type('sudo su')
+      await p.keyboard.press('Enter')
+      await p.waitForSelector('#approvePrompt:text("Approve sudo")')
+      assert((await p.innerText('#sshIdentity')).includes('Node 03'))
+      assert(!(await nodes.nth(2).textContent()).includes('Admin verified'))
+      await p.click('#approvePrompt')
+      await p.waitForFunction(() =>
+        document.querySelectorAll('.vsNode')[2].textContent.includes('Admin verified'),
+      )
+      p.once('dialog', (d) => d.accept())
+      await p.click('#vibeClear')
+      await p.waitForFunction(() => !document.querySelector('#vibeHistory').textContent)
+      assert.equal(
+        (await p.evaluate(() => api('tabs'))).rows.find((t) => t.id === four[0]).cwd,
+        '/tmp/after disconnect',
+      )
+      assert.equal(await nodes.count(), 4)
+      console.log('PASS grid sudo approval, restored Master history and CLEAR without losing cwd')
       const nine = await fillGrid(3)
       assert.deepEqual(nine.slice(0, 4), four)
       assert.deepEqual(await fillGrid(3), nine)

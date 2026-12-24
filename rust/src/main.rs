@@ -33,6 +33,7 @@ mod loop_runner;
 mod remote;
 mod retry;
 mod safety;
+mod scrollback;
 mod settings;
 mod shutdown;
 mod ssh;

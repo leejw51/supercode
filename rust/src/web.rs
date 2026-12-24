@@ -348,7 +348,10 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
     }
-    if matches!(action, "vibe-status" | "vibe-start" | "vibe-stop") {
+    if matches!(
+        action,
+        "vibe-status" | "vibe-start" | "vibe-stop" | "vibe-clear"
+    ) {
         let owner = app.auth.lock().unwrap().workspace();
         return respond(owner.and_then(|w| crate::vibe::handle(w.context("no owner")?, &v)));
     }

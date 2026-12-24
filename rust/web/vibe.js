@@ -19,6 +19,26 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     goal = $('vibeGoal'),
     run = $('vibeRun'),
     notice = $('vibeNotice')
+  const history = $('vibeHistory')
+  let version = 0
+  const springs = new WeakMap()
+  // Impulse response of an underdamped spring, sampled at 60 Hz.
+  const press = Array.from({ length: 37 }, (_, i) => {
+    const t = i / 60
+    return {
+      transform: 'scale(' + (i === 36 ? 1 : 1 - 0.045 * Math.exp(-9 * t) * Math.sin(24 * t)) + ')',
+    }
+  })
+  world.addEventListener(
+    'click',
+    (e) => {
+      const tile = e.target.closest('.vsNode,.vsMaster')
+      if (!tile || reduced.matches || dragged) return
+      springs.get(tile)?.cancel()
+      springs.set(tile, tile.animate(press, { duration: 600 }))
+    },
+    true,
+  )
   let vertical = false
   view.append(world)
   const effects = dispatchEffects(view, world, reduced)
@@ -261,6 +281,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           })
         if (n === parts.length && item.exit != null) {
           card.screen.append(node('span', 'vsResult', '\n' + item.output + '\nexit ' + item.exit))
+          card.finished = card.batch
           pulse(card.t, false)
         } else card.screen.append(node('i', 'vsCaret', '▏'))
         card.screen.scrollTop = card.screen.scrollHeight
@@ -299,6 +320,14 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
   function showSurface(card) {
     if (!card.host) return
     const live = inline === card || !card.preview
+    if (live && card.host.style.visibility === 'hidden') {
+      const term = card.t.term
+      term?.write('', () => {
+        if (card.t.term !== term) return
+        term.scrollToBottom()
+        term.refresh(0, term.rows - 1)
+      })
+    }
     card.host.style.visibility = live ? 'visible' : 'hidden'
     card.screen.style.visibility = live ? 'hidden' : 'visible'
   }
@@ -310,16 +339,10 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       host.dataset.id = t.id
       host.inert = true
       card.hidden = t.panel.hidden
-      world.append(host)
+      screen.parentElement.append(host)
       host.append(t.panel)
       t.panel.hidden = false
       // Fit the PTY at the same logical font size as Master. The world handles zoom.
-      Object.assign(host.style, {
-        left: button.offsetLeft + button.clientLeft + screen.offsetLeft + 5 + 'px',
-        top: button.offsetTop + button.clientTop + screen.offsetTop + 5 + 'px',
-        width: screen.clientWidth - 10 + 'px',
-        height: screen.clientHeight - 10 + 'px',
-      })
       t.term.options.fontSize = parseFloat(getComputedStyle(goal).fontSize)
       t.fit.fit()
       t.term.refresh(0, t.term.rows - 1)
@@ -448,12 +471,22 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     mount(card)
     effects.stop(card)
     card.rain?.remove()
+    if (card.preview?.exit != null) {
+      card.preview = null
+      card.manualBatch = card.batch
+      card.screen.classList.remove('vsReplay')
+    }
     inline = card
     card.host.inert = false
     card.host.classList.add('vsInline')
     button.classList.add('vsTyping')
     showSurface(card)
     t.term.focus()
+    if (card.button.dataset.phase === 'verified' && card.viewed !== card.batch) {
+      card.viewed = card.batch
+      t.term.scrollToBottom()
+      t.term.refresh(0, t.term.rows - 1)
+    }
   }
   function wide() {
     return !vertical && visibleTabs().length > 0 && view.clientWidth > view.clientHeight
@@ -484,7 +517,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     list.forEach((t, i) => {
       const x = (landscape ? 308 : 0) + (i % columns) * 308,
         y = (landscape ? 0 : 308) + Math.floor(i / columns) * 308
-      const button = node('button', 'vsNode'),
+      const button = node('div', 'vsNode'),
         head = node('span', 'vsHead'),
         status = node('small', ''),
         screen = node('pre', 'vsScreen')
@@ -503,7 +536,17 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         ? '클릭해서 확대 또는 원래 배율로 복귀'
         : 'Click to zoom in or restore the grid'
       const activity = node('span', 'vsActivity', t.cwd || 'Manual SSH')
-      button.append(head, screen, activity)
+      const display = node('div', 'vsDisplay')
+      display.append(screen)
+      button.append(head, display, activity)
+      button.tabIndex = 0
+      button.setAttribute('role', 'button')
+      button.onkeydown = (e) => {
+        if (e.target === button && ['Enter', ' '].includes(e.key)) {
+          e.preventDefault()
+          button.click()
+        }
+      }
       const expand = node('button', 'vsExpand', '↗')
       expand.style.left = x + 229 + 'px'
       expand.style.top = y + 5 + 'px'
@@ -518,6 +561,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         select(t)
       }
       button.onclick = (e) => {
+        if (card.host?.contains(e.target)) return
         if (dragged && e.detail) return
         if (!t.ws && !t.admin) {
           ensureConnected([t], () => !page.hidden && cards.has(t.id)).catch(warn)
@@ -694,7 +738,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     if (framed && !framed.contains(e.target) && !inline?.host.contains(e.target)) frameNode()
   })
   master.onclick = (e) => {
-    if (!run.contains(e.target)) goal.focus()
+    if (!run.contains(e.target) && !history.contains(e.target)) goal.focus()
   }
   goal.onkeydown = (e) => {
     if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
@@ -872,14 +916,54 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       $('vibeQuick').disabled = !$('vibeStop').hidden
     }
   }
+  $('vibeClear').onclick = async () => {
+    if (
+      busy ||
+      !confirm(
+        korean()
+          ? '마스터와 모든 터미널의 기록을 영구 삭제할까요? 파일과 SSH 연결은 유지됩니다.'
+          : 'Permanently clear Master and all terminal history? Files and SSH sessions will stay open.',
+      )
+    )
+      return
+    busy = true
+    try {
+      await api('vibe-clear')
+      goal.value = ''
+      for (const t of tabs.values()) if (!t.ws) t.term?.reset()
+      await poll()
+    } catch (e) {
+      warn(e)
+    } finally {
+      busy = false
+    }
+  }
   $('vibeStop').onclick = () => api('vibe-stop').then(poll).catch(warn)
   async function poll() {
     clearTimeout(frame)
     const ticket = ++epoch
     if (page.hidden) return
     try {
-      const data = await api('vibe-status')
+      const data = await api('vibe-status', { since: history.childElementCount, version })
       if (page.hidden || ticket !== epoch) return
+      if (data.version !== version) {
+        version = data.version
+        history.replaceChildren()
+        history.hidden = true
+        for (const c of cards.values()) {
+          c.manualBatch = null
+          c.screen.replaceChildren()
+          effects.stop(c)
+        }
+        $('vibeStatus').textContent = korean() ? '기록을 지웠습니다' : 'History cleared'
+      }
+      $('vibeClear').disabled = busy || data.running
+      if (data.history?.length) {
+        const follow = history.scrollHeight - history.clientHeight - history.scrollTop < 10
+        history.hidden = false
+        for (const text of data.history) history.append(node('div', '', text))
+        if (follow) history.scrollTop = history.scrollHeight
+      }
       $('vibeStop').hidden = !data.running
       $('vibeQuick').disabled = busy || data.running
       if (cards.size && data.rows.length) $('vibeStatus').textContent = data.summary
@@ -905,25 +989,33 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       }
       for (const row of data.rows) {
         const c = cards.get(row.id)
-        if (!c || (c.manualBatch && c.manualBatch === data.batch)) continue
+        if (!c) continue
         c.stop.hidden =
           !data.running || !['queued', 'thinking', 'executing', 'reviewing'].includes(row.state)
         if (row.preview?.assignment) {
           c.button.title = guid(row.id) + ' · ' + row.preview.assignment
           c.task = row.preview.assignment.split('.')[0]
         }
-        if (['interrupted', 'review required', 'planning failed'].includes(row.state)) {
+        if (
+          c.manualBatch === data.batch ||
+          ['interrupted', 'review required', 'planning failed'].includes(row.state)
+        ) {
           c.rain?.remove()
           c.preview = null
           c.last = null
-          c.seq = null
-          c.batch = data.batch
           c.screen.classList.remove('vsReplay')
+          showSurface(c)
         } else replay(c, row.preview)
-        if (row.state === 'verified' && c.preview && c.preview.exit == null) {
+        if (
+          row.state === 'verified' &&
+          c.preview &&
+          (c.preview.exit == null || !c.preview.source || c.finished === data.batch)
+        ) {
+          c.manualBatch = data.batch
           c.preview = null
           c.last = null
           c.screen.classList.remove('vsReplay')
+          showSurface(c)
         }
         if (row.seq !== c.seq) {
           c.seq = row.seq
@@ -943,6 +1035,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     hide,
     pulse,
     visible: () => !page.hidden,
+    number: (t) => visibleTabs().indexOf(t) + 1,
     refresh,
     restore,
     focus(t) {
@@ -957,6 +1050,9 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     reset() {
       clearTimeout(saveTimer)
       saveTimer = null
+      history.replaceChildren()
+      history.hidden = true
+      version = 0
       generation++
       focusId = restored = null
       order = []

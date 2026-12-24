@@ -243,7 +243,9 @@ function ask(t, grid = false) {
   const useSaved = !!t.prompt.record?.entry || (kind === 'password' && !!saved(t))
   el('loginForSudo').hidden = kind !== 'sudo' || !t.prompt.login?.entry || useSaved
   el('migrationRow').hidden = !useSaved || !!t.prompt.record?.entry || !t.prompt.record
-  el('sshIdentity').textContent = identity(t)
+  const slot = vibe.visible() ? vibe.number(t) : 0
+  el('sshIdentity').textContent =
+    (slot ? 'Node ' + String(slot).padStart(2, '0') + ' · ' : '') + identity(t)
   el('challengeText').textContent = prompt
   el('verifyHost').hidden = kind !== 'confirm'
   el('secretEntry').hidden = kind === 'confirm' || useSaved
@@ -520,7 +522,12 @@ function render() {
   el('connect').textContent = active?.ws ? 'Disconnect' : active?.term ? 'Clear' : 'Connect'
   el('pty').classList.toggle('idle', !active?.term)
   if (fromGrid && active) vibe.focus(active)
-  ask(active)
+  if (vibe.visible()) {
+    const sudo = [...tabs.values()].find(
+      (t) => t.prompt?.kind === 'sudo' && t.prompt.interactive && vibe.number(t),
+    )
+    if (sudo) ask(sudo, true)
+  } else ask(active)
 }
 function addTab(row) {
   const t = { ...row, panel: document.createElement('div') }
@@ -583,6 +590,14 @@ function connect(t, resume = false, background = false) {
     if (ws !== t.ws) return
     if (typeof e.data === 'string') {
       const request = JSON.parse(e.data)
+      if (request.kind === 'clear') {
+        terminal.write('', () => terminal.reset())
+        return
+      }
+      if (request.kind === 'archiveError') {
+        warn(Error('Could not save terminal history. Check available disk space.'))
+        return
+      }
       if (request.kind === 'vibeHome') {
         if (t.folderRequest?.request === request.request) t.folderRequest.finish(request.ok)
         return
@@ -596,6 +611,7 @@ function connect(t, resume = false, background = false) {
         // Apply the boundary in xterm's write queue so replay cannot overwrite a saved path.
         terminal.write('', () => {
           live = true
+          if (t.term === terminal) terminal.scrollToBottom()
         })
         return
       }

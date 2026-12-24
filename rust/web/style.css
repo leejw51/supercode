@@ -2776,3 +2776,38 @@ body,
   pointer-events: none;
   z-index: 3;
 }
+
+#vibe .vsDisplay {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #090f16;
+}
+#vibe .vsDisplay .vsScreen {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+.vsDisplay .vsTerminal {
+  inset: 5px;
+}
+#vibeHistory {
+  flex: 1.7;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  font: var(--vs-font-size)/1.45 var(--mono);
+  color: #c2f5e6;
+  cursor: text;
+}
+#vibeHistory div + div {
+  margin-top: 5px;
+}
+#vibeHistory div:nth-child(even) {
+  color: #71c7b2;
+}

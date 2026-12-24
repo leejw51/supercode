@@ -740,12 +740,14 @@ fn Ssh() -> impl IntoView {
                     </div>
                     <button id="vibeStop" hidden=true>"Stop all"</button>
                     <button id="vibeDirection" aria-pressed="false">"↔ Horizontal"</button>
+                    <button id="vibeClear" title="Erase Master and terminal history">"CLEAR"</button>
                     <button id="vibeCloseAll">"Close all SSH sessions"</button>
                     <button id="vibeExit">"Back to SSH"</button>
                 </div>
                 <div id="vibeView" tabindex="0" aria-label="SSH sessions">
                     <div class="vsMaster">
                         <strong>"⚡ MASTER"</strong>
+                        <div id="vibeHistory" role="log" aria-label="Master history" hidden=true></div>
                         <textarea id="vibeGoal" aria-label="Master prompt" maxlength="8192"></textarea>
                         <div class="row">
                             <span id="vibeNotice"></span>
