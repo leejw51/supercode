@@ -52,7 +52,7 @@ On macOS, run these commands from the repository root.
 ```bash
 brew install capnp trunk
 rustup target add wasm32-unknown-unknown
-make -C rust install
+make install
 export PATH="$HOME/bin:$PATH"
 supercode --help
 ```
