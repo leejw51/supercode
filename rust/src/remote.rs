@@ -82,6 +82,10 @@ impl Agent {
     pub async fn run(&mut self, input: &str, images: &Images) -> Result<(bool, String)> {
         let input = input.trim();
         ensure!(
+            !crate::pty::matches(input),
+            "Use /pty as a standalone text command"
+        );
+        ensure!(
             !input.is_empty() && input.len() <= 32768,
             "invalid prompt length"
         );

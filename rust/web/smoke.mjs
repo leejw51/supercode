@@ -210,6 +210,23 @@ assert.deepEqual(JSON.parse(archived.output), [{ id: second, title: 'Parallel wo
 await post('run', { session: first, input: '/unarchive ' + second })
 assert(JSON.stringify((await post('state', { session: second })).rows).includes('session-two'))
 console.log('PASS archive, busy rejection and session restoration')
+await post('run', { session: second, input: '/pty start read value; echo received-$value' })
+await post('run', { session: first, input: '/pty read' }, 400)
+await post('run', { session: first, input: '/archive ' + second }, 400)
+await post('run', { session: second, input: '/cd ..' }, 400)
+await post('switch-session', { id: second })
+await post('run', { session: second, input: '/pty send local-only-42' })
+await post('switch-session', { id: first })
+let terminalOutput = ''
+for (let n = 0; n < 60; n++) {
+  terminalOutput = (await post('run', { session: second, input: '/pty read' })).output
+  if (terminalOutput.includes('received-local-only-42')) break
+  await new Promise((r) => setTimeout(r, 50))
+}
+assert.match(terminalOutput, /received-local-only-42/)
+await post('run', { session: second, input: '/pty stop' })
+assert(!JSON.stringify((await post('state', { session: second })).rows).includes('local-only-42'))
+console.log('PASS project PTY replay across sessions and history exclusion')
 assert(!JSON.stringify((await post('state')).rows).includes('session-two'))
 const destination = { host: 'build.example', port: 22, user: 'dev', label: 'Build' }
 await post('favorite', { ...destination, password: 'ignored-test-data' })

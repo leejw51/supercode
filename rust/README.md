@@ -667,6 +667,28 @@ Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
   merge. Review new files carefully, particularly generated build artifacts.
   A successful merge gets its own undo checkpoint.
 
+### Project terminal
+
+Use a foreground command in the interactive CLI or a server session.
+The terminal stays attached to its session while you switch tabs or
+reconnect to the same running server. It uses the project sandbox.
+
+```text
+/pty start exec python3 -i
+/pty send print(6 * 7)
+/pty resize 100 30
+/pty read
+/pty interrupt
+/pty stop
+```
+
+Read returns the last 64 KiB and running or exit status. Send appends a
+newline. Interrupt sends Ctrl+C. Stop closes the terminal. Use one terminal
+per session, up to eight per process. Stop it before switching folders,
+archiving the session or changing providers. A server restart ends the
+terminal. Terminal input and output stay out of the model transcript.
+Avoid entering secrets, as input may be echoed in the replay buffer.
+
 ### Live updates and application checks
 
 Use **Update task** during a running web coding task to send a correction.

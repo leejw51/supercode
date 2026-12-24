@@ -19,6 +19,7 @@ mod platform;
 mod probe;
 mod project;
 mod provider;
+mod pty;
 mod usage;
 use clap::Parser;
 use cli::Mode;
@@ -371,10 +372,21 @@ async fn run(mode: Mode, choice: Option<Provider>) -> Result<()> {
     let mut term = terminal::Terminal::new(input)?;
     term.welcome(local.name(), &env::current_dir()?.display().to_string());
     let mut api = None;
+    let mut terminals = pty::Terminals::default();
     while let Some((input, images)) = term.read()? {
+        if pty::matches(&input) {
+            term.answer(terminals.handle(session.id, &session.library.cwd, &input))?;
+            continue;
+        }
         if images.is_empty()
             && let Some(path) = project::cd(&input)
         {
+            if terminals.active(session.id) {
+                term.answer(Err(anyhow::anyhow!(
+                    "Use /pty stop before changing folders"
+                )))?;
+                continue;
+            }
             term.answer(
                 project::workspace_dir(&session.library.cwd, &path)
                     .inspect(|cwd| session.library.cwd = cwd.clone()),

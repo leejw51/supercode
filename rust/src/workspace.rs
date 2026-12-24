@@ -201,6 +201,7 @@ pub struct Hub {
     local_base: String,
     owner: Option<Workspace>,
     agents: HashMap<i64, Live>,
+    terminals: crate::pty::Terminals,
     pub runs: HashMap<i64, std::sync::Weak<crate::activity::Activity>>,
     pub remote_runs: HashMap<u128, std::sync::Weak<crate::activity::Activity>>,
 }
@@ -213,6 +214,7 @@ impl Hub {
             provider,
             owner: None,
             agents: HashMap::new(),
+            terminals: Default::default(),
             runs: HashMap::new(),
             remote_runs: HashMap::new(),
         };
@@ -342,6 +344,14 @@ impl Hub {
         path: Option<&str>,
     ) -> Result<Value> {
         let owner = self.owner()?.clone();
+        if let Some(id) = id
+            && path.is_some()
+        {
+            ensure!(
+                !self.terminals.active(id),
+                "Use /pty stop before changing folders"
+            );
+        }
         let original = self.base(id.unwrap_or(self.active))?;
         let base = if let Some(path) = path {
             crate::project::workspace_dir(&original, path)?
@@ -399,6 +409,10 @@ impl Hub {
             return p.save(v);
         }
         ensure!(
+            self.terminals.empty(),
+            "Stop active terminals before switching providers"
+        );
+        ensure!(
             self.agents
                 .values()
                 .all(|a| Arc::strong_count(a) == 1 && a.try_lock().is_ok()),
@@ -427,6 +441,7 @@ impl Hub {
         Ok(())
     }
     fn archive(&mut self, id: i64, archive: bool) -> Result<String> {
+        ensure!(!self.terminals.active(id), "Use /pty stop before archiving");
         ensure!(id != self.active, "Switch to a different session first");
         if let Some(agent) = self.agents.get(&id) {
             ensure!(
@@ -457,6 +472,10 @@ impl Hub {
         ))
     }
     pub fn route(&mut self, input: &str, session: i64) -> Result<Option<String>> {
+        if crate::pty::matches(input) {
+            let base = self.base(session)?;
+            return self.terminals.handle(session, &base, input).map(Some);
+        }
         if input.trim() == "/archives" {
             let rows = self
                 .owner()?
@@ -474,6 +493,10 @@ impl Hub {
             return self.archive(id, action == "/archive").map(Some);
         }
         if let Some(path) = crate::project::cd(input) {
+            ensure!(
+                !self.terminals.active(session),
+                "Use /pty stop before changing folders"
+            );
             let base = crate::project::workspace_dir(&self.base(session)?, &path)?;
             if self.attached() {
                 self.choose(Some(session), None, Some(&base))?;
