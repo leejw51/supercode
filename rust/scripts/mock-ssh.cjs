@@ -23,7 +23,7 @@ const server = new Server(
             stream.on('data', (buf) => (body += buf.toString()))
             stream.on('end', () => {
               if (
-                !body.includes("project=") &&
+                !body.includes('project=') &&
                 (body.includes('> solution.rs') || body.includes("run='make test && make'"))
               ) {
                 const test = body.includes("run='make test && make'")
@@ -44,7 +44,17 @@ const server = new Server(
                 stream.end()
                 return
               }
-              if(body.includes("run='for f in Makefile")){stream.exit(0);stream.end();return}
+              if (body.includes("run='for f in Makefile")) {
+                stream.exit(0)
+                stream.end()
+                return
+              }
+              if (body.includes("run='make'")) {
+                stream.write('MAKE-RESULT')
+                stream.exit(0)
+                stream.end()
+                return
+              }
               if (body.includes("run='inspect'")) throw Error('Phase name reached SSH')
               if (body.includes("run='pwd'") || body.includes("run='pwd && ls -la'")) {
                 stream.write('project')

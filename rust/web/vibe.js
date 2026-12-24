@@ -731,6 +731,9 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       ? '무엇을 할까요?\n각 프로젝트를 실행하고 오류가 있으면 고쳐줘'
       : 'What should the team do?\nRun each project and fix any errors'
     run.textContent = ko ? '실행 ↑' : 'Run ↑'
+    run.title = ko
+      ? '빈 입력 또는 run은 각 노드의 GUID 폴더에서 make 실행'
+      : 'An empty prompt or run executes make in each node folder'
     run.disabled = !n || busy || !$('vibeStop').hidden
   }
   goal.onfocus = () => frameNode(master)
@@ -750,19 +753,19 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault()
-      if (!e.repeat) run.click()
+      if (!e.repeat && goal.value.trim()) run.click()
     }
   }
   run.onclick = async () => {
     const targets = available(),
-      text = goal.value
-    if (busy || !text.trim() || !targets.length) return
+      text = goal.value.trim() || 'run'
+    if (busy || !targets.length) return
     busy = true
     run.disabled = true
     try {
       const { selected } = await api('vibe-start', { goal: text, targets })
       selected.forEach((id, i) => effects.start(cards.get(id), 260 + (i % 8) * 90))
-      if (text === goal.value) {
+      if (text === (goal.value.trim() || 'run')) {
         goal.value = ''
         frameNode()
       }

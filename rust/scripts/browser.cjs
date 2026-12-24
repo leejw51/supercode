@@ -801,6 +801,30 @@ const assert = require('node:assert')
       console.log('PASS Quick Start project paths, retained output on click and Master history')
       assert.equal(parallel, 4)
       assert.equal(await p.locator('.vsNode[data-phase=verified]').count(), 4)
+      const calls = phases.length
+      await p.fill('#vibeGoal', 'run')
+      await p.click('#vibeRun')
+      await p.waitForFunction(async () => {
+        const s = await api('vibe-status')
+        return (
+          !s.running &&
+          s.rows.length === 4 &&
+          s.rows.every(
+            (r) =>
+              r.preview?.command === 'make' &&
+              r.preview.output === 'MAKE-RESULT' &&
+              r.state === 'verified',
+          )
+        )
+      })
+      await p.waitForFunction(
+        () =>
+          [...document.querySelectorAll('.vsNode .xterm-rows')].filter((el) =>
+            el.textContent.includes('MAKE-RESULT'),
+          ).length === 4,
+      )
+      assert.equal(phases.length, calls)
+      console.log('PASS Master run executes only make and keeps the result on all nodes')
       // A new numbered prompt must not reuse the previous four-node batch.
       await p.fill('#vibeGoal', '01: qsort\n02: bubble sort')
       await p.click('#vibeRun')

@@ -462,6 +462,60 @@ fn planner_can_leave_unneeded_nodes_idle() {
     assert!(planned_tasks(&json!({"tasks":[null]}), 1).is_err());
 }
 
+// Execution is deterministic. Never ask a model to reinterpret a bare Run.
+fn run_only(text: &str) -> bool {
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "run"
+            | "make"
+            | "run all"
+            | "run each project"
+            | "run each projects"
+            | "run all projects"
+            | "실행"
+            | "실행해"
+            | "실행해줘"
+            | "모두 실행"
+            | "전체 실행"
+    )
+}
+
+async fn run_make(batch: &Batch, target: &Target) -> Result<()> {
+    batch.mark(&target.id, "executing", 1)?;
+    target.channel.enter_project(&target.cwd).await?;
+    let (code, output) = timeout(Duration::from_secs(120), execute(target, "make")).await??;
+    target
+        .channel
+        .transcript(&format!("$ make\n{}\nexit {code}", output.trim_end()));
+    batch.preview(&target.id,json!({"assignment":"make","command":"make","phase":"verify","step":1,"exit":code,"output":output}));
+    batch.mark(
+        &target.id,
+        if code == 0 {
+            "verified"
+        } else {
+            "review required"
+        },
+        1,
+    )
+}
+
+#[test]
+fn run_shortcut_preserves_custom_tasks() {
+    for s in ["Run", " run ", "make", "실행", "run each projects"] {
+        assert!(run_only(s));
+    }
+    for s in [
+        "",
+        "run tests",
+        "run and debug",
+        "ls",
+        "run; ls",
+        "make test",
+    ] {
+        assert!(!run_only(s));
+    }
+}
+
 async fn dispatch(
     batch: &Batch,
     targets: Vec<Target>,
@@ -478,6 +532,8 @@ async fn dispatch(
             .iter()
             .map(|t| direct.get(&t.slot).cloned())
             .collect()
+    } else if run_only(&goal) {
+        vec![Some("make".into()); targets.len()]
     } else if targets.iter().all(|t| t.quick.is_some()) {
         targets
             .iter()
@@ -513,6 +569,9 @@ async fn dispatch(
             let run = async {
                 if let Some(index) = target.quick {
                     return quick_worker(&b, &c, &target, index).await;
+                }
+                if run_only(&g) {
+                    return run_make(&b,&target).await;
                 }
                 worker(&b, &c, &target, &g, &assignment).await
             };
@@ -902,6 +961,25 @@ mod tests {
         assert_eq!(std::fs::read_to_string(folder.join("result"))?, "ok");
         assert!(!run("printf 'no' > ../outside")?);
         assert!(!folder.parent().unwrap().join("outside").exists());
+        let sibling = folder.parent().unwrap().join("other-node");
+        std::fs::create_dir(&sibling)?;
+        std::fs::write(sibling.join("private.txt"), "unchanged")?;
+        std::os::unix::fs::symlink(&sibling, folder.join("link"))?;
+        assert!(!run("cat ../other-node/private.txt")?);
+        assert!(!run("cat link/private.txt")?);
+        assert!(!run("printf no > link/private.txt")?);
+        std::fs::write(folder.join("Makefile"), "run:\n\t@printf ok > built\n")?;
+        assert!(run("make")?);
+        assert_eq!(std::fs::read_to_string(folder.join("built"))?, "ok");
+        std::fs::write(
+            folder.join("Makefile"),
+            "run:\n\t@printf no > ../other-node/private.txt\n",
+        )?;
+        assert!(!run("make")?);
+        assert_eq!(
+            std::fs::read_to_string(sibling.join("private.txt"))?,
+            "unchanged"
+        );
         Ok(())
     }
 }

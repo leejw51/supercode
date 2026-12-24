@@ -149,6 +149,8 @@ Choose **2×2** or **3×3** and select a standard SSH session to fill a grid. Th
 
 For a demo, choose an installed local Ollama model in **Setup** on the Unix Supercode server. Click **QUICK START** with four standard nodes in positions 1–4. It connects every offline non-admin session in the visible grid and waits for SSH login before dispatching to the first four. Approve host keys and passwords when prompted. The four assignments cover Rust MPSC channels, quicksort, a sliding window and binary tree insertion and inversion. Each needs Rust, Make and the isolation tools below. Each worker moves its idle Bash or Zsh terminal to its GUID directory first. On a fresh node it creates a Makefile and a Rust demo, then tests the local model's implementation with `make test && make`. If repairs stall, Quick Start identifies and tests a bundled reference implementation. Repeating Quick Start runs the existing demo in place. Other existing projects go through the regular coding loop. Look for **4/4 verified**. Click a terminal and type `make` to run the demo again. An active shell command or unfinished input can prevent a folder change. Check the terminal transcript before retrying.
 
+Type `run` in Master or click **Run** with an empty prompt to execute only `make` in every connected standard node’s GUID folder. Use `01: run` for just node 01. This shortcut does not call a model or list files. A failed build keeps the diagnostic visible.
+
 For a custom task, follow these steps.
 
 1. Connect to each trusted machine through SSH.
