@@ -183,10 +183,14 @@ still has filesystem and network access in both modes.
 
 Choose **Setup → Ollama** and pick an installed preset. **Load models**
 queries the local server. Selecting a preset does not download it.
-Run the real local editing test with an installed model using either command.
+Both local test targets default to `muse-glimmer-1.5:30b`. Set `OLLAMA_MODEL`
+to override the test model without changing the server’s saved model.
+The phonebook test starts in an empty disposable folder and checks the
+result through independent Cargo processes.
 
 ```sh
-OLLAMA_MODEL=muse-glimmer-1.5:30b make test-ollama
+make test-ollama
+make test-ollama-phonebook
 OLLAMA_MODEL=inkling-2-mini:26b-a5b-nvfp4 make test-ollama
 ```
 

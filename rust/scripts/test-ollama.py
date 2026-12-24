@@ -10,7 +10,7 @@ import tempfile
 from urllib.request import build_opener, ProxyHandler
 
 binary = Path(__file__).resolve().parents[1] / "target/debug/supercode"
-model = os.environ.get("OLLAMA_MODEL", "qwen3:1.7b")
+model = os.environ.get("OLLAMA_MODEL", "muse-glimmer-1.5:30b")
 with build_opener(ProxyHandler({})).open(
     "http://127.0.0.1:11434/api/tags", timeout=5
 ) as res:
@@ -58,7 +58,14 @@ Change subtraction to addition. Use the bash tool to edit calc.py, then a separa
         ).fetchall()
     print(model, "exit", result.returncode, "events", [k for k, _ in events])
     if result.returncode:
-        print(result.stderr.decode(errors="replace")[-420:])
+        print(
+            "Bash phase and exit codes",
+            [
+                (json.loads(v)["phase"], json.loads(v)["status"])
+                for k, v in events
+                if k == "result"
+            ],
+        )
     assert (work / "check.py").read_text() == test
     assert (work / "calc.py").read_text() != original, "No edit"
     # Never execute untrusted model code outside the assistant sandbox.

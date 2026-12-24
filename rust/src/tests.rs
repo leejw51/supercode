@@ -945,7 +945,7 @@ async fn exercise_phonebook(provider: Provider) -> Result<()> {
     let mut session = store::Session::open(dir.path().join("history"), cwd, false)?;
     let mut api = Api::connect(provider).await?;
     if provider == Provider::Ollama {
-        let model = env::var("OLLAMA_MODEL")?;
+        let model = env::var("OLLAMA_MODEL").unwrap_or_else(|_| "muse-glimmer-1.5:30b".to_owned());
         ensure!(
             matches!(
                 model.as_str(),
@@ -953,6 +953,7 @@ async fn exercise_phonebook(provider: Provider) -> Result<()> {
             ),
             "Specify an installed local test model"
         );
+        eprintln!("Local acceptance model: {model}");
         api.model = model;
     }
     let prompt = "Write a simple phonebook using Rust. Create a Cargo project here using only std. Support CLI arguments add NAME NUMBER, get NAME, remove NAME. Persist in this directory. get prints only the number or NOT_FOUND. Write and run tests.";
