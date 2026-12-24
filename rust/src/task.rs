@@ -366,6 +366,9 @@ impl Task {
             None
         }
     }
+    pub fn has_verification(&self) -> bool {
+        self.verified && self.failed_checks == 0
+    }
     pub fn used_bash(&self) -> bool {
         self.repeats > 0
     }

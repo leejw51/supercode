@@ -570,23 +570,50 @@ const assert = require('node:assert')
         return res.end(JSON.stringify({ models: [{ name: 'vibe-fixture', size: 2000000 }] }))
       let raw = ''
       for await (const chunk of req) raw += chunk
-      const item = JSON.parse(JSON.parse(raw).messages[1].content)
+      const body = JSON.parse(raw)
       let decision
-      if ('diagnostic' in item) decision = { source: '// ' + item.assignment + '\nfn main() {}' }
-      else if (item.slots)
-        decision = { tasks: item.slots.map((s, i) => (i < 2 ? 'Test node ' + s.slot : null)) }
-      else if (item.assignment === 'check routing' && item.history.length === 0)
-        decision = { phase: 'inspect', command: 'inspect' }
-      else if (item.verified && item.history.at(-1).output.includes('test passed'))
-        decision = { phase: 'done' }
-      else if (item.history.at(-1)?.output?.includes('fixture failed'))
-        decision = { phase: 'edit', command: 'make fix' }
-      else decision = { phase: 'verify', command: 'make test' }
-      if (decision.phase) phases.push(decision.phase)
+      if (req.url === '/v1/responses') {
+        const last = body.input.at(-1)?.type === 'function_call_output' ? body.input.at(-1) : null
+        const answer = (text) => ({
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text }],
+        })
+        let output
+        if (!body.tools) {
+          assert(JSON.stringify(body.input).includes('test passed'))
+          phases.push('review')
+          output = answer('DONE')
+        } else if (last?.output.includes('test passed')) {
+          output = answer('Verified the project.')
+        } else {
+          const repair = last?.output.includes('fixture failed')
+          const phase = repair ? 'edit' : 'verify'
+          phases.push(phase)
+          output = {
+            type: 'function_call',
+            name: 'bash',
+            call_id: require('node:crypto').randomUUID(),
+            arguments: JSON.stringify({
+              phase,
+              command: repair ? 'make fix' : 'make test',
+            }),
+          }
+        }
+        decision = { status: 'completed', output: [output] }
+      } else {
+        const item = JSON.parse(body.messages[1].content)
+        const plan = item.slots
+          ? {
+              tasks: item.slots.map((s, i) => (i < 2 ? 'Test node ' + s.slot : null)),
+            }
+          : { source: '// ' + item.assignment + '\nfn main() {}' }
+        decision = { message: { content: JSON.stringify(plan) } }
+      }
       parallel = Math.max(++inFlight, parallel)
       await new Promise((resolve) => setTimeout(resolve, 450))
       inFlight--
-      res.end(JSON.stringify({ message: { content: JSON.stringify(decision) } }))
+      res.end(JSON.stringify(decision))
     })
     await new Promise((resolve) => planner.listen(18850, '127.0.0.1', resolve))
     try {
@@ -621,6 +648,7 @@ const assert = require('node:assert')
       await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 16000 })
       assert.equal(phases.filter((s) => s === 'edit').length, 1)
       assert.equal(phases.filter((s) => s === 'verify').length, 3)
+      assert.equal(phases.filter((s) => s === 'review').length, 2)
       assert.equal(parallel, 2)
       if (process.env.VIBE_SCREENSHOT) {
         await p.setViewportSize({ width: 1200, height: 940 })

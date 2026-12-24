@@ -151,11 +151,13 @@ For a demo, choose an installed local Ollama model in **Setup** on the Unix Supe
 
 Type `run` in Master or click **Run** with an empty prompt to execute only `make` in every connected standard node’s GUID folder. Use `01: run` for just node 01. This shortcut does not call a model or list files. A failed build keeps the diagnostic visible.
 
+Custom Master assignments use the same coding loop as Vibe Coding. The agent plans, runs Bash, checks the result, repairs failures and reviews its answer. Vibe Shell runs those commands through SSH in the assigned node’s project. The built-in Quick Start demo and direct `run` shortcut retain their own execution paths.
+
 For a custom task, follow these steps.
 
 1. Connect to each trusted machine through SSH.
 2. Type a goal directly into the square **Master** node. It zooms in on focus. Press Esc to restore your view without sending. The planner can use the signed-in, non-admin SSH sessions in the current grid. To target specific nodes, put each assignment on its own line, such as `01: qsort` and `02: bubble sort`. Other nodes stay idle, even after Quick Start. Unnumbered lines apply to each assigned node. Each worker uses a separate remote directory under `~/.supercode/user/<account>/vibeshell/<guid>/`. The GUID directory is the project root for both regular tasks and demos. Existing legacy subfolders are left intact. Manual SSH retains the permissions of the login account. Avoid aliases for the same host or shared storage.
-3. Use **Shift+Enter** for a new line. **Enter** or **Run** authorizes autonomous edits and tests in those projects without per-command confirmation. The planner distributes assignments and manages up to 64 concurrent SSH workers with at most eight simultaneous local model requests. Workers continue through build failures until verification succeeds, the user cancels, or a repeated failure or unavailable tool blocks progress. Each command starts in the approved folder.
+3. Use **Shift+Enter** for a new line. **Enter** or **Run** authorizes autonomous edits and tests in those projects without per-command confirmation. The planner distributes assignments and manages up to 64 SSH nodes with up to eight active coding turns at once. Workers continue through build failures until verification succeeds, the user cancels, or a repeated failure or unavailable tool blocks progress. Each command starts in the approved folder.
 4. Watch the command replay, exit codes and verification states. **Stop** interrupts one worker and **Stop all** interrupts the batch. Check remote state after an interruption before retrying. Closing an SSH channel cannot guarantee that every remote process stopped.
 
 Workers reuse an authenticated OpenSSH connection through independent channels. The remote machine needs Bash and either Linux Bubblewrap or macOS sandbox-exec. Unsupported machines keep manual SSH access. Model inference stays on the server. The agent sees command output, so keep credentials outside the projects. No remote agent installation is needed.
@@ -163,6 +165,8 @@ Workers reuse an authenticated OpenSSH connection through independent channels. 
 Each account has one `vibeshell/queue.sqlite` under its workspace. The database tracks sessions, grid layout, zoom, folder bookmarks, batch IDs and state transitions. Closing the browser leaves live sessions on the backend. Standard Bash and Zsh sessions report folder changes through shell hooks. A server restart ends live connections. New standard SSH sessions and duplicates start in their own remote `~/.supercode/user/<account>/vibeshell/<guid>/` directory. Reconnecting restores the saved folder unless it was the remote home directory or an old demo directory. These reopen at the GUID root. After restart, unfinished batches require review and are never silently replayed.
 
 **History and privacy**
+
+Each node resumes its own coding session. The backend stores model messages, tool results and progress in the account’s `vibeshell/agent-history/` directory as unencrypted SQLite and JSONL records. **CLEAR** also removes these records.
 
 Master prompts, summaries and terminal output are stored locally as unencrypted text in the account database until you confirm **CLEAR**. This includes echoed commands, generated code and any secrets a program prints. Keep sensitive material out of prompts and output. Input frames, SSH authentication replies and sudo approval values are excluded. Replay restores text, not a byte-for-byte interactive screen. History grows with disk use and reload time. **CLEAR** deletes history and previous batch records across the account without removing files, folders, saved credentials or live connections. It does not clear remote shell history or backups.
 

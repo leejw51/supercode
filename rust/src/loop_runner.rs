@@ -71,12 +71,13 @@ fn advance_request(session: &mut store::Session, messages: Vec<Value>) -> Result
     session.save(start)
 }
 
-fn run_tool(
+async fn run_tool(
     call: &PendingCall,
     cwd: &str,
     task: &mut task::Task,
     screenshots: &mut images::Images,
     scratch: &tempfile::TempDir,
+    remote: Option<&mut crate::vibe::RemoteShell<'_>>,
 ) -> Result<String> {
     if let Some(error) = call.error {
         return Ok(error.into());
@@ -118,12 +119,18 @@ fn run_tool(
             .unwrap_or(120)
             .min(600)
     };
-    let (exit, mut text) = harness::agent_execute(
-        command,
-        cwd,
-        scratch,
-        Some(std::time::Duration::from_secs(seconds)),
-    )?;
+    let (status, description, mut text) = if let Some(shell) = remote {
+        let (code, text) = shell.run(phase, command, seconds).await?;
+        (Some(code), format!("exit status: {code}"), text)
+    } else {
+        let (exit, text) = harness::agent_execute(
+            command,
+            cwd,
+            scratch,
+            Some(std::time::Duration::from_secs(seconds)),
+        )?;
+        (exit.code(), exit.to_string(), text)
+    };
     if shot.symlink_metadata().is_ok_and(|m| m.is_file()) {
         match images::read(&shot) {
             Ok(data) => {
@@ -139,17 +146,17 @@ fn run_tool(
 
     journal::record(
         "result",
-        json!({"call":call.id,"phase":phase,"status":exit.code(),"cancelled":activity::cancelled(),"tail":&text[text.ceil_char_boundary(text.len().saturating_sub(1024))..]}),
+        json!({"call":call.id,"phase":phase,"status":status,"cancelled":activity::cancelled(),"tail":&text[text.ceil_char_boundary(text.len().saturating_sub(1024))..]}),
     )?;
-    phase_event.status(exit.code().unwrap_or(-1));
+    phase_event.status(status.unwrap_or(-1));
     task.result(
         &call.id,
         phase,
-        exit.success(),
+        status == Some(0),
         &text,
         screenshots.len() > before,
     );
-    Ok(format!("{exit}\n{text}"))
+    Ok(format!("{description}\n{text}"))
 }
 
 fn final_answer(response: &[Value]) -> Result<(String, bool)> {
@@ -173,7 +180,29 @@ impl Api {
         prompt: &str,
         images: &images::Images,
     ) -> Result<String> {
-        if task::is_followup(prompt) && journal::Journal::pending_parallel(session)? {
+        Box::pin(self.turn_with_shell(session, prompt, images, None)).await
+    }
+
+    pub(crate) async fn turn_with_shell(
+        &self,
+        session: &mut store::Session,
+        prompt: &str,
+        images: &images::Images,
+        shell: Option<&mut crate::vibe::RemoteShell<'_>>,
+    ) -> Result<String> {
+        if shell.is_some() {
+            ensure!(
+                !matches!(
+                    prompt.split_whitespace().next(),
+                    Some("/parallel" | "/advisor")
+                ),
+                "Local worktrees and cloud advisors are unavailable over SSH"
+            );
+        }
+        if shell.is_none()
+            && task::is_followup(prompt)
+            && journal::Journal::pending_parallel(session)?
+        {
             ensure!(images.is_empty(), "Parallel tasks accept text only");
             return self.parallel(session, "resume").await;
         }
@@ -217,7 +246,7 @@ impl Api {
         journal::CURRENT
             .scope(
                 log,
-                self.drive_loop(session, prompt, images, recovery, objective),
+                Box::pin(self.drive_loop(session, prompt, images, recovery, objective, shell)),
             )
             .await
     }
@@ -229,7 +258,9 @@ impl Api {
         images: &images::Images,
         recovery: Option<String>,
         objective: Option<String>,
+        mut remote: Option<&mut crate::vibe::RemoteShell<'_>>,
     ) -> Result<String> {
+        let local = remote.is_none();
         let mode = project::mode(prompt);
         let cwd = session.library.cwd.clone();
 
@@ -257,16 +288,25 @@ impl Api {
         if recovery.is_some() {
             activity::show("📂 Resuming saved work · checking the files");
         }
-        let snapshot = project::snapshot(prompt, &cwd)?;
-        let mut guidance = project::instructions(cwd.as_ref())?;
-        guidance.push_str(&project::selected(cwd.as_ref(), prompt)?);
-
-        let mut advice = if let Some(request) = prompt.trim().strip_prefix("/advisor ") {
+        let (snapshot, guidance) = if local {
+            let mut guidance = project::instructions(cwd.as_ref())?;
+            guidance.push_str(&project::selected(cwd.as_ref(), prompt)?);
+            (project::snapshot(prompt, &cwd)?, guidance)
+        } else {
+            (
+                String::new(),
+                String::from(
+                    "Bash is connected by SSH to the current project. Stay in this directory. No sudo, secrets or host tools. Inspect the remote files with Bash. Modify the existing project in place. A bare programming task means implement it. For a new program replace the old demo entry point, preserve unrelated files and verify that make prints only the requested result. Run make test and make unless instructed otherwise.",
+                ),
+            )
+        };
+        let mut advice = if local && let Some(request) = prompt.trim().strip_prefix("/advisor ") {
             Some(crate::advisor::consult(request.trim(), false).await?)
         } else {
             None
         };
-        let mut may_advise = advice.is_none()
+        let mut may_advise = local
+            && advice.is_none()
             && self.provider == crate::Provider::Ollama
             && mode.is_none()
             && journal::PARENT.try_with(|_| ()).is_err();
@@ -302,8 +342,14 @@ impl Api {
             ensure!(!activity::cancelled(), "Cancelled");
             match phase {
                 LoopPhase::Done(answer) => {
+                    if !local && !task.has_verification() {
+                        task.blocked = true;
+                    }
                     journal::CURRENT
                         .with(|j| j.finish(if task.blocked { "paused" } else { "done" }))?;
+                    if !local {
+                        ensure!(!task.blocked, "Remote task unverified: {answer}");
+                    }
                     return Ok(answer);
                 }
                 LoopPhase::StartStep => {
@@ -376,7 +422,8 @@ impl Api {
                         "tools":[{"type":"function","name":"bash","description":"Execute a noninteractive Bash script. Returns status and a 32 KiB preview. Use the returned log path for more detail within this turn.",
                         "strict":true,"parameters":{"type":"object","properties":{"timeout_seconds":{"type":["integer","null"],"description":"Use null for 120s default. Inspect always takes at most 10s. Other commands may request up to 600s."},"command":{"type":"string"},"summary":{"type":"string","description":"Brief action shown to the user in their language. No commands, paths or secrets."},"remaining":{"type":"array","items":{"type":"string"},"description":"Optional planning notes for remaining requested work. Use [] when unnecessary."},"phase":{"type":"string","enum":["inspect","edit","artwork","debug","verify","playtest"],"description":"Separate changes from tests. artwork creates or integrates visual assets. verify runs tests. playtest executes a game and exercises controls."}},"required":["command","phase","summary","remaining","timeout_seconds"],"additionalProperties":false}}]
                     });
-                    if !task.used_bash()
+                    if local
+                        && !task.used_bash()
                         && std::fs::read_dir(&cwd).is_ok_and(|mut dir| dir.next().is_none())
                     {
                         body["instructions"] = json!(format!(
@@ -401,6 +448,9 @@ impl Api {
                     activity::show("🧭 Planning the next step");
                     journal::record("planning", json!({"history":session.items.len()}))?;
 
+                    if let Some(shell) = remote.as_deref() {
+                        shell.thinking()?;
+                    }
                     let mut data = self.complete(body).await?;
                     if journal::stale(revision, false)? {
                         activity::show("📩 Updating the plan with your instructions");
@@ -442,7 +492,7 @@ impl Api {
                         if journal::stale(revision, true)? {
                             continue;
                         }
-                        if refused && objective.is_some() {
+                        if refused && (objective.is_some() || !local) {
                             task.blocked = true;
                         }
                         advance_request(session, response)?;
@@ -460,7 +510,7 @@ impl Api {
                         .calls
                         .iter()
                         .any(|c| matches!(c.input["phase"].as_str(), Some("edit" | "artwork")));
-                    let checkpoint = if edits {
+                    let checkpoint = if local && edits {
                         crate::checkpoint::Repo::open(session)
                             .and_then(|repo| {
                                 repo.map(|r| r.capture().map(|tree| (r, tree))).transpose()
@@ -495,7 +545,17 @@ impl Api {
                                 continue;
                             }
                         }
-                        results.push(run_tool(call, &cwd, &mut task, &mut screenshots, &scratch)?);
+                        results.push(
+                            run_tool(
+                                call,
+                                &cwd,
+                                &mut task,
+                                &mut screenshots,
+                                &scratch,
+                                remote.as_deref_mut(),
+                            )
+                            .await?,
+                        );
                     }
                     if step.calls.iter().all(|call| {
                         call.input["command"]
@@ -616,7 +676,10 @@ impl Api {
         let images = vec![];
         let result = activity::worker(
             number,
-            journal::CURRENT.scope(log, self.drive_loop(s, prompt, &images, None, None)),
+            journal::CURRENT.scope(
+                log,
+                Box::pin(self.drive_loop(s, prompt, &images, None, None, None)),
+            ),
         )
         .await;
         let (failed, report, proposal) = match result {
