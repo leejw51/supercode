@@ -1,5 +1,4 @@
-//! Adapted from opencode-ai/src/loop_runner.rs, OpenCode c16e89ba4d.
-//! Copyright (c) 2025 opencode, MIT (../web/OPENCODE-LICENSE.txt).
+//! Adapted agent loop. See the MIT notice in web/AGENT-LICENSE.txt.
 //! Supercode buffers each response in Api::complete. SQLite owns the
 //! transcript, so advance_request persists a step before rebuilding context.
 use crate::{Api, activity, audit, harness, images, journal, project, store, task};

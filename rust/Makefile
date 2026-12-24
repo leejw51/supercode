@@ -80,7 +80,7 @@ package-bundle:
 	mkdir -p dist
 	ditto -c -k --norsrc --keepParent "$(APP)" dist/$(APP_ARCHIVE)
 	cp $(BUNDLE)/dmg/Supercode_*.dmg dist/Supercode.dmg
-	COPYFILE_DISABLE=1 tar -czf "$(CURDIR)/dist/$(CLI_ARCHIVE)" -C "$(APP)/Contents/MacOS" supercode -C "$(CURDIR)" LICENSE README.md -C "$(CURDIR)/web" OPENCODE-LICENSE.txt
+	COPYFILE_DISABLE=1 tar -czf "$(CURDIR)/dist/$(CLI_ARCHIVE)" -C "$(APP)/Contents/MacOS" supercode -C "$(CURDIR)" LICENSE README.md -C "$(CURDIR)/web" AGENT-LICENSE.txt
 	cd dist && shasum -a 256 $(APP_ARCHIVE) Supercode.dmg $(CLI_ARCHIVE) > SHA256SUMS
 else
 package: export RUSTFLAGS += --remap-path-prefix=$(HOME)=/builder

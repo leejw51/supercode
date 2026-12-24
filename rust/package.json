@@ -1,7 +1,7 @@
 {
   "type": "module",
   "private": true,
-  "license": "Apache-2.0",
+  "license": "MIT",
   "scripts": {
     "format": "prettier --plugin=prettier-plugin-sh --write --single-quote --no-semi --print-width 100 'web/*.{js,mjs,css,html}' '!web/*.bundle.*' 'scripts/*.{cjs,mjs,sh}' certs.sh",
     "build": "esbuild web/signer.js web/terminal.js web/ui.js web/sparks.js --bundle --minify --outdir=web --entry-names=[name].bundle"

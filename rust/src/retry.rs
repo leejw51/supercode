@@ -1,5 +1,4 @@
-// Rust port of opencode c16e89ba4d packages/core/src/model-retry.ts
-// and session/runner/retry.ts. MIT, see web/OPENCODE-LICENSE.txt.
+// Adapted retry policy. See the MIT notice in web/AGENT-LICENSE.txt.
 // Only the provider request is replayed. Bash is outside the retry boundary.
 use crate::{activity, audit};
 use anyhow::{Context, Result};

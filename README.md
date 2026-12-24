@@ -168,6 +168,6 @@ Pushing a version tag such as `v0.1.0` on a commit reachable from `main` starts 
 
 ## License
 
-Copyright 2026 Supercode contributors. Supercode is licensed under the [Apache License, Version 2.0](LICENSE).
+Copyright 2026 Supercode contributors. Supercode is licensed under the [MIT License](LICENSE).
 
-Bundled third-party components retain their own licenses. The agent loop and retry policy adapt [OpenCode](https://github.com/anomalyco/opencode) in Rust under its [MIT license](rust/web/OPENCODE-LICENSE.txt). See the notices for [xterm.js](rust/web/XTERM-LICENSE.txt), [Motion and Three.js](rust/web/MOTION-THREE-LICENSE.txt), and [fonts](rust/web/fonts/CREDITS.txt).
+Bundled third-party components retain their own licenses. The [agent runtime notice](rust/web/AGENT-LICENSE.txt) covers adapted code. See the notices for [xterm.js](rust/web/XTERM-LICENSE.txt), [Motion and Three.js](rust/web/MOTION-THREE-LICENSE.txt), and [fonts](rust/web/fonts/CREDITS.txt).

@@ -576,7 +576,7 @@ pub async fn context(api: &Api, items: &mut Vec<Value>) -> Result<Vec<Value>> {
     Ok(harness::context(&rows))
 }
 
-// OpenCode f75967e54b, session/runner/step.ts and compaction.ts (MIT).
+// Adapted context compaction. See web/AGENT-LICENSE.txt.
 // Retry only inference after a rejected request. Flatten prior tool exchanges
 // as evidence so no orphaned IDs or partial executable calls go on the wire.
 pub fn short_context(items: &[Value]) -> Result<Vec<Value>> {

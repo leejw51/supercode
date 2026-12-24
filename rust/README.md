@@ -623,7 +623,7 @@ The console components live in `frontend/src`. Trunk compiles them to WebAssembl
 
 ## License
 
-Supercode is licensed under the [Apache License, Version 2.0](LICENSE).
+Supercode is licensed under the [MIT License](LICENSE).
 Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
 [Motion and Three.js](web/MOTION-THREE-LICENSE.txt) retain their own licenses.
 

@@ -1,4 +1,4 @@
-// Private Git trees, inspired by OpenCode's snapshot.ts (MIT).
+// Private Git trees for reversible edits. See web/AGENT-LICENSE.txt.
 // The project index and refs are never targets of a snapshot operation.
 use crate::store::Session;
 use anyhow::{Context, Result, ensure};
