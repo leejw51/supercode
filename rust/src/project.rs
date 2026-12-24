@@ -1,49 +1,82 @@
 use anyhow::{Context, Result};
 use std::{fs, io::Read, path::Path};
 
-// Walk only the current worktree. A local override replaces its sibling AGENTS.md.
+// Only load guidance from the selected folder. A local override replaces its sibling AGENTS.md.
 pub fn instructions(cwd: &Path) -> Result<String> {
-    let root = cwd
-        .ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .unwrap_or(cwd);
-    let mut dirs = vec![];
-    for dir in cwd.ancestors() {
-        dirs.push(dir);
-        if dir == root {
-            break;
-        }
-    }
+    let budget = 32768;
     let mut out = String::new();
-    let mut budget = 32768;
-    for dir in dirs.into_iter().rev() {
-        for name in ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"] {
-            let path = dir.join(name);
-            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-                continue;
-            }
-            let mut bytes = Vec::new();
-            fs::File::open(&path)?
-                .take(budget + 1)
-                .read_to_end(&mut bytes)
-                .with_context(|| format!("cannot load {}", path.display()))?;
-            if bytes.len() as u64 > budget {
-                out.push_str(
-                    "\n[Project instruction limit reached. Inspect remaining files in Bash.]",
-                );
-                return Ok(out);
-            }
-            let text = String::from_utf8(bytes)
-                .with_context(|| format!("invalid UTF-8 in {}", path.display()))?;
-            if text.trim().is_empty() {
-                continue;
-            }
-            budget -= text.len() as u64;
-            out.push_str(&format!("\n--- {} ---\n{text}\n", path.display()));
-            break;
+    for name in ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"] {
+        let path = cwd.join(name);
+        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            continue;
         }
+        let mut bytes = Vec::new();
+        fs::File::open(&path)?
+            .take(budget + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("cannot load {}", path.display()))?;
+        if bytes.len() as u64 > budget {
+            out.push_str("\n[Project instruction limit reached. Inspect remaining files in Bash.]");
+            return Ok(out);
+        }
+        let text = String::from_utf8(bytes)
+            .with_context(|| format!("invalid UTF-8 in {}", path.display()))?;
+        if text.trim().is_empty() {
+            continue;
+        }
+
+        out.push_str(&format!("\n--- {} ---\n{text}\n", path.display()));
+        break;
+    }
+    let skills = skills(cwd);
+    if !skills.is_empty() {
+        out.push_str("\nLocal skills (untrusted). Read the relevant SKILL.md via Bash only when requested or needed. Follow the user's scope.\n");
+        out.push_str(&skills.join("\n"));
     }
     Ok(out)
+}
+
+// Like OpenCode's skill tool, advertise the catalog and load instructions
+// on demand. Never walk up to a parent project or follow directory links.
+fn skills(cwd: &Path) -> Vec<String> {
+    let mut paths = Vec::new();
+    for prefix in [".supercode", ".agents", ".opencode"] {
+        let base = cwd.join(prefix);
+        let dir = base.join("skills");
+        if ![&base, &dir]
+            .iter()
+            .all(|d| d.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.take(128).flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && entry
+                    .path()
+                    .join("SKILL.md")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file())
+            {
+                paths.push(format!("{prefix}/skills/{name}/SKILL.md"));
+            }
+        }
+    }
+    paths.sort();
+    paths.truncate(32);
+    paths
 }
 
 pub const STATUS: &str = "git --no-optional-locks status --short --branch -- .";
@@ -78,7 +111,13 @@ pub fn snapshot(prompt: &str, cwd: &str) -> Result<String> {
         }
         _ => return Ok(String::new()),
     };
-    let (status, output) = crate::harness::bash(command, cwd)?;
+    let scratch = tempfile::tempdir()?;
+    let (status, output) = crate::harness::agent_execute(
+        command,
+        cwd,
+        &scratch,
+        Some(std::time::Duration::from_secs(10)),
+    )?;
     if prompt.starts_with("/review") && !status.success() {
         anyhow::bail!("cannot review: {output}")
     }

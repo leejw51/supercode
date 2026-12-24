@@ -15,7 +15,12 @@ import time
 binary = Path("target/debug/supercode").resolve()
 
 
-def prompt(args, key):
+def controlling_pty():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+def prompt(args, key, active=False):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 95, 0, 0))
     before = termios.tcgetattr(slave)
@@ -24,6 +29,7 @@ def prompt(args, key):
         stdin=slave,
         stdout=slave if args else subprocess.PIPE,
         stderr=slave,
+        preexec_fn=controlling_pty if active else None,
     )
     try:
         data = b""
@@ -35,7 +41,7 @@ def prompt(args, key):
                     os.write(master, b"\x1b[8;1R")
                 data += chunk
         assert b"Ctrl+V" in data, data[-200:]
-        if not args:
+        if not args and not active:
             os.write(master, b"!echo ac\x1b[D")
             remote = subprocess.check_output(
                 [binary, "client", "!echo remote"], timeout=5
@@ -50,6 +56,43 @@ def prompt(args, key):
                 if select.select([master], [], [], 0.1)[0]:
                     data += os.read(master, 65536)
             assert b"Ctrl+V" in data
+        if active:
+            # Send real keystrokes through the controlling PTY during a foreground job.
+            marker = Path("active-child")
+            marker.unlink(missing_ok=True)
+            os.write(master, b"!echo $$ >active-child; exec sleep 30\r")
+            end = time.monotonic() + 6
+            while time.monotonic() < end and not (
+                marker.exists() and marker.stat().st_size
+            ):
+                if select.select([master], [], [], 0.05)[0]:
+                    os.read(master, 65536)
+            child = int(marker.read_text())
+            os.write(master, key)
+            data = b""
+            end = time.monotonic() + 6
+            while time.monotonic() < end and (
+                b"Cancelled" not in data
+                or b"Ctrl+V" not in data.split(b"Cancelled")[-1]
+            ):
+                if select.select([master], [], [], 0.05)[0]:
+                    chunk = os.read(master, 65536)
+                    if b"\x1b[6n" in chunk:
+                        os.write(master, b"\x1b[8;1R")
+                    data += chunk
+            assert b"Cancelled" in data and b"Ctrl+V" in data.split(b"Cancelled")[-1], (
+                args,
+                data[-200:],
+            )
+            assert proc.poll() is None
+            for _ in range(150):
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
+            else:
+                raise AssertionError(("cancelled command still running", args))
         os.write(master, b"unsent draft" + key)
         # Keep reading redraws so a full PTY cannot block terminal cleanup.
         end = time.monotonic() + 10
@@ -59,7 +102,8 @@ def prompt(args, key):
                 if b"\x1b[6n" in data:
                     os.write(master, b"\x1b[8;1R")
         assert proc.wait(timeout=1) == 0
-        assert termios.tcgetattr(slave) == before
+        if not active:
+            assert termios.tcgetattr(slave) == before
         if not args:
             assert proc.stdout.read().strip() == b""
     finally:
@@ -104,7 +148,9 @@ with tempfile.TemporaryDirectory() as home:
     os.environ.pop("SUPERCODE_TLS", None)
     for key, sig in [(b"\x03", signal.SIGINT), (b"\x1a", signal.SIGTSTP)]:
         prompt([], key)
+        prompt([], key, active=True)
         prompt(["run"], key)
+        prompt(["run"], key, active=True)
         running_command(sig)
         server = subprocess.Popen([binary], stderr=subprocess.PIPE)
         try:
@@ -114,6 +160,7 @@ with tempfile.TemporaryDirectory() as home:
                 if b"TCP web" in line:
                     break
             prompt(["client"], key)
+            prompt(["client"], key, active=True)
             assert server.poll() is None
             server.send_signal(sig)
             assert server.wait(timeout=4) == 0

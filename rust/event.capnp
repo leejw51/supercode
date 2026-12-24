@@ -12,4 +12,5 @@ struct Reply {
   output @0 :Text;
   success @1 :Bool;
   cwd @2 :Text;
+  usage @3 :Text;
 }

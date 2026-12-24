@@ -416,6 +416,22 @@ article img {
   font-size: 16px;
   letter-spacing: -0.3px;
 }
+#taskUsage {
+  margin-top: 18px;
+  display: grid;
+  gap: 6px;
+  font: 13px/1.5 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#taskTokens {
+  color: var(--mint);
+  font: 600 clamp(20px, 3vw, 30px) var(--ui, system-ui);
+  font-variant-numeric: tabular-nums;
+}
+#taskUsage :empty {
+  display: none;
+}
 #metrics,
 .panels,
 #filters {
@@ -2210,4 +2226,52 @@ body,
   #ssh.expanded :is(#forget, #forgetAdmin) {
     display: none;
   }
+}
+
+#taskProgress {
+  display: none;
+  height: 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--mint) 14%, transparent);
+}
+.composer:has(#send:disabled) #taskProgress {
+  display: block;
+}
+#taskProgress::after {
+  content: '';
+  display: block;
+  width: 35%;
+  height: 100%;
+  background: linear-gradient(90deg, #428bff, var(--mint), #a870ff);
+  animation: taskSweep 1.3s ease-in-out infinite alternate;
+}
+@keyframes taskSweep {
+  to {
+    transform: translateX(186%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #taskProgress::after,
+  #send:disabled {
+    animation: none;
+  }
+}
+
+#taskControls {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.composer:has(#send:disabled) #taskControls {
+  display: flex;
+}
+#taskStatus {
+  flex: 1;
+  color: var(--mint);
+  overflow-wrap: anywhere;
+}
+#cancelTask {
+  padding: 5px 12px;
 }

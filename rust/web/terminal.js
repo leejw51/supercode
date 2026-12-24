@@ -745,7 +745,7 @@ el('askAssist').onclick = async () => {
       question: el('question').value,
       selection: el('excerpt').value,
     })
-    el('advice').textContent = data.answer
+    el('advice').textContent = [data.answer, data.usage].filter(Boolean).join('\n\n')
   } catch (e) {
     el('advice').textContent = e.message
   } finally {

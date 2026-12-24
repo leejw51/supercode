@@ -59,3 +59,72 @@ pub fn bash() -> Command {
         cmd
     }
 }
+
+// Model-generated scripts have a separate execution path from explicit ! commands.
+pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        let rustup = std::env::var_os("RUSTUP_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|p| p.join(".rustup")))
+            .unwrap_or_else(|| scratch.to_owned());
+        for (name, path) in [
+            ("WORK", Path::new(cwd).canonicalize()?),
+            ("TMP", scratch.canonicalize()?),
+            ("RUST", rustup.clone()),
+        ] {
+            cmd.arg("-D").arg(format!("{name}={}", path.display()));
+        }
+        cmd.args([
+            "-p",
+            include_str!("agent.sb"),
+            "/bin/bash",
+            "--noprofile",
+            "--norc",
+        ]);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        cmd.env_clear()
+            .env("PATH", path)
+            .env("HOME", scratch)
+            .env("TMPDIR", scratch)
+            .env("RUSTUP_HOME", rustup)
+            .env("LANG", "en_US.UTF-8");
+        // Use the toolchain directly. xcrun writes caches outside TMPDIR.
+        for (bin, sdk) in [
+            (
+                "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+                "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+            ),
+            (
+                "/Library/Developer/CommandLineTools/usr/bin",
+                "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+            ),
+        ] {
+            if Path::new(bin).join("cc").exists() && Path::new(sdk).exists() {
+                cmd.env(
+                    "PATH",
+                    format!(
+                        "{bin}:/Applications/Xcode.app/Contents/Developer/usr/bin:{}",
+                        std::env::var("PATH").unwrap_or_default()
+                    ),
+                )
+                .env("SDKROOT", sdk);
+                break;
+            }
+        }
+        cmd
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut cmd = {
+        let _ = scratch;
+        bash()
+    };
+    cmd.env(
+        "GIT_CEILING_DIRECTORIES",
+        Path::new(cwd).parent().unwrap_or(Path::new(cwd)),
+    )
+    .env_remove("BASH_ENV")
+    .env_remove("ENV");
+    Ok(cmd)
+}

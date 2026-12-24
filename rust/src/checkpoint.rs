@@ -1,0 +1,246 @@
+// Private Git trees, inspired by OpenCode's snapshot.ts (MIT).
+// The project index and refs are never targets of a snapshot operation.
+use crate::store::Session;
+use anyhow::{Context, Result, ensure};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+pub struct Repo {
+    cwd: PathBuf,
+    dir: PathBuf,
+    index: tempfile::TempDir,
+}
+
+fn git(cwd: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(cwd)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "core.fsmonitor=false", "-c", "core.autocrlf=false"]);
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", root);
+    }
+    cmd
+}
+
+fn output(cmd: &mut Command) -> Result<Vec<u8>> {
+    let result = cmd.stdin(Stdio::null()).output()?;
+    ensure!(result.status.success(), "Git checkpoint command failed");
+    Ok(result.stdout)
+}
+
+impl Repo {
+    pub fn open(session: &Session) -> Result<Option<Self>> {
+        let cwd = Path::new(&session.library.cwd);
+        if !cwd
+            .join(".git")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+        {
+            return Ok(None);
+        }
+        let canonical = cwd.canonicalize()?;
+        let cwd = canonical.as_path();
+        let base = Path::new(session.library.db.path().context("missing database")?)
+            .parent()
+            .context("missing database folder")?;
+        let dir = base.join("checkpoints").join(session.id.to_string());
+        ensure!(!dir.starts_with(cwd), "checkpoint storage inside project");
+        crate::platform::private_dir(&dir)?;
+        if !dir.join("HEAD").exists() {
+            output(git(&dir).args(["init", "--bare", "--quiet", "--template="]))?;
+        }
+        Ok(Some(Self {
+            cwd: cwd.into(),
+            dir,
+            index: tempfile::tempdir()?,
+        }))
+    }
+    fn cmd(&self) -> Command {
+        let mut cmd = git(&self.cwd);
+        cmd.env("GIT_DIR", &self.dir)
+            .env("GIT_WORK_TREE", &self.cwd)
+            .env("GIT_INDEX_FILE", self.index.path().join("index"));
+        cmd
+    }
+    pub fn capture(&self) -> Result<String> {
+        // Ask the working repository only for names. Exclude ignored files,
+        // nested repositories, special files and common credential names.
+        let names = output(git(&self.cwd).args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+        ]))?;
+        let mut paths = Vec::new();
+        let mut total = 0;
+        for raw in names.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+            let name = std::str::from_utf8(raw)?;
+            if name.to_ascii_lowercase().split('/').any(|s| {
+                s.starts_with(".env")
+                    || s.starts_with("id_rsa")
+                    || s.starts_with("id_ed25519")
+                    || matches!(
+                        s,
+                        ".git"
+                            | ".ssh"
+                            | ".aws"
+                            | ".supercode"
+                            | "target"
+                            | "node_modules"
+                            | ".venv"
+                            | ".npmrc"
+                            | ".netrc"
+                    )
+                    || [
+                        "secret",
+                        "mnemonic",
+                        "private_key",
+                        "privatekey",
+                        "credentials",
+                        ".pem",
+                        ".key",
+                        ".p12",
+                    ]
+                    .iter()
+                    .any(|v| s.contains(v))
+            }) {
+                continue;
+            }
+            let path = self.cwd.join(name);
+            let Ok(metadata) = path.symlink_metadata() else {
+                continue;
+            };
+            if !metadata.is_file()
+                || metadata.len() > 8 * 1024 * 1024
+                || path.canonicalize()? != path
+            {
+                continue;
+            }
+            total += metadata.len();
+            ensure!(total <= 128 * 1024 * 1024, "checkpoint exceeds 128 MiB");
+            paths.extend_from_slice(raw);
+            paths.push(0);
+        }
+        output(self.cmd().args(["read-tree", "--empty"]))?;
+        let mut child = self
+            .cmd()
+            .args(["update-index", "--add", "-z", "--stdin"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let written = child.stdin.take().unwrap().write_all(&paths);
+        let status = child.wait()?;
+        written?;
+        ensure!(status.success(), "checkpoint index failed");
+        Ok(String::from_utf8(output(self.cmd().arg("write-tree"))?)?
+            .trim()
+            .to_owned())
+    }
+    pub fn save(&self, s: &Session, before: &str) -> Result<()> {
+        let after = self.capture()?;
+        if before == after {
+            return Ok(());
+        }
+        let id = uuid::Uuid::from_u128(rand::random());
+        for (side, hash) in [("before", before), ("after", &after)] {
+            output(
+                self.cmd()
+                    .args(["update-ref", &format!("refs/tasks/{id}/{side}"), hash]),
+            )?;
+        }
+        s.library.db.execute("INSERT INTO agent_progress(session,cwd,goal,kind,detail) SELECT session,cwd,goal,'git',?3 FROM agent_progress WHERE session=?1 AND cwd=?2 ORDER BY id DESC LIMIT 1",rusqlite::params![s.id,s.library.cwd,id.to_string()])?;
+        crate::activity::show(format!("💾 Saved checkpoint {id}"));
+        Ok(())
+    }
+}
+
+pub fn local(s: &Session, input: &str) -> Option<Result<String>> {
+    match input.trim() {
+        cmd @ ("/goal" | "/goal status" | "/goal clear" | "/goal pause") => {
+            Some(crate::journal::goal_command(s, cmd))
+        }
+        "/todo" | "/progress" => Some(crate::journal::progress(s)),
+        "/checkpoints" => Some(restore(s, input.trim())),
+        cmd if matches!(cmd.split_whitespace().next(), Some("/undo" | "/redo")) => {
+            Some(restore(s, cmd))
+        }
+        _ => None,
+    }
+}
+
+fn restore(s: &Session, action: &str) -> Result<String> {
+    let mut query=s.library.db.prepare("SELECT detail FROM agent_progress WHERE session=? AND cwd=? AND kind='git' ORDER BY id DESC LIMIT 10")?;
+    let ids = query
+        .query_map(rusqlite::params![s.id, s.library.cwd], |r| {
+            r.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let Some(id) = ids.first() else {
+        return Ok("No Git checkpoints in this session.".into());
+    };
+    if action == "/checkpoints" {
+        return Ok(format!("Latest first\n{}", ids.join("\n")));
+    }
+    let repo = Repo::open(s)?.context("Open the original Git project root")?;
+    let mut parts = action.split_whitespace();
+    let action = parts.next().context("missing command")?;
+    let selected = parts.next().unwrap_or(id);
+    ensure!(
+        parts.next().is_none() && ids.iter().any(|s| s == selected),
+        "Choose an ID from /checkpoints"
+    );
+    let id = uuid::Uuid::parse_str(selected)?;
+    let read = |side: &str| -> Result<String> {
+        Ok(String::from_utf8(output(repo.cmd().args([
+            "rev-parse",
+            "--verify",
+            &format!("refs/tasks/{id}/{side}"),
+        ]))?)?
+        .trim()
+        .to_owned())
+    };
+    let (from, to) = if action == "/undo" {
+        (read("after")?, read("before")?)
+    } else {
+        (read("before")?, read("after")?)
+    };
+    ensure!(
+        repo.capture()? == from,
+        "Files differ from the checkpoint. No files restored."
+    );
+    let patch = output(repo.cmd().args([
+        "diff",
+        "--binary",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        &from,
+        &to,
+        "--",
+    ]))?;
+    let mut file = tempfile::NamedTempFile::new()?;
+    file.write_all(&patch)?;
+    for check in [true, false] {
+        let mut apply = repo.cmd();
+        apply.args(["apply", "--whitespace=nowarn"]);
+        if check {
+            apply.arg("--check");
+        }
+        output(apply.arg(file.path()))?;
+    }
+    Ok(format!("Restored {action} · {id}"))
+}

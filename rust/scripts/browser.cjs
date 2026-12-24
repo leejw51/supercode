@@ -5,7 +5,10 @@ const assert = require('node:assert')
   const browser =
     process.env.BROWSER_CHANNEL === 'webkit'
       ? await require('playwright').webkit.launch()
-      : await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome', headless: true })
+      : await chromium.launch({
+          channel: process.env.BROWSER_CHANNEL || 'chrome',
+          headless: true,
+        })
   try {
     const ctx = await browser.newContext({
       ignoreHTTPSErrors: true,
@@ -84,6 +87,10 @@ const assert = require('node:assert')
       await p.selectOption('#webFont', 'Nanum Gothic')
       await p.click('#webSave')
       await p.click('#providers button:has-text("Ollama")')
+      for (const model of ['muse-glimmer-1.5:30b', 'inkling-2-mini:26b-a5b-nvfp4']) {
+        await p.selectOption('#localPreset', model)
+        assert.equal(await p.inputValue('#model'), model)
+      }
       await p.route('**/api', (route) =>
         route.request().postDataJSON().action === 'models'
           ? route.fulfill({ json: { models: ['qwen3:1.7b', 'test-model'] } })
@@ -106,6 +113,28 @@ const assert = require('node:assert')
       assert((await p.inputValue('#noteTags')).includes('#한글'))
       await p.click('#overview')
       await p.waitForSelector('#metrics .metric')
+      await p.waitForSelector('#taskTokens:text("No token usage reported")')
+      let calls = 0
+      await p.route('**/api', (route) => {
+        if (route.request().postDataJSON().action !== 'task-usage') return route.continue()
+        calls++
+        return route.fulfill({
+          json: {
+            calls,
+            tokens: calls * 90,
+            input: calls * 80,
+            output: calls * 10,
+            cost: 'USD 0.10 · KRW 130 · HKD 0.78',
+          },
+        })
+      })
+      await p.click('#reloadStats')
+      await p.waitForSelector('#taskTokens:text("90 tokens")')
+      await p.waitForSelector('#taskTokens:text("180 tokens")')
+      assert.match(await p.textContent('#taskBreakdown'), /160 input · 20 output · 2 API calls/)
+      assert.match(await p.textContent('#taskCost'), /USD.*KRW.*HKD/)
+      await p.unroute('**/api')
+      console.log('PASS dashboard token updates')
       await p.click('#records')
       await p.waitForSelector('#hits button')
       await p.click('#album')
@@ -264,7 +293,11 @@ const assert = require('node:assert')
       for (const value of ['ㅎ', '하', '항', '하', '하이', '하이']) {
         el.value = prefix + value
         el.dispatchEvent(
-          new InputEvent('input', { inputType: 'insertText', data: value.at(-1), bubbles: true }),
+          new InputEvent('input', {
+            inputType: 'insertText',
+            data: value.at(-1),
+            bubbles: true,
+          }),
         )
         const preview = el.closest('.xterm').querySelector('.composition-view.active')
         if (preview?.textContent !== value) throw Error('Incorrect SSH composition preview')

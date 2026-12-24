@@ -61,6 +61,11 @@ impl Library {
             include_str!("library.sql"),
             include_str!("tags.sql"),
             include_str!("files.sql"),
+            "CREATE TABLE IF NOT EXISTS agent_progress(
+                id INTEGER PRIMARY KEY, session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                cwd TEXT NOT NULL, goal INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch()),
+                kind TEXT NOT NULL, detail TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS progress_session ON agent_progress(session,cwd,id);",
         ];
         let old = migrate(&tx, &migrations)?;
         if old < 5 {

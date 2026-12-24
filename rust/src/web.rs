@@ -262,7 +262,7 @@ pub fn router(
         })).with_state(app))
 }
 async fn api(State(app): State<App>, headers: HeaderMap, Json(v): Json<Value>) -> Response {
-    if v["action"] == "logs" {
+    if v["action"] == "logs" || v["action"] == "progress" {
         return handle(app, headers, v).await;
     }
     let mut event =
@@ -404,7 +404,12 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
     }
     if action == "ssh-assist" {
         let p = app.agent.lock().await.provider;
-        return respond(crate::Api::assist(p, &v).await);
+        let run = crate::activity::Activity::new(false);
+        let result = run.clone().scope(crate::Api::assist(p, &v)).await;
+        return respond(result.map(|mut data| {
+            data["usage"] = json!(run.usage());
+            data
+        }));
     }
     if matches!(
         action,
@@ -493,6 +498,12 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             };
             return hub.choose(id, v["title"].as_str(), v["base"].as_str());
         }
+        if action == "task-usage" {
+            let id = v["session"].as_i64().unwrap_or(hub.active);
+            let base = hub.base(id)?;
+            let db = app.library.lock().map_err(|_| anyhow::anyhow!("library unavailable"))?;
+            return crate::usage::dashboard(&db.db,id,&base);
+        }
         let mut state = hub.snapshot()?;
         if action == "state" {
             state["desktop"] = json!(app.desktop.is_some());
@@ -518,7 +529,20 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
         {
             return Ok(json!({"ok":true,"output":out,"switched":true}));
         }
+        if matches!(action, "progress" | "cancel") {
+            let run = hub.runs.get(&id).and_then(|r| r.upgrade());
+            if action == "cancel"
+                && let Some(run) = &run
+            {
+                run.cancel();
+            }
+            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"recent":run.map(|r|r.recent())}));
+        }
         let guard = live.try_lock_owned();
+        let run = crate::activity::Activity::new(false);
+        if action == "run" && guard.is_ok() {
+            hub.runs.insert(id, Arc::downgrade(&run));
+        }
         drop(hub);
         match action {
             "state" => {
@@ -540,10 +564,22 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                 let mut agent = guard.context("Session busy")?;
                 let input = v["input"].as_str().context("missing input")?.to_owned();
                 let images = crate::images::from_web(&v["images"])?;
+                if images.is_empty() && let Some(result)=crate::checkpoint::local(&agent.session,&input) {
+                    return Ok(json!({"ok":true,"output":result?,"local":true}));
+                }
+                let local=images.is_empty() && crate::mcp::matches(&input);
                 // Accepted work survives a browser disconnect.
-                let (ok, out) =
-                    tokio::spawn(async move { agent.run(&input, &images).await }).await??;
-                Ok(json!({"ok":ok,"output":out}))
+                let activity = run.clone();
+                let (ok, out) = tokio::spawn(async move {
+                    let result = run.clone().scope(agent.run(&input, &images)).await;
+                    if run.stop.is_cancelled() {
+                        Ok((false, "Cancelled".to_owned()))
+                    } else {
+                        result
+                    }
+                })
+                .await??;
+                Ok(json!({"ok":ok,"output":out,"usage":activity.usage(),"local":local}))
             }
             _ => anyhow::bail!("unknown action"),
         }

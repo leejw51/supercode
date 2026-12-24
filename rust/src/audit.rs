@@ -44,6 +44,7 @@ pub fn action(name: &str) -> &'static str {
         "challenge",
         "state",
         "run",
+        "cancel",
         "settings",
         "configure",
         "replace-key",

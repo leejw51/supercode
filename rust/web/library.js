@@ -87,8 +87,55 @@ function renderRows(target, rows) {
     list.append(button)
   }
 }
+let usageVersion = 0
+function watchUsage() {
+  const version = ++usageVersion
+  const tokens = $('taskTokens')
+  const breakdown = $('taskBreakdown')
+  const cost = $('taskCost')
+  const count = (n) => (n == null ? '—' : n.toLocaleString())
+  const show = (total, details = '', estimate = '') => {
+    tokens.textContent = total
+    breakdown.textContent = details
+    cost.textContent = estimate
+  }
+  show('Loading token usage…')
+  const update = async () => {
+    if (version !== usageVersion || $('dashboard').hidden || $('desk').hidden) return
+    const session = activeSession
+    const provider = activeProvider
+    const current = () =>
+      version === usageVersion && session === activeSession && provider === activeProvider
+    try {
+      const u = await api('task-usage', { session, provider })
+      if (!current()) return
+      if (!u) show('No token usage reported')
+      else
+        show(
+          u.partial && !u.tokens
+            ? 'Token count unavailable'
+            : count(u.tokens) + (u.partial ? ' reported tokens' : ' tokens'),
+          count(u.input) +
+            ' input · ' +
+            count(u.output) +
+            ' output · ' +
+            count(u.calls) +
+            (u.calls === 1 ? ' API call' : ' API calls'),
+          u.cost
+            ? (u.partialCost ? 'Partial estimate · ' : 'Estimated · ') + u.cost
+            : 'Cost unavailable',
+        )
+    } catch {
+      if (current()) show('Token usage unavailable')
+    } finally {
+      if (version === usageVersion) setTimeout(update, 2000)
+    }
+  }
+  requestAnimationFrame(update)
+}
 async function dashboard() {
   tab('overview')
+  watchUsage()
   const [stats, latest] = await Promise.all([api('dashboard'), api('search', { limit: 5 })])
   $('metrics').replaceChildren()
   for (const [label, value, kind] of [

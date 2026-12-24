@@ -29,7 +29,11 @@ async fn dispatch(state: &Shared, text: &str, images: &Images) -> Result<(bool, 
     }
     let agent = hub.current()?;
     drop(hub);
-    agent.lock().await.run(text, images).await
+    let mut guard = agent.lock().await;
+    if let Ok(run) = crate::activity::CURRENT.try_with(Arc::downgrade) {
+        state.lock().await.runs.insert(id, run);
+    }
+    guard.run(text, images).await
 }
 pub struct Agent {
     pub session: Session,
@@ -86,6 +90,17 @@ impl Agent {
         {
             return Ok((true, result?));
         }
+        if images.is_empty()
+            && let Some(result) = crate::checkpoint::local(&self.session, input)
+        {
+            return Ok((true, result?));
+        }
+        if images.is_empty() && crate::mcp::matches(input) {
+            return Ok((
+                true,
+                crate::mcp::run(&self.session.library.cwd, input).await?,
+            ));
+        }
         if images.is_empty() && input == "/memory" {
             return Ok((
                 true,
@@ -95,6 +110,7 @@ impl Agent {
         if images.is_empty()
             && let Some(cmd) = harness::direct(input)
         {
+            crate::activity::show("Running Bash");
             let (status, text) =
                 tokio::task::block_in_place(|| harness::run(&mut self.session, input, cmd))?;
             return Ok((
@@ -139,7 +155,7 @@ async fn console(agent: Shared) -> Result<()> {
         .await?;
         term = editor;
         let Some((text, images)) = input? else { break };
-        let result = dispatch(&agent, &text, &images).await;
+        let result = crate::terminal::working(dispatch(&agent, &text, &images)).await;
         term.answer(result.map(|(_, output)| output))?;
     }
     Ok(())
@@ -297,12 +313,13 @@ pub(crate) fn decode(data: &[u8]) -> Result<(String, Images)> {
     images::validate(&images)?;
     Ok((root.get_prompt()?.to_str()?.to_owned(), images))
 }
-fn response(ok: bool, text: &str, base: &str) -> Result<Bytes> {
+fn response(ok: bool, text: &str, base: &str, usage: &str) -> Result<Bytes> {
     let mut msg = message::Builder::new_default();
     let mut root = msg.init_root::<reply::Builder>();
     root.set_output(text);
     root.set_success(ok);
     root.set_cwd(base);
+    root.set_usage(usage);
     let mut buf = vec![];
     packed::write_message(&mut buf, &msg)?;
     Ok(buf.into())
@@ -322,7 +339,44 @@ async fn connection(incoming: quinn::Incoming, state: Shared) -> Result<()> {
             Err(error) => return Err(error.into()),
         };
         let (req, mut stream) = resolver.resolve_request().await?;
+        let run_id = req
+            .headers()
+            .get("x-supercode-run")
+            .and_then(|v| v.to_str().ok()?.parse::<u128>().ok());
+        if req.method() == "POST" && req.uri().path() == "/v1/cancel" {
+            let id = run_id.context("Missing turn ID")?;
+            let run = state
+                .lock()
+                .await
+                .remote_runs
+                .get(&id)
+                .and_then(|r| r.upgrade());
+            if let Some(run) = &run {
+                run.cancel();
+            }
+            stream
+                .send_response(
+                    axum::http::Response::builder()
+                        .status(if run.is_some() { 204 } else { 404 })
+                        .body(())?,
+                )
+                .await?;
+            stream.finish().await?;
+            continue;
+        }
         if req.method() == "GET" && req.uri().path() == "/v1/status" {
+            let (label, usage) = if let Some(id) = run_id {
+                state
+                    .lock()
+                    .await
+                    .remote_runs
+                    .get(&id)
+                    .and_then(|w| w.upgrade())
+                    .map(|a| (a.label(), a.usage()))
+                    .unwrap_or_default()
+            } else {
+                ("ready".to_string(), String::new())
+            };
             stream
                 .send_response(
                     axum::http::Response::builder()
@@ -331,7 +385,12 @@ async fn connection(incoming: quinn::Incoming, state: Shared) -> Result<()> {
                 )
                 .await?;
             stream
-                .send_data(response(true, "ready", &current_folder(&state).await?)?)
+                .send_data(response(
+                    true,
+                    &label,
+                    &current_folder(&state).await?,
+                    &usage,
+                )?)
                 .await?;
             stream.finish().await?;
             continue;
@@ -352,7 +411,16 @@ async fn connection(incoming: quinn::Incoming, state: Shared) -> Result<()> {
         }
         let mut event = crate::audit::Event::start("http3-turn");
         let (input, images) = decode(&data)?;
-        let (ok, text) = dispatch(&state, &input, &images)
+        let run = crate::activity::Activity::new(false);
+        if let Some(id) = run_id {
+            let mut hub = state.lock().await;
+            hub.remote_runs.retain(|_, w| w.strong_count() > 0);
+            ensure!(!hub.remote_runs.contains_key(&id), "Turn ID in use");
+            hub.remote_runs.insert(id, Arc::downgrade(&run));
+        }
+        let (ok, text) = run
+            .clone()
+            .scope(dispatch(&state, &input, &images))
             .await
             .unwrap_or_else(|e| (false, e.to_string()));
         event.status(i32::from(!ok));
@@ -364,7 +432,12 @@ async fn connection(incoming: quinn::Incoming, state: Shared) -> Result<()> {
             )
             .await?;
         stream
-            .send_data(response(ok, &text, &current_folder(&state).await?)?)
+            .send_data(response(
+                ok,
+                &text,
+                &current_folder(&state).await?,
+                &run.usage(),
+            )?)
             .await?;
         stream.finish().await?;
     }
@@ -399,7 +472,7 @@ impl Client {
             )?)?])
             .identity(reqwest::Identity::from_pem(&id)?)
             .http3_prior_knowledge()
-            .timeout(Duration::from_secs(600))
+            .connect_timeout(Duration::from_secs(30))
             .build()?;
         Ok(Self {
             http: client,
@@ -412,7 +485,7 @@ impl Client {
             .get(format!("{}/v1/status", self.host))
             .timeout(Duration::from_secs(5));
         Ok(self
-            .request(req)
+            .request(req, None)
             .await
             .with_context(|| {
                 format!(
@@ -422,7 +495,22 @@ impl Client {
             })?
             .1)
     }
-    pub async fn send(&self, input: &str, images: &Images) -> Result<String> {
+    pub async fn cancel(&self, id: u128) -> Result<()> {
+        // Each HTTP/3 connection processes a turn serially. Use a second
+        // authenticated connection so cancellation can reach an active turn.
+        let control = Self::new(self.host.clone())?;
+        control
+            .http
+            .post(format!("{}/v1/cancel", self.host))
+            .header("x-supercode-run", id.to_string())
+            .version(reqwest::Version::HTTP_3)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+    pub async fn send(&self, input: &str, images: &Images, id: u128) -> Result<String> {
         images::validate(images)?;
         ensure!(input.len() <= 32768, "prompt exceeds 32 KiB");
         let mut data = vec![];
@@ -438,10 +526,52 @@ impl Client {
             .http
             .post(format!("{}{PATH}", self.host))
             .header("content-type", MIME)
+            .header("x-supercode-run", id.to_string())
             .body(data);
-        Ok(self.request(req).await?.0)
+        let shown = std::cell::Cell::new(0);
+        let monitor = async {
+            use std::io::IsTerminal;
+            if !std::io::stderr().is_terminal() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let Ok(control) = Self::new(self.host.clone()) else {
+                return;
+            };
+            let mut previous = String::new();
+            loop {
+                let progress = control
+                    .http
+                    .get(format!("{}/v1/status", self.host))
+                    .header("x-supercode-run", id.to_string())
+                    .timeout(Duration::from_secs(3));
+                if let Ok((label, _)) = control.request(progress, Some(&shown)).await
+                    && !label.is_empty()
+                    && label != "ready"
+                    && label != previous
+                {
+                    crate::activity::show(
+                        label
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(160)
+                            .collect::<String>(),
+                    );
+                    previous = label;
+                }
+                tokio::time::sleep(Duration::from_millis(900)).await;
+            }
+        };
+        tokio::select! {
+            result=self.request(req, Some(&shown))=>Ok(result?.0),
+            _=async{monitor.await; std::future::pending::<()>().await}=>unreachable!()
+        }
     }
-    async fn request(&self, req: reqwest::RequestBuilder) -> Result<(String, String)> {
+    async fn request(
+        &self,
+        req: reqwest::RequestBuilder,
+        shown: Option<&std::cell::Cell<usize>>,
+    ) -> Result<(String, String)> {
         let res = req
             .version(reqwest::Version::HTTP_3)
             .send()
@@ -451,6 +581,14 @@ impl Client {
         let data = res.bytes().await?;
         let msg = packed::read_message(data.as_ref(), Default::default())?;
         let result = msg.get_root::<reply::Reader>()?;
+        if let Some(shown) = shown {
+            // Status polls and the final response overlap. Print each call once.
+            for line in result.get_usage()?.to_str()?.lines().skip(shown.get()) {
+                let safe: String = line.chars().filter(|c| !c.is_control()).take(160).collect();
+                crate::terminal::log(format!("  › {safe}"));
+                shown.set(shown.get() + 1);
+            }
+        }
         let output = result.get_output()?.to_str()?;
         ensure!(result.get_success(), "remote turn failed: {output}");
         Ok((output.into(), result.get_cwd()?.to_str()?.into()))

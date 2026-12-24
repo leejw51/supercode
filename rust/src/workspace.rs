@@ -194,6 +194,8 @@ pub struct Hub {
     local_base: String,
     owner: Option<Workspace>,
     agents: HashMap<i64, Live>,
+    pub runs: HashMap<i64, std::sync::Weak<crate::activity::Activity>>,
+    pub remote_runs: HashMap<u128, std::sync::Weak<crate::activity::Activity>>,
 }
 impl Hub {
     pub fn new(session: Session, provider: Provider) -> Self {
@@ -204,6 +206,8 @@ impl Hub {
             provider,
             owner: None,
             agents: HashMap::new(),
+            runs: HashMap::new(),
+            remote_runs: HashMap::new(),
         };
         hub.insert(session);
         hub

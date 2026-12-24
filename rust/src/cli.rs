@@ -7,7 +7,7 @@ use std::{net::SocketAddr, path::PathBuf};
     version,
     about = "SUPERCODE · Bash coding agent",
     args_conflicts_with_subcommands = true,
-    after_help = "With no command, start the server and edit prompts here. Use --headless to serve only.\nBash runs with your permissions, without confirmation or sandbox."
+    after_help = "With no command, start the server and edit prompts here. Use --headless to serve only.\nDirect Bash commands run with your permissions, without confirmation or sandbox."
 )]
 pub struct Cli {
     /// Select the model provider and project database
@@ -81,6 +81,8 @@ pub enum Mode {
         #[command(flatten)]
         input: Input,
     },
+    /// Generate an original image in the current directory (provider charges may apply)
+    GenerateImage { prompt: String },
     /// Search and browse saved project records, newest first
     Search {
         /// Use Ollama's database

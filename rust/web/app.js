@@ -16,6 +16,76 @@ let notes = {},
   refreshId = 0,
   poll
 const pendingRuns = new Set()
+let progressTimer,
+  progressVersion = 0
+function showProgress(session) {
+  const version = ++progressVersion
+  clearTimeout(progressTimer)
+  if (!$('send').disabled) return
+  const provider = activeProvider
+  const current = () =>
+    version === progressVersion && session === activeSession && $('send').disabled
+  const update = async () => {
+    if (!current()) return
+    try {
+      const status = await api('progress', { session, provider })
+      if (current() && status.label) $('taskStatus').textContent = status.label
+      if (current() && status.recent?.length) {
+        let trace = $('taskTrace')
+        if (!trace) {
+          row('agent', 'Working…')
+          trace = $('log').lastElementChild.querySelector('pre')
+          trace.id = 'taskTrace'
+        }
+        const text = status.recent.join('\n')
+        if (trace.textContent !== text) {
+          const log = $('log')
+          const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 48
+          trace.textContent = text
+          if (bottom) log.scrollTop = log.scrollHeight
+        }
+      }
+    } catch {
+      /* A transient status error must not stop a running task. */
+    }
+    if (current()) progressTimer = setTimeout(update, 700)
+  }
+  progressTimer = setTimeout(update, 150)
+}
+async function cancelTask() {
+  if (!$('send').disabled || !activeSession) return
+  const session = activeSession
+  $('taskStatus').textContent = 'Cancelling…'
+  try {
+    const status = await api('cancel', { session, provider: activeProvider })
+    if (!status.busy && session === activeSession) await refresh(session)
+  } catch (e) {
+    warn(e)
+  }
+}
+$('cancelTask').onclick = cancelTask
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (
+      !$('send').disabled ||
+      $('console').hidden ||
+      $('desk').hidden ||
+      document.querySelector('dialog[open]') ||
+      !e.ctrlKey ||
+      e.altKey ||
+      e.metaKey ||
+      e.shiftKey ||
+      e.isComposing ||
+      !['KeyC', 'KeyZ'].includes(e.code)
+    )
+      return
+    e.preventDefault()
+    if (!e.repeat) cancelTask()
+  },
+  true,
+)
+
 function warn(error) {
   if ($('upload').open) {
     $('uploadError').textContent = error.message
@@ -97,7 +167,10 @@ async function refresh(session = activeSession) {
   const restore = currentWallet !== data.wallet && (await window.openSSH(data.wallet).catch(warn))
   if (ticket !== refreshId) return
   currentWallet = data.wallet
+  const changed = activeSession !== data.active || activeProvider !== data.provider
   activeSession = data.active
+  activeProvider = data.provider
+  if (changed && !$('dashboard').hidden) watchUsage()
   renderSessions(data)
   renderTeam(data)
   if (data.busy || data.sessions.some((item) => item.busy))
@@ -109,7 +182,6 @@ async function refresh(session = activeSession) {
     tab('shell', false)
     window.showSSH()
   }
-  activeProvider = data.provider
   $('status').textContent = names[data.provider]
   $('cwdButton').textContent = data.cwd
   $('cwdButton').title = data.cwd
@@ -262,6 +334,8 @@ $('send').onclick = async () => {
   pendingRuns.add(session)
   $('send').disabled = true
   $('send').textContent = 'Working…'
+  $('taskStatus').textContent = 'Starting…'
+  showProgress(session)
   try {
     const result = await api('run', {
       session,
@@ -271,8 +345,10 @@ $('send').onclick = async () => {
     })
     if (session !== activeSession) return
     await refresh(result.switched ? null : session)
-    if (result.switched) row('agent', result.output)
+    if (result.usage && session === activeSession) row('agent', result.usage)
+    if (result.switched || result.local) row('agent', result.output)
     if (result.ok) window.celebrate($('send'))
+    else if (result.output === 'Cancelled') row('agent', 'Cancelled')
     else warn(Error('Command failed. See Bash output.'))
   } catch (e) {
     if (session !== activeSession) return
@@ -372,6 +448,8 @@ function showSettings(settings, chosen = settings.active) {
       $('keySaved').hidden = true
       for (const other of $('providers').children)
         other.setAttribute('aria-pressed', String(button === other))
+      $('localPresets').hidden = selected !== 'ollama'
+      $('localPreset').value = ''
       $('model').value = item.model
       $('secret').value = ''
       $('saved').textContent = ''
@@ -454,6 +532,8 @@ function renderSessions(data) {
   )
   $('send').disabled = !!data.busy || pendingRuns.has(data.active)
   $('send').textContent = $('send').disabled ? 'Working…' : 'Send ↑'
+  if ($('send').disabled && !pendingRuns.has(data.active)) $('taskStatus').textContent = 'Working…'
+  showProgress(data.active)
 }
 let renaming, editingSession
 bind('master', async () => {
@@ -496,6 +576,7 @@ function renderTeam(data) {
         if (activeSession === source) {
           await refresh(source)
           row('agent', s.title + ' · ' + result.output)
+          if (result.usage) row('agent', result.usage)
         }
       } catch (e) {
         warn(e)
@@ -603,6 +684,12 @@ function resetModels() {
   $('models').hidden = true
   $('loadModels').setAttribute('aria-expanded', 'false')
   $('modelResult').textContent = ''
+}
+$('localPreset').onchange = () => {
+  if (selected !== 'ollama' || !$('localPreset').value) return
+  $('model').value = $('localPreset').value
+  resetModels()
+  $('localPreset').value = ''
 }
 $('models').onchange = () => {
   $('model').value = $('models').value

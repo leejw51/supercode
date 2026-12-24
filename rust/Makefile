@@ -1,9 +1,15 @@
+ifneq ($(strip $(CI)$(GITHUB_ACTIONS)),)
+unexport OPENAI_API_KEY OPENAI_API_CODE
+ifneq ($(filter test-agent-live test-phonebook-live,$(MAKECMDGOALS)),)
+$(error Live provider tests are disabled in CI)
+endif
+endif
 export RUSTFLAGS := --cfg reqwest_unstable
 .DEFAULT_GOAL := help
-.PHONY: help cert build web format test test-unit test-integration test-remote test-shutdown test-browser install wasm package package-build package-bundle test-desktop
+.PHONY: help cert build web format test test-unit test-integration test-phonebook-live test-agent-live test-remote test-shutdown test-browser install wasm package package-build package-bundle test-desktop
 
 help:
-	@printf '%s\n' 'SUPERCODE' '  make cert              Configure private Tailscale HTTPS (port 443)' '  make build             Build the debug binary' '  make package           Package Tauri desktop and supercode CLI for this host' '  make web               Bundle the web client (npm ci first)' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-unit         Run Rust tests' '  make test-integration  Test HTTP/3, web, SQLite and shutdown' '  make test-browser      Run Playwright and local mock SSH (Chrome)' '  make install           Install release to ~/bin/supercode'
+	@printf '%s\n' 'SUPERCODE' '  make cert              Configure private Tailscale HTTPS (port 443)' '  make build             Build the debug binary' '  make package           Package Tauri desktop and supercode CLI for this host' '  make web               Bundle the web client (npm ci first)' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-agent-live   Run billable OpenAI coding test' '  make test-phonebook-live  Build and test a Rust phonebook via OpenAI (billable)' '  make test-unit         Run Rust tests' '  make test-integration  Test HTTP/3, web, SQLite and shutdown' '  make test-browser      Run Playwright and local mock SSH (Chrome)' '  make install           Install release to ~/bin/supercode'
 
 cert:
 	python3 scripts/tailscale-cert.py
@@ -24,6 +30,10 @@ format:
 build: wasm
 	cargo build --locked
 test: test-unit test-integration
+test-phonebook-live: wasm
+	cargo test --locked live_rust_phonebook -- --ignored --nocapture
+test-agent-live: build
+	python3 scripts/test-agent-live.py
 test-unit: wasm
 	cargo test --locked
 	python3 scripts/test-tailscale.py
@@ -70,7 +80,7 @@ package-bundle:
 	mkdir -p dist
 	ditto -c -k --norsrc --keepParent "$(APP)" dist/$(APP_ARCHIVE)
 	cp $(BUNDLE)/dmg/Supercode_*.dmg dist/Supercode.dmg
-	COPYFILE_DISABLE=1 tar -czf "$(CURDIR)/dist/$(CLI_ARCHIVE)" -C "$(APP)/Contents/MacOS" supercode -C "$(CURDIR)" LICENSE README.md
+	COPYFILE_DISABLE=1 tar -czf "$(CURDIR)/dist/$(CLI_ARCHIVE)" -C "$(APP)/Contents/MacOS" supercode -C "$(CURDIR)" LICENSE README.md -C "$(CURDIR)/web" OPENCODE-LICENSE.txt
 	cd dist && shasum -a 256 $(APP_ARCHIVE) Supercode.dmg $(CLI_ARCHIVE) > SHA256SUMS
 else
 package: export RUSTFLAGS += --remap-path-prefix=$(HOME)=/builder
@@ -78,3 +88,7 @@ package: WEB_FLAGS := --remap-path-prefix=$(HOME)=/builder
 package: web
 	python3 scripts/package.py
 endif
+
+.PHONY: test-ollama
+test-ollama: build
+	python3 scripts/test-ollama.py

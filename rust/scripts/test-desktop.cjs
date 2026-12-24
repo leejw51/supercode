@@ -44,6 +44,29 @@ async function test() {
     assert.equal(await page.isVisible('#login'), false)
     assert.equal(await page.isVisible('#logout'), false)
     await page.waitForSelector('#sessions .chosen')
+    assert.equal(await page.isVisible('#taskProgress'), false)
+    await page.fill('#input', '!sleep 1')
+    await page.click('#send')
+    await page.waitForSelector('#taskProgress')
+    await page.waitForSelector('#taskProgress', { state: 'hidden' })
+    for (const key of ['Control+c', 'Control+z', 'button']) {
+      await page.fill('#input', '!sleep 30')
+      await page.click('#send')
+      await page.waitForFunction(
+        () => document.querySelector('#taskStatus').textContent === 'Running Bash',
+      )
+      if (key === 'button') await page.click('#cancelTask')
+      else await page.keyboard.press(key)
+      await page.waitForSelector('#taskProgress', { state: 'hidden', timeout: 4000 })
+      assert.match(await page.textContent('#log'), /Cancelled/)
+    }
+    await page.fill('#input', '!echo back-in-service')
+    await page.click('#send')
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('#log .shell')].some((el) =>
+        el.textContent.includes('back-in-service'),
+      ),
+    )
     await page.click('#logs')
     await page.waitForSelector('#eventRows .event')
     await page.fill('#logQuery', 'no-such-event')

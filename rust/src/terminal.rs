@@ -57,6 +57,8 @@ pub fn log(message: String) {
         } else if lines.len() == 64 {
             lines.push("[further background messages omitted]".into());
         }
+    } else if io::stderr().is_terminal() && std::env::var("TERM").as_deref() != Ok("dumb") {
+        eprintln!("\r\x1b[2K{message}");
     } else {
         eprintln!("{message}");
     }
@@ -119,9 +121,14 @@ impl Terminal {
         if self.tui {
             eprintln!(
                 "\n\x1b[38;5;121m  ╭─────╮    \x1b[1mSUPERCODE\x1b[0m  \x1b[2mv{}\x1b[0m
-\x1b[38;5;121m  │ › _ │\x1b[0m    {mode}  ·  Bash  ·  unrestricted
+\x1b[38;5;121m  │ › _ │\x1b[0m    {mode}  ·  Bash  ·  {scope}
 \x1b[38;5;121m  ╰───╮ ╯\x1b[0m    {cwd}\n",
-                env!("CARGO_PKG_VERSION")
+                env!("CARGO_PKG_VERSION"),
+                scope = if cfg!(target_os = "macos") {
+                    "agent folder limits"
+                } else {
+                    "unrestricted"
+                }
             );
         }
     }
@@ -364,4 +371,55 @@ impl Terminal {
         }
         Ok(())
     }
+}
+
+// Only foreground terminal requests may paint stderr. A guard clears the bar
+// even when the enclosing future is dropped during shutdown.
+pub async fn working<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    let run = crate::activity::Activity::new(true);
+    let request = run.clone().scope(request);
+    if !io::stderr().is_terminal() || std::env::var("TERM").as_deref() == Ok("dumb") {
+        return request.await;
+    }
+    struct Bar(mpsc::Sender<()>, Option<std::thread::JoinHandle<()>>);
+    impl Drop for Bar {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+            if let Some(handle) = self.1.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let _bar = Bar(
+        tx,
+        Some(std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let mut tick = 0usize;
+            while let Err(mpsc::RecvTimeoutError::Timeout) =
+                rx.recv_timeout(Duration::from_millis(120))
+            {
+                let left = (tick % 24).abs_diff(12);
+                let label = run.label();
+                let short = label
+                    .split("  ")
+                    .next()
+                    .unwrap_or("Working")
+                    .chars()
+                    .take(30)
+                    .collect::<String>();
+                eprint!(
+                    "\r\x1b[2K[{}===={}] {short} · {}s · Ctrl+C/Z cancel",
+                    " ".repeat(left),
+                    " ".repeat(12 - left),
+                    start.elapsed().as_secs()
+                );
+                tick += 1;
+            }
+            if tick > 0 {
+                eprint!("\r\x1b[2K");
+            }
+        })),
+    );
+    request.await
 }

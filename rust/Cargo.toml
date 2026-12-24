@@ -15,7 +15,8 @@ png = "0.18"
 dotenvy = "0.15"
 reqwest = { version = "0.13", features = ["http3", "json"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "process", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt","io"] }
 http-body-util = "0.1"
 uuid = "1"

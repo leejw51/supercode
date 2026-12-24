@@ -9,6 +9,14 @@ Run a single task from the command line, resume a project session, or start a se
 > [!WARNING]
 > **Supercode can run unrestricted Bash commands without approval.** It can read credentials, change or delete files, and access the network with your account's permissions. Commands and output enter local history and may be sent to your model provider. Use a disposable account or container for unfamiliar projects.
 
+## Working on a coding task
+
+Ask for a runnable result and describe what should work. Supercode uses Bash to edit files, run tests and drive tools such as Playwright when installed. The progress bar shows the current step. Use **Ctrl+C** or **Ctrl+Z** during an interactive task on macOS or Linux to cancel it and return to the prompt. Desktop and web chat also have a **Cancel** button. Previous edits and session logs are preserved. For coding requests the agent reviews its proposed result against command output and can continue work automatically. Reviews and SQLite session summaries use additional model calls.
+
+Resume an interrupted task from the same project with `supercode run --resume "continue"`. Use the same provider. See [memory and the Bash loop](rust/README.md#memory-and-the-bash-loop) for checkpoint behavior and stopping conditions.
+
+For visual projects Supercode can generate original images through Bash with OpenAI, Gemini or Grok. Provider charges may apply. Set `SUPERCODE_IMAGES=0` in the process environment to disable the image helper.
+
 ## Release binaries
 
 Download the desktop or CLI archive for your system from [GitHub Releases](https://github.com/leejw51/supercode/releases). Compare its SHA-256 hash with the release checksums. Extract the entire desktop archive and keep the two executables together.
@@ -128,6 +136,7 @@ supercode --bind 127.0.0.1:8743
 
 ## Guides
 
+- [OpenCode feature comparison and implementation plan](docs/opencode-parity.md)
 - [Interactive commands and coding workflows](rust/README.md#interactive-commands)
 - [Images, clipboard input, and screenshots](rust/README.md#terminal-and-images)
 - [Sessions and project directories](rust/README.md#wallet-workspace)
@@ -160,4 +169,4 @@ Pushing a version tag such as `v0.1.0` on a commit reachable from `main` starts 
 
 Copyright 2026 Supercode contributors. Supercode is licensed under the [Apache License, Version 2.0](LICENSE).
 
-Bundled third-party components retain their own licenses. See the notices for [xterm.js](rust/web/XTERM-LICENSE.txt), [Motion and Three.js](rust/web/MOTION-THREE-LICENSE.txt), and [fonts](rust/web/fonts/CREDITS.txt).
+Bundled third-party components retain their own licenses. The agent loop and retry policy adapt [OpenCode](https://github.com/anomalyco/opencode) in Rust under its [MIT license](rust/web/OPENCODE-LICENSE.txt). See the notices for [xterm.js](rust/web/XTERM-LICENSE.txt), [Motion and Three.js](rust/web/MOTION-THREE-LICENSE.txt), and [fonts](rust/web/fonts/CREDITS.txt).

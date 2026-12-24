@@ -9,6 +9,7 @@
     "category": "DeveloperTool",
     "shortDescription": "Supercode coding agent with a local web console and SSH terminal",
     "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
+    "resources": {"../web/OPENCODE-LICENSE.txt": "OPENCODE-LICENSE.txt"},
     "externalBin": ["binaries/supercode"],
     "macOS": { "minimumSystemVersion": "14.0", "signingIdentity": "-" }
   }

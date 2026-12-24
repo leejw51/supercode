@@ -9,66 +9,14 @@ use std::{
 
 #[tokio::test]
 async fn bash_roundtrip_and_resume() -> Result<()> {
-    let server = TcpListener::bind("127.0.0.1:0")?;
-    let api = Api {
-        provider: Provider::Ollama,
-        client: Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(5))
-            .build()?,
-        key: None,
-        model: "mock".into(),
-        url: format!("http://{}", server.local_addr()?),
-        h3: false,
-    };
-    let mock = thread::spawn(move || -> Result<()> {
-        for step in 0..2 {
-            let (mut stream, _) = server.accept()?;
-            let mut reader = BufReader::new(&stream);
-            let len = reader
-                .by_ref()
-                .lines()
-                .map_while(Result::ok)
-                .take_while(|s| !s.is_empty())
-                .filter_map(|s| {
-                    s.to_lowercase()
-                        .strip_prefix("content-length: ")?
-                        .parse()
-                        .ok()
-                })
-                .last()
-                .unwrap();
-            let mut body = vec![0; len];
-            reader.read_exact(&mut body)?;
-            let request: Value = serde_json::from_slice(&body)?;
-            assert_eq!(request["tools"][0]["name"], "bash");
-            assert!(request.get("include").is_none());
-            assert_eq!(
-                request["input"][0]["content"][1]["image_url"],
-                format!("data:image/png;base64,{PNG}")
-            );
-            let item = if step == 0 {
-                json!({"type":"function_call","name":"bash","call_id":"abc","arguments":json!({"command":"cp example.png \"$SUPERCODE_SCREENSHOT\"; printf hello >&2; exit 7"}).to_string()})
-            } else {
-                assert_eq!(
-                    request["input"][3]["content"][1]["image_url"],
-                    format!("data:image/png;base64,{PNG}")
-                );
-                let result = &request["input"][2];
-                assert_eq!(result["call_id"], "abc");
-                assert!(result["output"].as_str().unwrap().ends_with("7\nhello"));
-                json!({"type":"message","content":[{"type":"output_text","text":"done"}]})
-            };
-            let response = json!({"status":"completed","output":[item]}).to_string();
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                response.len(),
-                response
-            )?;
-        }
-        Ok(())
-    });
+    let (api, mock) = scripted_model(vec![
+        command(
+            "abc",
+            r#"cp example.png "$SUPERCODE_SCREENSHOT"; printf hello >&2; exit 7"#,
+        ),
+        reply("done"),
+        reply("ANSWER"),
+    ])?;
     let dir = tempfile::tempdir()?;
     let open =
         |resume| store::Session::open(dir.path().into(), dir.path().to_str().unwrap(), resume);
@@ -79,7 +27,18 @@ async fn bash_roundtrip_and_resume() -> Result<()> {
     let mut s = open(false)?;
     api.turn(&mut s, "test", &images::from_web(&json!([PNG]))?)
         .await?;
-    mock.join().unwrap()?;
+    let requests = mock.join().unwrap()?;
+    assert_eq!(requests[0]["tools"][0]["name"], "bash");
+    assert!(requests[0].get("include").is_none());
+    for (step, index) in [(0, 0), (1, 3)] {
+        assert_eq!(
+            requests[step]["input"][index]["content"][1]["image_url"],
+            format!("data:image/png;base64,{PNG}")
+        );
+    }
+    let result = &requests[1]["input"][2];
+    assert_eq!(result["call_id"], "abc");
+    assert!(result["output"].as_str().unwrap().ends_with("7\nhello"));
     let found = s.library.search("test", "image", Some(1), 0, 10)?;
     assert_eq!(found["total"], 1);
     assert_eq!(
@@ -345,7 +304,7 @@ fn project_guidance_scope() -> Result<()> {
     fs::write(sub.join("AGENTS.md"), "shadowed")?;
     fs::write(sub.join("AGENTS.override.md"), "local rule")?;
     let rules = project::instructions(&sub)?;
-    assert!(rules.find("root policy").unwrap() < rules.find("local rule").unwrap());
+    assert!(rules.contains("local rule") && !rules.contains("root policy"));
     assert!(!rules.contains("outside") && !rules.contains("shadowed"));
     assert!(project::mode("/review focus on storage").is_some());
     assert!(project::mode("/plan feature").is_some());
@@ -457,5 +416,989 @@ fn future_schema_rejected_and_failed_migration_rolls_back() -> Result<()> {
     db.pragma_update(None, "user_version", 999)?;
     let tx = db.transaction()?;
     assert!(store::migrate(&tx, &["CREATE TABLE sample(id)"]).is_err());
+    Ok(())
+}
+
+fn scripted_model(outputs: Vec<Value>) -> Result<(Api, thread::JoinHandle<Result<Vec<Value>>>)> {
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    let api = Api {
+        provider: Provider::Ollama,
+        client: Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()?,
+        key: None,
+        model: "mock".into(),
+        url: format!("http://{}", server.local_addr()?),
+        h3: false,
+    };
+    let mock = thread::spawn(move || {
+        let mut requests = vec![];
+        for output in outputs {
+            let (mut stream, _) = server.accept()?;
+            let mut reader = BufReader::new(&stream);
+            let len = reader
+                .by_ref()
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|s| !s.is_empty())
+                .filter_map(|s| {
+                    s.to_lowercase()
+                        .strip_prefix("content-length: ")?
+                        .parse()
+                        .ok()
+                })
+                .last()
+                .context("missing length")?;
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body)?;
+            requests.push(serde_json::from_slice(&body)?);
+            let (status, response) = if output["mock_overflow"] == true {
+                (
+                    "400 Bad Request",
+                    json!({"error":{"code":"context_length_exceeded"}}),
+                )
+            } else {
+                (
+                    "200 OK",
+                    json!({"status":"completed","usage":{"input_tokens":20,"output_tokens":5},"output":[output]}),
+                )
+            };
+            let response = response.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response.len(),
+                response
+            )?;
+        }
+        Ok(requests)
+    });
+    Ok((api, mock))
+}
+fn reply(text: &str) -> Value {
+    json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]})
+}
+fn command(id: &str, cmd: &str) -> Value {
+    step(id, "inspect", cmd)
+}
+fn step(id: &str, phase: &str, cmd: &str) -> Value {
+    json!({"type":"function_call","name":"bash","call_id":id,"arguments":json!({"command":cmd,"phase":phase}).to_string()})
+}
+
+#[tokio::test]
+async fn incomplete_build_keeps_working_until_verified() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let mut session = store::Session::open(dir.path().into(), cwd, false)?;
+    let (api, mock) = scripted_model(vec![
+        reply("Done, here's a Lua snippet"),
+        reply("MORE create the actual files"),
+        step(
+            "write",
+            "edit",
+            "cat > main.lua <<'EOF'\nunfinished\nEOF\nsed -n '1,260p' main.lua",
+        ),
+        reply("Done. Start with Enter."),
+        reply("DONE write"),
+        step("sprites", "artwork", "echo 'sprite = {}' >> main.lua"),
+        step("failed", "playtest", "grep -q restart main.lua"),
+        reply("Ready"),
+        reply("DONE failed"),
+        step("fix", "edit", "echo 'function restart() end' >> main.lua"),
+        step(
+            "verified",
+            "playtest",
+            "test -s main.lua && grep -q restart main.lua && echo PASS",
+        ),
+        reply("Restart checked"),
+        reply("DONE verified"),
+    ])?;
+    let answer = api
+        .turn(&mut session, "make a game using Lua", &vec![])
+        .await?;
+    assert_eq!(answer, "Restart checked");
+    assert!(std::fs::read_to_string(dir.path().join("main.lua"))?.contains("restart"));
+    let requests = mock.join().unwrap()?;
+    assert!(
+        requests[2]["input"]
+            .to_string()
+            .contains("create the actual files")
+    );
+    for (i, r) in requests.iter().enumerate() {
+        if [1, 4, 8, 12].contains(&i) {
+            assert!(r.get("tools").is_none());
+        } else {
+            assert_eq!(r["tools"].as_array().unwrap().len(), 1);
+            assert_eq!(r["tools"][0]["name"], "bash");
+        }
+    }
+    drop(session);
+    let restored = store::Session::open(dir.path().into(), cwd, true)?;
+    assert_eq!(restored.items.len(), 12);
+    assert_eq!(restored.items.last().unwrap(), &reply("Restart checked"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn checkpoint_survives_resume_with_recent_bash_pairs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let mut s = store::Session::open(dir.path().into(), cwd, false)?;
+    s.items
+        .push(json!({"role":"user","content":"Build a playable game"}));
+    for i in 0..9 {
+        s.items.push(command(&i.to_string(), "echo state"));
+        s.items.push(json!({"type":"function_call_output","call_id":i.to_string(),"output":"state".repeat(3000)}));
+    }
+    let (api, mock) = scripted_model(vec![reply("Game in main.lua. Verify restart.")])?;
+    let wire = task::context(&api, &mut s.items).await?;
+    let requests = mock.join().unwrap()?;
+    assert!(requests[0].get("tools").is_none());
+    assert!(
+        wire[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Verify restart")
+    );
+    assert_eq!(wire[1], s.items[0]);
+    assert_eq!(wire[2]["type"], "function_call");
+    assert_eq!(wire.last().unwrap()["call_id"], "8");
+    assert!(serde_json::to_vec(&wire)?.len() < 48000);
+    s.save(0)?;
+    drop(s);
+    let mut restored = store::Session::open(dir.path().into(), cwd, true)?;
+    assert_eq!(restored.items.len(), 20);
+    assert_eq!(task::context(&api, &mut restored.items).await?, wire);
+    restored
+        .items
+        .push(json!({"role":"user","content":"continue"}));
+    let next = task::context(&api, &mut restored.items).await?;
+    assert_eq!(next[0], wire[0]);
+    assert_eq!(next.last().unwrap()["content"], "continue");
+    Ok(())
+}
+
+#[test]
+fn generated_assets_are_local_unique_and_validated() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let first = generation::save(dir.path(), &json!({"data":[{"b64_json":PNG}]}))?;
+    let second = generation::save(
+        dir.path(),
+        &json!({"candidates":[{"content":{"parts":[{"text":"ok"},{"inlineData":{"data":PNG}}]}}]}),
+    )?;
+    assert_ne!(first, second);
+    assert_eq!(
+        images::read(&dir.path().join(first))?,
+        images::read(&dir.path().join(second))?
+    );
+    assert!(generation::save(dir.path(), &json!({"data":[{"b64_json":"YWJj"}]})).is_err());
+    assert!(!generation::supported(Provider::Ollama));
+    Ok(())
+}
+
+#[tokio::test]
+async fn followup_resumes_without_replaying_an_incomplete_call() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let mut s = store::Session::open(dir.path().into(), cwd, false)?;
+    s.items.extend([
+        json!({"role":"user","content":"make a game"}),
+        reply("Only a sketch"),
+    ]);
+    s.save(0)?;
+    let (api, mock) = scripted_model(vec![
+        reply(""),
+        reply("Done"),
+        reply("MORE missing game"),
+        step("art", "artwork", "echo sprite > art"),
+        step("check", "playtest", "test -s art && echo PASS"),
+        reply("Verified"),
+        reply("DONE check"),
+    ])?;
+    assert_eq!(api.turn(&mut s, "계속", &vec![]).await?, "Verified");
+    let requests = mock.join().unwrap()?;
+    assert_eq!(requests[3]["input"][0]["content"], "make a game");
+    assert_eq!(requests[3]["input"][2]["content"], "계속");
+    assert_eq!(s.items.len(), 8);
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_bash_does_not_leave_orphaned_calls() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = store::Session::open(dir.path().into(), dir.path().to_str().unwrap(), false)?;
+    let mut steps: Vec<_> = (0..4).map(|i| command(&i.to_string(), "false")).collect();
+    steps.extend([
+        step("edit", "edit", "echo fixed > result"),
+        step("check", "verify", "test -s result"),
+        reply("Fixed"),
+        reply("DONE"),
+    ]);
+    let (api, mock) = scripted_model(steps)?;
+    assert_eq!(api.turn(&mut s, "fix it", &vec![]).await?, "Fixed");
+    assert_eq!(s.items.len(), 14);
+    assert!(
+        s.items[8]["output"]
+            .as_str()
+            .unwrap()
+            .contains("Repeated command skipped")
+    );
+    for pair in s.items[1..13].as_chunks::<2>().0 {
+        assert_eq!(pair[0]["call_id"], pair[1]["call_id"]);
+    }
+    mock.join().unwrap()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn love_requires_art_and_a_fresh_playtest() -> Result<()> {
+    let prompt = "write love2d game";
+    let mut task = task::Task::new(prompt, &[]);
+    let (api, mock) = scripted_model(vec![
+        reply("DONE write"),
+        reply("ANSWER"),
+        reply("DONE dump"),
+        reply("DONE live"),
+        reply("DONE live"),
+        reply("DONE fixed"),
+    ])?;
+    for (cmd, phase, id, output, repeat) in [
+        (
+            "cat > main.lua <<'EOF'\nreturn {}\nEOF\nsed -n '1,260p' main.lua",
+            "edit",
+            "write",
+            "print source",
+            true,
+        ),
+        ("draw-sprites", "artwork", "assets", "created", true),
+        ("sed -n '1,260p' main.lua", "playtest", "dump", "PASS", true),
+        (
+            "love /tmp/probe",
+            "playtest",
+            "live",
+            "PASS movement, shooting",
+            false,
+        ),
+        ("patch main.lua", "edit", "change", "", true),
+        (
+            "love /tmp/probe",
+            "playtest",
+            "fixed",
+            "PASS movement, shooting",
+            false,
+        ),
+    ] {
+        task.command(cmd)?;
+        task.result(id, phase, true, output, false);
+        assert_eq!(task.retry(&api, prompt, &[], "Done").await?, repeat);
+    }
+    mock.join().unwrap()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_waiting_provider_preserves_saved_turn() -> Result<()> {
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    let api = Api {
+        provider: Provider::Ollama,
+        client: Client::builder().no_proxy().build()?,
+        key: None,
+        model: "mock".into(),
+        url: format!("http://{}", server.local_addr()?),
+        h3: false,
+    };
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let mut session = store::Session::open(dir.path().into(), cwd, false)?;
+    let run = activity::Activity::new(false);
+    let other = activity::Activity::new(false);
+    let cancel = run.clone();
+    let worker = thread::spawn(move || -> Result<()> {
+        let (mut socket, _) = server.accept()?;
+        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        socket.read_exact(&mut [0; 1])?;
+        cancel.cancel();
+        let mut buf = Vec::new();
+        let _ = socket.read_to_end(&mut buf);
+        Ok(())
+    });
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        run.scope(api.turn(&mut session, "fix controls", &vec![])),
+    )
+    .await?;
+    assert_eq!(result.unwrap_err().to_string(), "Cancelled");
+    assert!(!other.stop.is_cancelled());
+    worker.join().unwrap()?;
+    drop(session);
+    let saved = store::Session::open(dir.path().into(), cwd, true)?;
+    assert_eq!(saved.items[0]["content"], "fix controls");
+    Ok(())
+}
+
+#[test]
+fn continue_reads_saved_checklist() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let mut s = store::Session::open(dir.path().into(), cwd, false)?;
+    let mut call = step("edit", "edit", "touch main.lua");
+    call["arguments"]=json!(json!({"phase":"edit","summary":"Add controls","command":"touch main.lua","remaining":["test arrow keys","test restart"]}).to_string());
+    s.items.extend([
+        json!({"role":"user","content":"build a love2d game"}),
+        call,
+        json!({"type":"function_call_output","call_id":"edit","output":"exit status: 0\n"}),
+    ]);
+    s.save(0)?;
+    drop(s);
+    let saved = store::Session::open(dir.path().into(), cwd, true)?;
+    let mut task = task::Task::new("continue", &saved.items);
+    let mut input = vec![];
+    task.feedback(&mut input);
+    assert!(
+        input[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("test arrow keys")
+    );
+    assert!(task.progress().contains("remaining checklist"));
+    Ok(())
+}
+
+// The model is scripted, but the files, failing reproduction, patch, and
+// behavioral tests are real. An old checklist must not veto a passing test.
+#[tokio::test]
+async fn coding_agent_repairs_existing_project_and_stops() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    std::fs::write(
+        dir.path().join("motion.py"),
+        "def move(x, step): return x - step\n",
+    )?;
+    std::fs::write(dir.path().join("notes.txt"), "keep this edit\n")?;
+    let test =
+        "python3 -c 'from motion import move; assert move(100,4)==104; assert move(7,-1)==6'";
+    let mut passed = step("fixed", "verify", test);
+    passed["arguments"]=json!(json!({"command":test,"phase":"verify","summary":"Run movement checks","remaining":["rerun movement checks"]}).to_string());
+    let (api, mock) = scripted_model(vec![
+        step("read", "inspect", "cat motion.py"),
+        step("fail", "verify", test),
+        step(
+            "patch",
+            "edit",
+            "printf 'def move(x, step): return x + step  \\n' > motion.py",
+        ),
+        passed,
+        reply("Fixed movement in motion.py. Both assertions passed."),
+        reply("DONE"),
+    ])?;
+    let mut s = store::Session::open(dir.path().into(), cwd, false)?;
+    let answer = api
+        .turn(&mut s, "Fix moving right in motion.py", &vec![])
+        .await?;
+    let requests = mock.join().unwrap()?;
+    assert_eq!(requests.len(), 6);
+    assert!(requests[2]["input"].to_string().contains("AssertionError"));
+    assert_eq!(s.items[8]["output"], "exit status: 0\n");
+    assert!(answer.contains("Both assertions passed"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("notes.txt"))?,
+        "keep this edit\n"
+    );
+    assert!(harness::bash(test, cwd)?.0.success());
+    Ok(())
+}
+
+// Same sequence as the observed LÖVE session, with no private transcript data.
+#[tokio::test]
+async fn passing_runtime_recheck_survives_phase_change_and_inspection() -> Result<()> {
+    let goal = "make a love2d game";
+    let mut task = task::Task::new(goal, &[]);
+    for (phase, cmd, success, output) in [
+        ("edit", "write-source", true, ""),
+        ("artwork", "draw-sprites", true, ""),
+        ("playtest", "love /tmp/probe", false, "timeout"),
+        ("debug", "inspect-probe", true, ""),
+        (
+            "verify",
+            "love /tmp/probe",
+            true,
+            "PASS controls, movement and restart",
+        ),
+        ("inspect", "git status", false, "outside git"),
+    ] {
+        task.command(cmd)?;
+        task.result(phase, phase, success, output, false);
+    }
+    let (api, mock) = scripted_model(vec![reply("DONE verify")])?;
+    assert!(!task.retry(&api, goal, &[], "Controls tested").await?);
+    mock.join().unwrap()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_bash_input_is_repaired_before_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let mut session = store::Session::open(dir.path().into(), cwd, false)?;
+    let mut broken = command("bad", "touch unexpected");
+    broken["arguments"] = json!(r#"{"command":"touch unexpected""#);
+    let (api, mock) = scripted_model(vec![
+        broken,
+        command("good", "printf recovery"),
+        reply("recovery"),
+        reply("ANSWER"),
+    ])?;
+    assert_eq!(
+        api.turn(&mut session, "Print recovery", &vec![]).await?,
+        "recovery"
+    );
+    let requests = mock.join().unwrap()?;
+    let replay = &requests[1]["input"];
+    assert_eq!(replay[1]["arguments"], "{}");
+    assert_eq!(replay[2]["call_id"], "bad");
+    assert!(
+        replay[2]["output"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid tool arguments")
+    );
+    assert!(!dir.path().join("unexpected").exists());
+    assert_eq!(session.items[4]["output"], "exit status: 0\nrecovery");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn agent_cannot_read_siblings_or_follow_external_links() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work)?;
+    std::fs::write(dir.path().join("outside"), "sentinel")?;
+    std::os::unix::fs::symlink("../outside", work.join("link"))?;
+    let scratch = tempfile::tempdir()?;
+    let run = |cmd| harness::agent_execute(cmd, work.to_str().unwrap(), &scratch, None);
+    for cmd in [
+        "cat ../outside",
+        "cat link",
+        "ls ..",
+        "echo changed > ../outside",
+        "python3 -c 'print(open(\"../outside\").read())'",
+    ] {
+        let (status, output) = run(cmd)?;
+        assert!(!status.success() && !output.contains("sentinel"), "{cmd}");
+    }
+    let (status, output) = run("echo hello > local && cat local")?;
+    assert!(status.success());
+    assert_eq!(output, "hello\n");
+    Ok(())
+}
+
+#[test]
+fn stalled_inspection_returns_control_to_agent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let scratch = tempfile::tempdir()?;
+    let start = std::time::Instant::now();
+    let (status, text) = harness::agent_execute(
+        "exec sleep 20",
+        dir.path().to_str().unwrap(),
+        &scratch,
+        Some(Duration::from_millis(200)),
+    )?;
+    assert!(!status.success() && text.contains("timed out"));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    Ok(())
+}
+
+// Real provider and real Bash. No starter files, mock replies or supplied implementation.
+#[tokio::test]
+#[ignore = "billable OpenAI request, executes generated Rust code"]
+async fn live_rust_phonebook() -> Result<()> {
+    ensure!(
+        env::var_os("CI").is_none() && env::var_os("GITHUB_ACTIONS").is_none(),
+        "Live tests disabled in CI"
+    );
+    let dir = tempfile::tempdir()?;
+    let work = dir.path().join("phonebook");
+    std::fs::create_dir(&work)?;
+    let cwd = work.to_str().unwrap();
+    let mut session = store::Session::open(dir.path().join("history"), cwd, false)?;
+    let api = Api::connect(Provider::Openai).await?;
+    let prompt = "Write a simple phonebook using Rust. Create a Cargo project here using only std. Support CLI arguments add NAME NUMBER, get NAME, remove NAME. Persist in this directory. get prints only the number or NOT_FOUND. Write and run tests.";
+    let start = std::time::Instant::now();
+    tokio::time::timeout(
+        Duration::from_secs(180),
+        api.turn(&mut session, prompt, &vec![]),
+    )
+    .await??;
+    let calls = session
+        .items
+        .iter()
+        .filter(|i| i["type"] == "function_call")
+        .count();
+    eprintln!(
+        "Agent finished in {:?} with {calls} Bash calls",
+        start.elapsed()
+    );
+    assert!(work.join("Cargo.toml").is_file() && work.join("src/main.rs").is_file());
+    assert!(
+        session
+            .items
+            .iter()
+            .any(|item| item["type"] == "function_call_output"
+                && item["output"].as_str().is_some_and(
+                    |out| out.starts_with("exit status: 0") && out.contains("test result: ok.")
+                )),
+        "Agent did not run a passing test suite"
+    );
+    let scratch = tempfile::tempdir()?;
+    let run = |cmd: &str| -> Result<String> {
+        let (status, output) =
+            harness::agent_execute(cmd, cwd, &scratch, Some(Duration::from_secs(30)))?;
+        ensure!(status.success(), "Independent check failed: {cmd}");
+        Ok(output)
+    };
+    for target in ["run", "start", "end", "test"] {
+        run(&format!("make -n {target}"))?;
+    }
+    run("make test")?;
+    let tests = run("cargo test --offline --quiet")?;
+    assert!(
+        tests
+            .lines()
+            .any(|line| line.starts_with("test result: ok.") && !line.contains(" 0 passed;"))
+    );
+    let cli = |args: &str| run(&format!("cargo run --offline --quiet -- {args}"));
+    cli("add 'Kim Min' 01001234567")?;
+    cli("add Lee 023456789")?;
+    assert_eq!(cli("get 'Kim Min'")?.trim(), "01001234567");
+    cli("remove 'Kim Min'")?;
+    assert_eq!(cli("get 'Kim Min'")?.trim(), "NOT_FOUND");
+    assert_eq!(cli("get Lee")?.trim(), "023456789");
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_turn_restores_goal_progress_and_usage() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let open = |resume| store::Session::open(dir.path().into(), cwd, resume);
+    let mut session = open(false)?;
+    let (log, _) = journal::Journal::open(&session, false)?;
+    let goal = "Implement a simple counter";
+    session.items.push(json!({"role":"user","content":goal}));
+    session.save(0)?;
+    journal::CURRENT
+        .scope(log, async {
+            usage::report(
+                &json!({"usage":{"input_tokens":50,"output_tokens":10}}),
+                Some("gpt-5.4-mini"),
+                None,
+            )?;
+            journal::record(
+                "started",
+                json!({"call":"pending","phase":"edit","summary":"Append one entry"}),
+            )
+        })
+        .await?;
+    std::fs::write(dir.path().join("counter"), "one\n")?;
+    drop(session);
+    let mut recovered = open(true)?;
+    let pending = journal::progress(&recovered)?;
+    assert!(pending.contains("Interrupted") && pending.contains("Append one entry"));
+    let (api, worker) = scripted_model(vec![
+        step("verify", "verify", "test $(wc -l < counter) -eq 1"),
+        reply("Saved once"),
+        reply("DONE"),
+    ])?;
+    let run = activity::Activity::new(false);
+    run.clone()
+        .scope(api.turn(&mut recovered, "계속", &vec![]))
+        .await?;
+    let req = worker.join().unwrap()?;
+    let input = req[0]["input"].to_string();
+    assert!(
+        input.contains(goal)
+            && input.contains("Append one entry")
+            && input.contains("Never blindly repeat")
+    );
+    assert!(run.usage().contains("API #4") && run.usage().contains("task 135"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("counter"))?,
+        "one\n"
+    );
+    let last: String = recovered.library.db.query_row(
+        "SELECT kind FROM agent_progress ORDER BY id DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(last, "done");
+    Ok(())
+}
+
+#[test]
+fn make_defaults_respect_user_overrides() -> Result<()> {
+    let prompt = harness::instructions(Provider::Openai, ".")?;
+    for name in [
+        "make run",
+        "make start",
+        "make end",
+        "make test",
+        "Explicit user instructions always take precedence",
+    ] {
+        assert!(prompt.contains(name));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn agent_runs_make_in_working_folder() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let scratch = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("Makefile"), "test:\n\t@echo tested\n")?;
+    let (status, out) = harness::agent_execute(
+        "make test",
+        dir.path().to_str().unwrap(),
+        &scratch,
+        Some(Duration::from_secs(10)),
+    )?;
+    assert!(status.success() && out.contains("tested"), "{out}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn overflow_recovers_and_fixes_rust_without_replaying_the_edit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let work = root.path().join("work");
+    std::fs::create_dir(&work)?;
+    let cwd = work.to_str().unwrap();
+    let mut s = store::Session::open(root.path().join("history"), cwd, false)?;
+    let test = "rustc --test counter.rs -o counter_test && ./counter_test";
+    let (api, worker) = scripted_model(vec![
+        step(
+            "seed",
+            "edit",
+            r#"echo once >> edits
+echo 'fn next(n:i32)->i32{n-1} #[test] fn increments(){assert_eq!(next(2),3)}' > counter.rs
+printf '%030000d' 1; echo seeded"#,
+        ),
+        json!({"mock_overflow":true}),
+        step("regression", "verify", test),
+        reply("All done"),
+        reply("DONE"),
+        step(
+            "repair",
+            "edit",
+            "sed 's/n-1/n+1/' counter.rs > fixed && mv fixed counter.rs",
+        ),
+        step("pass", "verify", test),
+        reply("Fixed and tested"),
+        reply("DONE"),
+    ])?;
+    let goal = "Implement a Rust counter that increments";
+    assert_eq!(api.turn(&mut s, goal, &vec![]).await?, "Fixed and tested");
+    let req = worker.join().unwrap()?;
+    assert!(req[2]["input"].to_string().len() < req[1]["input"].to_string().len());
+    assert!(req[2]["input"].to_string().contains("seeded"));
+    assert!(req[2]["input"].to_string().contains(goal));
+    assert!(req[3]["input"].to_string().contains("FAILED"));
+    assert!(req[7]["input"].to_string().contains("1 passed"));
+    assert_eq!(std::fs::read_to_string(work.join("edits"))?, "once\n");
+    let saved = journal::progress(&s)?;
+    assert!(
+        saved.contains("Complete")
+            && saved.contains("3 steps passed")
+            && saved.contains("1 failed"),
+        "{saved}"
+    );
+    Ok(())
+}
+
+#[test]
+fn long_output_keeps_private_log_for_later_bash_steps() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let scratch = tempfile::tempdir()?;
+    let (status, preview) = harness::agent_execute(
+        "echo begin; printf '%020000d' 1; echo secret_middle; printf '%030000d' 1; echo end",
+        cwd,
+        &scratch,
+        None,
+    )?;
+    assert!(status.success() && preview.starts_with("begin") && preview.ends_with("end\n"));
+    assert!(!preview.contains("secret_middle"));
+    let file = preview
+        .split_once("Full output for this turn: ")
+        .unwrap()
+        .1
+        .split_once("]\n")
+        .unwrap()
+        .0;
+    let path = std::path::PathBuf::from(file);
+    assert!(path.starts_with(scratch.path()));
+    assert!(
+        harness::agent_execute(
+            &format!("grep -q secret_middle '{}'", file.replace('\'', "'\\''")),
+            cwd,
+            &scratch,
+            None
+        )?
+        .0
+        .success()
+    );
+    drop(scratch);
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn local_skill_catalog_is_scoped_and_lazy() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let work = root.path().join("app");
+    for base in [&work, root.path()] {
+        let folder =
+            base.join(".opencode/skills")
+                .join(if base == work { "lint" } else { "outside" });
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("SKILL.md"), "unloaded body")?;
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        root.path().join(".opencode/skills/outside"),
+        work.join(".opencode/skills/linked"),
+    )?;
+    let guidance = project::instructions(&work)?;
+    assert!(guidance.contains(".opencode/skills/lint/SKILL.md"));
+    for word in ["linked", "outside", "unloaded body"] {
+        assert!(!guidance.contains(word));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_checkpoint_undo_redo_and_conflict() -> Result<()> {
+    use std::{fs, process::Command};
+    let root = tempfile::tempdir()?;
+    let work = root.path().join("app");
+    fs::create_dir(&work)?;
+    let git = |args: &[&str]| -> Result<Vec<u8>> {
+        let result = Command::new("git").args(args).current_dir(&work).output()?;
+        ensure!(result.status.success(), "git error");
+        Ok(result.stdout)
+    };
+    git(&["init", "-q"])?;
+    fs::write(work.join("src.txt"), "staged")?;
+    git(&["add", "src.txt"])?;
+    let index = git(&["ls-files", "--stage"])?;
+    fs::write(work.join("src.txt"), "user edit")?;
+    fs::write(work.join(".env"), "dummy")?;
+    let mut s = store::Session::open(root.path().join("db"), work.to_str().unwrap(), false)?;
+    let (api, mock) = scripted_model(vec![
+        step("a", "edit", "echo changed > src.txt; echo new > other.txt"),
+        step("b", "verify", "test -s other.txt"),
+        reply("Done"),
+        reply("DONE"),
+    ])?;
+    api.turn(&mut s, "update src.txt", &vec![]).await?;
+    mock.join().unwrap()?;
+    fs::write(work.join(".env"), "other dummy")?;
+    checkpoint::local(&s, "/undo").unwrap()?;
+    assert_eq!(fs::read_to_string(work.join("src.txt"))?, "user edit");
+    assert!(!work.join("other.txt").exists());
+    assert_eq!(fs::read_to_string(work.join(".env"))?, "other dummy");
+    checkpoint::local(&s, "/redo").unwrap()?;
+    assert!(work.join("other.txt").exists());
+    fs::write(work.join("src.txt"), "new user change")?;
+    assert!(checkpoint::local(&s, "/undo").unwrap().is_err());
+    assert_eq!(fs::read_to_string(work.join("src.txt"))?, "new user change");
+    assert_eq!(git(&["ls-files", "--stage"])?, index);
+    Ok(())
+}
+
+#[tokio::test]
+async fn parallel_reviewers_return_to_single_editor() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session =
+        store::Session::open(root.path().into(), root.path().to_str().unwrap(), false)?;
+    let (api, mock) = scripted_model(vec![
+        reply("Design note"),
+        reply("Testing note"),
+        step("a", "edit", "echo edited > file"),
+        step("b", "verify", "test -s file"),
+        reply("Done"),
+        reply("DONE"),
+    ])?;
+    api.turn(&mut session, "/team write file", &vec![]).await?;
+    let requests = mock.join().unwrap()?;
+    assert!(requests[..2].iter().all(|v| v.get("tools").is_none()));
+    for expected in ["Design note", "Testing note"] {
+        assert!(requests[2]["input"].to_string().contains(expected));
+    }
+    assert_eq!(
+        session
+            .items
+            .iter()
+            .filter(|v| v["type"] == "function_call")
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn request_and_dollar_limits_survive_resume() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut session = store::Session::open(dir.path().into(), dir.path().to_str().unwrap(), false)?;
+    let (log, _) = journal::Journal::open(&session, false)?;
+    session.items.push(json!({"role":"user","content":"test"}));
+    session.save(0)?;
+    let model = Some("gpt-5.4-mini");
+    assert!(log.reserve(None, Some(0.), model).is_err());
+    assert!(log.reserve(None, Some(0.1), Some("unknown")).is_err());
+    log.reserve(Some(1), Some(0.1), model)?;
+    journal::CURRENT
+        .scope(log, async {
+            usage::report(
+                &json!({"usage":{"input_tokens":10000,"output_tokens":10}}),
+                model,
+                None,
+            )
+        })
+        .await?;
+    let (log, _) = journal::Journal::open(&session, true)?;
+    assert!(log.reserve(Some(1), None, model).is_err());
+    assert!(log.reserve(None, Some(0.001), model).is_err());
+    log.reserve(Some(2), Some(0.1), model)?;
+    Ok(())
+}
+
+#[test]
+fn replan_once_per_failure_cluster() -> Result<()> {
+    let mut task = task::Task::new("fix the unit tests", &[]);
+    for i in 0..6 {
+        task.command(&format!("make test CASE={i}"))?;
+        task.result("id", "verify", false, "error", false);
+        task.replan()?;
+        let mut feedback = vec![];
+        task.feedback(&mut feedback);
+        assert_eq!(feedback.len(), usize::from(i == 2 || i == 5));
+        task.replan()?;
+        task.feedback(&mut feedback);
+        assert!(feedback.len() <= 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn browser_command_uses_project_tests_without_downloading() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut session = store::Session::open(dir.path().into(), dir.path().to_str().unwrap(), false)?;
+    std::fs::write(
+        dir.path().join("Makefile"),
+        "test-browser:\n\t@echo browser-ok\n",
+    )?;
+    let cmd = harness::direct("/ui-test").unwrap();
+    let (exit, text) = harness::run(&mut session, "/ui-test", cmd)?;
+    assert!(exit.success() && text.contains("browser-ok"), "{text}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn pinned_goal_survives_other_turn_and_dashboard_recovers_totals() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let open = |resume| store::Session::open(dir.path().into(), cwd, resume);
+    let mut s = open(false)?;
+    let (api, mock) = scripted_model(vec![
+        step("once", "edit", "echo one >> counter"),
+        reply("Need a check"),
+        reply("BLOCKED waiting for approval"),
+        reply("Hello"),
+        reply("Done"),
+        reply("DONE"),
+        step("verify", "verify", "test $(wc -l < counter) -eq 1"),
+        reply("Verified"),
+        reply("DONE"),
+    ])?;
+    let objective = "/goal Implement counter";
+    api.turn(&mut s, objective, &vec![]).await?;
+    assert!(checkpoint::local(&s, "/goal").unwrap()?.contains("Paused"));
+    assert!(api.turn(&mut s, "/goal other", &vec![]).await.is_err());
+    api.turn(&mut s, "Hi", &vec![]).await?;
+    drop(s);
+    let mut s = open(true)?;
+    assert_eq!(api.turn(&mut s, "/goal resume", &vec![]).await?, "Verified");
+    let requests = mock.join().unwrap()?;
+    assert!(
+        requests[4]["input"]
+            .to_string()
+            .contains("Implement counter")
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("counter"))?,
+        "one\n"
+    );
+    let totals = usage::dashboard(&s.library.db, s.id, cwd)?;
+    assert_eq!(totals["tokens"], 200);
+    assert_eq!(totals["input"], 160);
+    assert_eq!(totals["output"], 40);
+    assert_eq!(totals["calls"], 8);
+    assert!(totals["cost"].is_null());
+    assert!(usage::dashboard(&s.library.db, s.id, "different")?.is_null());
+    assert!(usage::dashboard(&s.library.db, s.id + 1, cwd)?.is_null());
+    assert!(
+        checkpoint::local(&s, "/goal status")
+            .unwrap()?
+            .contains("Complete")
+    );
+    assert!(api.turn(&mut s, "/goal resume", &vec![]).await.is_err());
+    checkpoint::local(&s, "/goal clear").unwrap()?;
+    assert!(journal::pinned(&s)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_rejects_duplicate_ids_and_ambiguous_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let mut session = store::Session::open(dir.path().into(), cwd, false)?;
+    let (log, _) = journal::Journal::open(&session, false)?;
+    session
+        .items
+        .push(json!({"role":"user","content":"Fix the counter"}));
+    session.save(0)?;
+    journal::CURRENT
+        .scope(log, async {
+            assert!(journal::claim(
+                "first",
+                "edit",
+                "echo one >> counter",
+                &json!({})
+            )?);
+            std::fs::write(dir.path().join("counter"), "one\n")?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?;
+    drop(session);
+    let mut session = store::Session::open(dir.path().into(), cwd, true)?;
+    let (api, mock) = scripted_model(vec![
+        step("first", "edit", "echo other >> counter"),
+        step("retry", "edit", "echo one >> counter"),
+        step("check", "verify", "test $(wc -l < counter) -eq 1"),
+        reply("Checked after interruption"),
+        reply("DONE"),
+    ])?;
+    api.turn(&mut session, "continue", &vec![]).await?;
+    let requests = mock.join().unwrap()?;
+    assert!(
+        requests[2]["input"]
+            .to_string()
+            .contains("Skipped duplicate")
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("counter"))?,
+        "one\n"
+    );
     Ok(())
 }

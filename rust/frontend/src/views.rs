@@ -261,6 +261,11 @@ fn Chat() -> impl IntoView {
             <div id="log" aria-live="polite">
             </div>
             <div class="composer">
+                <div id="taskProgress" role="progressbar" aria-label="Supercode is working"></div>
+                <div id="taskControls">
+                    <span id="taskStatus" role="status">"Starting…"</span>
+                    <button id="cancelTask" title="Cancel current task (Ctrl+C or Ctrl+Z)">"Cancel"</button>
+                </div>
                 <div id="attachments">
                 </div>
                 <input hidden=true type="file" id="files" accept="image/png,image/jpeg,image/webp" multiple=true/>
@@ -302,6 +307,12 @@ fn Dashboard() -> impl IntoView {
                     </button>
                 </div>
             </div>
+            <section class="panel" id="taskUsage" aria-live="polite">
+                <div class="eyebrow">"LATEST TASK · SELECTED SESSION"</div>
+                <strong id="taskTokens">"No token usage reported"</strong>
+                <div id="taskBreakdown"></div>
+                <div id="taskCost"></div>
+            </section>
             <div id="metrics">
             </div>
             <div class="panels">
@@ -613,6 +624,15 @@ fn Settings() -> impl IntoView {
                 </div>
                 <p id="keyHelp" class="small">
                 </p>
+                <div id="localPresets" hidden=true>
+                    <label for="localPreset">"Ollama presets"</label>
+                    <select id="localPreset">
+                        <option value="">"Choose a local model"</option>
+                        <option value="muse-glimmer-1.5:30b">"muse-glimmer-1.5:30b"</option>
+                        <option value="inkling-2-mini:26b-a5b-nvfp4">"inkling-2-mini:26b-a5b-nvfp4"</option>
+                        <option value="qwen3:1.7b">"qwen3:1.7b"</option>
+                    </select>
+                </div>
                 <label for="model">
                     "Model ID"
                 </label>

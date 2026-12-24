@@ -21,24 +21,34 @@ pub static STOP: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::
 
 #[cfg(windows)]
 pub fn listen() -> io::Result<()> {
-    ctrlc::set_handler(|| STOP.cancel()).map_err(io::Error::other)
+    ctrlc::set_handler(crate::activity::interrupt).map_err(io::Error::other)
 }
 #[cfg(unix)]
 pub fn listen() -> io::Result<()> {
     // A separate signal reader also wakes shutdown while Bash or stdin is blocking.
     let mut signals = Signals::new([SIGINT, SIGTSTP, SIGTERM])?;
     thread::spawn(move || {
-        if signals.forever().next().is_some() {
-            STOP.cancel();
+        for signal in signals.forever() {
+            if signal == SIGTERM {
+                STOP.cancel();
+                break;
+            }
+            crate::activity::interrupt();
         }
     });
     Ok(())
 }
 
-pub fn wait_child(mut child: Child) -> io::Result<ExitStatus> {
-    while !STOP.is_cancelled() {
+pub fn wait_child(mut child: Child, timeout: Option<Duration>) -> io::Result<(ExitStatus, bool)> {
+    let start = std::time::Instant::now();
+    let mut expired = false;
+    while !crate::activity::cancelled() {
         if let Some(status) = child.try_wait()? {
-            return Ok(status);
+            return Ok((status, false));
+        }
+        if timeout.is_some_and(|limit| start.elapsed() >= limit) {
+            expired = true;
+            break;
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -58,5 +68,5 @@ pub fn wait_child(mut child: Child) -> io::Result<ExitStatus> {
         thread::sleep(Duration::from_millis(300));
         let _ = killpg(group, Signal::SIGKILL);
     }
-    child.wait()
+    Ok((child.wait()?, expired))
 }

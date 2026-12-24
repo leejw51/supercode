@@ -1,7 +1,8 @@
 # SUPERCODE
 
 A Rust CLI with one tool, Bash. The model writes a command, sees the result,
-and repeats until it answers. No command allowlist, approval prompts, or turn limit.
+and reviews the result before finishing a coding task. Bash runs without
+an allowlist or approval prompts.
 
 **Run only in a trusted environment.** Commands can change or delete anything
 your account can access, use the network, and read credentials including
@@ -128,11 +129,13 @@ to the coding agent, which can run Bash repeatedly to inspect, edit and test.
 
 Each command uses a fresh `bash -c` in the session base folder with stdin closed.
 Use `cd subdir && ...` within one command. The model receives the exit status
-and last 32 KiB of combined output. Commands print to stderr, answers to
-stdout. There is no command timeout. Ctrl+C and Ctrl+Z both close Supercode and restore the terminal.
-Closing a client leaves the server and its accepted work running. Closing the
-server or standalone agent stops its active Bash process group. Completed
-steps remain in history. Unsent drafts are discarded.
+and a 32 KiB preview of combined output. Commands print to stderr, answers to
+stdout. Direct commands have no timeout. Model commands have a time limit. During an interactive task on macOS or Linux,
+Ctrl+C and Ctrl+Z cancel the foreground task and its Bash process group.
+At an idle prompt either shortcut exits. The desktop and browser chat also
+have a Cancel button. SSH tabs keep their own terminal shortcuts. Closing a
+browser tab can leave accepted work running. Cancelling does not undo edits.
+Completed steps and their command output remain in session history.
 
 ### Coding workflows
 
@@ -143,10 +146,20 @@ steps remain in history. Unsent drafts are discarded.
   Both modes disable model tools.
 - `/compact` asks the model to summarize its working context. Subsequent
   requests use the completed summary while SQLite and JSONL retain history.
-- Each model turn reads project guidance from the nearest Git root down
-  to the session base folder. The first nonempty regular file at each level wins
-  in the order `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`. The combined
-  budget is 32 KiB. Outside Git only the session base folder is checked.
+- Each model turn reads project guidance only from the selected working
+  directory. The first nonempty regular file wins
+  in the order `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`. The limit is 32 KiB.
+- On macOS, model Bash calls and project snapshots use a file access policy
+  with the working folder, private temporary storage and runtime paths
+  (including Homebrew, Xcode and Rust). Each agent turn has a fresh temporary home shared by its Bash calls.
+  Helpers that require private settings, image API credentials or history
+  cannot use your normal home directory. Supercode still saves the session and
+  supplies project notes. Network access and file metadata are not isolated.
+  Direct commands such as `!cat` and other platforms lack this OS restriction.
+  Use a separate session when switching projects.
+- Model inspection commands time out after ten seconds. The agent receives
+  the timeout as a tool result and can continue. Builds and tests should use
+  the edit and verification phases as appropriate.
 
 ## Run without a key
 
@@ -167,7 +180,7 @@ still has filesystem and network access in both modes.
 ## Server, web console and remote client
 
 Use OpenSSL 3 for the one-time certificate setup. Start the server in the
-project you want to control. It stays in the foreground until Ctrl+C or Ctrl+Z.
+project you want to control. It stays in the foreground until you exit the idle prompt.
 
 ```bash
 # Bare supercode starts this server too. First loopback launch creates TLS files.
@@ -404,6 +417,103 @@ hashtags in text or add them manually on a record. Changing manual tags
 leaves embedded tags intact. The agent uses these same commands through
 Bash. Cross-project results can become context for the active provider.
 
+## Agent progress and estimates
+
+For new runnable projects, Supercode defaults to a Makefile with `make run`,
+`make start`, `make end` and `make test`. Explicit user instructions take
+precedence. A one-shot CLI can use `start` as an alias for `run`.
+
+The web Dashboard polls local SQLite every two seconds while open. It shows
+the selected session’s latest task in its current folder, including cumulative
+tokens, input, output, API responses and estimated USD, KRW and HKD costs.
+Numbers update after provider responses. A dash indicates missing breakdowns
+or older records. Partial totals include only reported values. Refreshing the
+dashboard does not call a model.
+
+Each model response reports input, output and cumulative task tokens.
+The CLI sends progress to stderr. Supported OpenAI models use standard
+[model prices](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+with cached input priced separately. Estimates exclude additional fees and
+discounts. Unknown prices show as unavailable. Currency conversions use
+[ECB reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html)
+from 2026-12-23. To override, export `SUPERCODE_KRW_PER_USD` and
+`SUPERCODE_HKD_PER_USD` before starting Supercode.
+
+`SUPERCODE_TASK_BUDGET_USD` optionally displays the estimated amount left
+in a task budget. This is informational and does not stop execution.
+The remaining token count comes from the provider's rate-limit header.
+Check the provider's billing dashboard for account credit.
+
+To continue an interrupted job in the same folder and provider, use
+`supercode run --resume "continue"` or type `계속` in the same session.
+SQLite records tool starts, outcomes, review feedback, retries, checkpoints
+and reported usage. The agent receives the original goal and recent
+progress, including a warning to check for changes after an interrupted
+command. It cannot recover unreported usage or resume a process mid-command.
+Keep the local database private. Command results can include sensitive data.
+
+### Agent commands
+
+| Command | Behavior |
+| --- | --- |
+| `/goal TASK` | Start a coding goal pinned to this session and directory. A blocked or interrupted goal stays paused until you continue. |
+| `/goal`, `/goal status` | Check the saved goal without a model request. Use Ctrl+C/Z or the web Cancel button during execution to pause. |
+| `/goal resume` | Resume the pinned goal even after another conversation turn. Reuse its progress and usage ledger. |
+| `/goal clear` | Unpin the goal locally, keeping files and history. |
+| `/team TASK` | Two parallel model requests review design and tests. One editor uses their suggestions and runs Bash. This adds provider usage. |
+| `/checkpoints` | Show the latest ten local checkpoints for this folder and session. |
+| `/undo [ID]`, `/redo [ID]` | Reverse or reapply one edit group. Omitting the ID selects the most recent checkpoint. |
+| `/ui-test` | Run the installed project Playwright tests with failure traces, or use the project's `make test-browser` target. No automatic install. |
+| `/mcp list`, `/mcp call NAME JSON` | List or invoke tools on the explicitly configured local MCP server. |
+
+At Git roots with a regular `.git` directory, agent edit and artwork steps
+capture private trees under `checkpoints/` beside the provider database.
+They include tracked and nonignored untracked regular files. Symlinks,
+common secret filenames, build folders and files over 8 MiB are skipped.
+The snapshot limit is 128 MiB. Keep this directory private as filename
+filters cannot identify every secret. No branch or staging changes are
+required. Restore checks the captured tree and patch before writing files.
+Changes outside the captured set, running processes and external side effects
+cannot be undone. Avoid concurrent edits during a command.
+
+For local MCP, set `SUPERCODE_MCP_COMMAND` to a JSON array with an absolute
+executable path and arguments before starting Supercode. Only configure a
+trusted executable. Each explicit request starts a fresh stdio process
+with a reduced environment and a 30-second deadline. Remote clients with
+console access can invoke these tools. Responses are limited to 1 MiB.
+MCP commands are user-driven and do not send their results to the model.
+
+Set `SUPERCODE_MAX_REQUESTS` to cap model HTTP attempts per task, including
+retries, reviews and resumed work. `SUPERCODE_MAX_TASK_USD` pauses new model
+requests after reported estimated cost reaches the threshold. Unknown
+prices block calls under this option. In-flight calls can exceed it.
+These controls apply to the coding loop. Separate commands, external
+services and image generation are outside this budget. Increase the limit
+before resuming a paused task. After three consecutive failed checks,
+the next model step is asked to revise the plan using the observed failures.
+
+### Local tools and recovery
+
+- Type `/todo` or `/progress` in the session to see completed and failed
+  steps, unfinished items, and token counts from SQLite without a model call.
+- Place project skills in `.opencode/skills/NAME/SKILL.md`,
+  `.agents/skills/NAME/SKILL.md` or `.supercode/skills/NAME/SKILL.md`.
+  Use letters, digits, hyphens and underscores for names. The prompt lists
+  up to 32 paths. The agent can read relevant instructions with Bash.
+- Model commands default to 120 seconds with up to 600 seconds on request.
+  Inspections have a 10-second limit. Timeout stops the command group and
+  returns partial output. For output above 32 KiB, the agent can inspect
+  the full temporary log during that turn. Direct shell commands keep their
+  existing behavior.
+- After a context overflow, Supercode retries inference with the request,
+  checkpoint and recent evidence. A second overflow stops the turn with
+  progress saved. The retry does not execute previously completed tools.
+- CI blocks paid test targets. Run `make test` for local regression tests.
+  The Rust coding test uses scripted provider messages and a real compiler.
+
+These features adapt the [OpenCode session runner](https://github.com/anomalyco/opencode/tree/f75967e54b/packages/core/src/session/runner)
+and its shell, skills and task-list behavior in Rust.
+
 ## Memory and the Bash loop
 
 ```bash
@@ -420,11 +530,30 @@ can read or save more through `"$SUPERCODE" memory` in Bash. Keep secrets out.
 
 - Bash is the only model tool. Each call returns status and output for the
   next iteration. The model is instructed to inspect project instructions,
-  plan, act, test, and record progress. Recent turns are retained and older
-  tool results shortened on the wire. This is not a hard token budget.
+  plan, act, test, and record progress. For coding requests a separate
+  tool-free model call checks a proposed answer against Bash results. A
+  successful verification call must come from this turn. A missing check
+  or unfinished feature sends the task back to Bash. A genuine blocker,
+  refusal, repeated identical command or repeated replies without action
+  can stop the loop. This review is a model judgment and can miss defects.
+- Long sessions automatically summarize older work after roughly 96 KB
+  of history when a recent tool or turn boundary is available. Checkpoints
+  are stored with SQLite session events. Recent exchanges and the current
+  goal stay in context. Full history remains searchable. Use
+  `supercode run --resume "continue"` in the same project and provider.
+  Review and summarization calls consume model usage.
+- For visual assets, Bash can invoke
+  `"$SUPERCODE" generate-image --provider openai 'original pixel art forest'`.
+  OpenAI, Gemini and Grok use their own image APIs. This can incur extra
+  charges. The command prints a new filename in the current directory.
+  Use Setup or a private .env file for credentials because the agent's
+  Bash environment excludes provider keys. Export `SUPERCODE_IMAGES=0`
+  before starting Supercode to disable this helper.
 - OpenAI Responses uses JSON with `store: false`. A three-second HTTP/3
-  probe selects QUIC or HTTPS over TCP. Transient 429/502/503/504 responses
-  retry up to three times. The Makefile sets the reqwest HTTP/3 build flag.
+  probe selects QUIC or HTTPS over TCP. The Rust port of OpenCode’s retry policy
+  retries transient model failures up to ten times with jitter and limits timeout
+  retries to three. Backoff is cancellable. Completed Bash commands are never
+  replayed by this policy. The Makefile sets the reqwest HTTP/3 build flag.
 - SQLite stores sessions, packed Cap’n Proto events and project notes in
   `~/.supercode/history.db` for OpenAI, `~/.supercode/local/history.db` for Ollama or
   `~/.supercode/<provider>/history.db` for the other services. Migrations
@@ -432,6 +561,19 @@ can read or save more through `"$SUPERCODE" memory` in Bash. Keep secrets out.
   events beside the database. Resume rebuilds the transcript from SQLite.
 
 ## Development
+
+Run `make test-phonebook-live` to give the OpenAI agent an empty Rust project
+directory and independently check its generated tests, persistent contacts,
+lookup and deletion. This billable test executes model-generated code.
+
+Run `make test-agent-live` to exercise the CLI with a real OpenAI model.
+The test reads an exported `OPENAI_API_KEY` or maps `OPENAI_API_CODE` to that key
+for the test process. It uses billable requests and runs model-selected Bash
+commands with your account permissions. Use a disposable environment.
+The temporary project and home directory keep test files and SQLite history
+separate from your usual sessions. The test checks for a failing reproduction,
+a passing rerun, correct movement across 713 cases and regression tests
+that catch both boundary defects. This test runs separately from `make test`.
 
 Run `make` for help. Use Node 22+ and `npm ci` before testing.
 The console components live in `frontend/src`. Trunk compiles them to WebAssembly before Cargo embeds them in the backend. Run `make web` to build the console and regenerate the checked-in JavaScript integration bundles. Use `make build` before running Cargo directly on a fresh checkout.
