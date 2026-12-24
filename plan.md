@@ -11,6 +11,22 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 3. Expand interactive debugging and collaboration. Reconnect to running services, cancel individual workers and review changes before merging.
 4. Prefer existing Bash commands and project-local Playwright. Keep basic MCP support. Defer a separate plugin system. Prioritize autonomous verification and recovery.
 
+## Next project — VIBE SHELL
+
+Start after the current agent verification, data protection and CI fixes are complete. This is a user-initiated coding session. Scheduled or unattended remote jobs remain deferred under C5.
+
+**Goal.** Vibe Shell coordinates work across SSH terminals on selected machines from a single prompt. A Three.js view shows each terminal typing, editing, building and testing in real time. The user can follow several cursors at once and focus any tile to inspect the actual session.
+
+| Stage | Deliverable | Acceptance check |
+| --- | --- | --- |
+| V1 | Rust and Leptos session selection with a Three.js grid from 1×1 to 8×8. Show live state, host aliases, focus, connection loss and independent cursors. | Exercise 1, 4, 16 and 64 synthetic sessions. Reject a 65th session. Resizing and switching focus preserve identity. |
+| V2 | Animate actual input and edits as human-paced typing. Keep separate ordered event queues for each terminal. Support Korean text, backspace, multiline edits, catch-up and reduced motion. | Replay concurrent fixtures. Cursor position, text and completion match the real terminal. Animation never sends keystrokes or delays cancellation. Never render secret input. |
+| V3 | Bind each selected SSH session to an approved remote project directory and a restricted execution environment. Keep credentials in the existing SSH authentication flow, outside prompts and logs. | Use disposable SSH fixtures. Reject unapproved hosts, stale sessions, path escapes, destructive commands and commands during password prompts. |
+| V4 | Give the agent one goal and a bounded set of remote Bash workers. Inspect each project, coordinate dependent edits, run tests, repair failures and report per-host results. | Run one prompt on two isolated fixtures with different tasks. Break one test, repair and verify it, and preserve the other host's changes. |
+| V5 | Per-session and global cancellation, manual takeover, SQLite checkpoints, reconnect, usage accounting and final report. | Disconnect during a write. Reconcile the result before resuming, prevent duplicate commands, and show verified, failed and interrupted hosts separately. |
+
+Use synthetic data for development and CI. Do not auto-connect saved hosts. Keep the grid size independent of concurrency limits and provider budgets. Render actual terminal events in live mode and label any fixture replay as a demo.
+
 ## Operating rules
 
 - Work only in the explicitly selected project. Run autonomous tools under OS isolation, with private scratch space and read-only runtime dependencies. Refuse unsupported configurations. Preserve the user's existing edits.
