@@ -411,7 +411,7 @@ impl Task {
         }
         if !success {
             if output.contains("could not find `Cargo.toml`") {
-                self.feedback=Some("Cargo found no manifest. Inspect the existing Makefile and source entry point. For a rustc project, use make test and make. Do not retry Cargo without a manifest.".into());
+                self.feedback=Some("Cargo found no manifest. Inspect source and build files. Choose the correct compiler or runtime. Do not retry Cargo without a manifest.".into());
             }
             if matches!(phase, "verify" | "playtest") {
                 self.verified = false;
@@ -446,7 +446,7 @@ impl Task {
             || cmd.contains("--version");
         if listing && phase == "verify" && !self.has_verification() {
             self.ambiguous_checks += 1;
-            self.feedback = Some("The last command mixed inspection or masked status with verification. Run a standalone check now in phase verify. For an existing Makefile use make test && make unless instructed otherwise. No leading ls, cat, sed or echo. Do not append diagnostics or change files in this check.".into());
+            self.feedback = Some("The last command mixed inspection or masked status with verification. Run a standalone check now in phase verify. Choose the command from the actual project and user instructions. No leading ls, cat, sed or echo. Do not append diagnostics or change files in this check.".into());
         }
         // The reviewer checks actual behavior. A runtime check can also be
         // launched through a wrapper or under a debugger.

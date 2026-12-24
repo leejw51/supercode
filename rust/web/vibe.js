@@ -734,8 +734,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       : 'What should the team do?\nRun each project and fix any errors'
     run.textContent = ko ? '실행 ↑' : 'Run ↑'
     run.title = ko
-      ? '빈 입력 또는 run은 각 노드의 GUID 폴더에서 make 실행'
-      : 'An empty prompt or run executes make in each node folder'
+      ? '빈 입력 또는 run은 AI가 각 프로젝트에 맞는 실행 방법을 선택합니다'
+      : 'For run or an empty prompt, AI chooses how to run each project'
     run.disabled = !n || busy || !$('vibeStop').hidden
   }
   // Keep the textarea stationary throughout native focus, selection and IME input.

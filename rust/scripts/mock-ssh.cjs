@@ -49,14 +49,20 @@ const server = new Server(
                 stream.end()
                 return
               }
-              if (body.includes("run='make'")) {
-                stream.write('MAKE-RESULT')
+              if (body.includes("run='./demo'")) {
+                stream.write('AI-RUN')
                 stream.exit(0)
                 stream.end()
                 return
               }
-              if (body.includes("run='test ! -e Cargo.toml")) {
+              if (body.includes("run='rustc hello.rs -o hello && ./hello'")) {
+                stream.write('Hello, world!')
                 stream.exit(0)
+                stream.end()
+                return
+              }
+              if (body.includes("run='test -f Cargo.toml'")) {
+                stream.exit(1)
                 stream.end()
                 return
               }

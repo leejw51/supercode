@@ -638,6 +638,7 @@ async fn rust_make_project_recovers_from_cargo_suggestion() -> Result<()> {
     let (api, mock) = scripted_model(vec![
         step("edit", "edit", "echo 'fn main() {}' > main.rs"),
         step("wrong", "verify", "cargo test"),
+        step("correct", "verify", "make test && make"),
         reply("Verified"),
         reply("DONE"),
     ])?;
@@ -645,13 +646,13 @@ async fn rust_make_project_recovers_from_cargo_suggestion() -> Result<()> {
         .await?;
     mock.join().unwrap()?;
     assert!(
-        session.items[3]["arguments"]
+        session.items[5]["arguments"]
             .as_str()
             .unwrap()
             .contains("make test && make")
     );
     assert!(
-        session.items[4]["output"]
+        session.items[6]["output"]
             .as_str()
             .unwrap()
             .contains("fn main()")
@@ -670,7 +671,7 @@ fn mixed_make_probe_requests_a_standalone_check() -> Result<()> {
         input[0]["content"]
             .as_str()
             .unwrap()
-            .contains("make test && make")
+            .contains("standalone check")
     );
     assert!(task.needs_standalone_check());
     task.command("make test && make")?;
@@ -694,7 +695,12 @@ fn alternating_bash_loop_stops_and_accepts_a_new_approach() -> Result<()> {
         );
         let mut input = vec![];
         task.feedback(&mut input);
-        assert!(input[0]["content"].as_str().unwrap().contains("make test"));
+        assert!(
+            input[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("no manifest")
+        );
         assert!(task.command("cat main.rs")?);
     }
     assert!(!task.command("cargo test")?);

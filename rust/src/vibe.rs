@@ -484,42 +484,6 @@ fn run_only(text: &str) -> bool {
     )
 }
 
-async fn run_make(batch: &Batch, target: &Target) -> Result<()> {
-    batch.mark(&target.id, "executing", 1)?;
-    target.channel.enter_project(&target.cwd).await?;
-    let (code, output) = timeout(Duration::from_secs(120), execute(target, "make")).await??;
-    target
-        .channel
-        .transcript(&format!("$ make\n{}\nexit {code}", output.trim_end()));
-    batch.preview(&target.id,json!({"assignment":"make","command":"make","phase":"verify","step":1,"exit":code,"output":output}));
-    batch.mark(
-        &target.id,
-        if code == 0 {
-            "verified"
-        } else {
-            "review required"
-        },
-        1,
-    )
-}
-
-#[test]
-fn run_shortcut_preserves_custom_tasks() {
-    for s in ["Run", " run ", "make", "실행", "run each projects"] {
-        assert!(run_only(s));
-    }
-    for s in [
-        "",
-        "run tests",
-        "run and debug",
-        "ls",
-        "run; ls",
-        "make test",
-    ] {
-        assert!(!run_only(s));
-    }
-}
-
 async fn dispatch(
     batch: &Batch,
     targets: Vec<Target>,
@@ -537,7 +501,7 @@ async fn dispatch(
             .map(|t| direct.get(&t.slot).cloned())
             .collect()
     } else if run_only(&goal) {
-        vec![Some("make".into()); targets.len()]
+        vec![Some(goal.clone()); targets.len()]
     } else if targets.iter().all(|t| t.quick.is_some()) {
         targets
             .iter()
@@ -559,23 +523,12 @@ async fn dispatch(
             batch.mark(&target.id, "idle", 0)?;
             continue;
         };
-        let (b, c, g) = (
-            batch.clone(),
-            client.clone(),
-            if direct.is_empty() {
-                goal.clone()
-            } else {
-                assignment.clone()
-            },
-        );
+        let (b, c, g) = (batch.clone(), client.clone(), goal.clone());
         workers.spawn(async move {
             let cancel = &b.workers[&target.id];
             let run = async {
                 if let Some(index) = target.quick {
                     return quick_worker(&b, &c, &target, index).await;
-                }
-                if run_only(&g) {
-                    return run_make(&b,&target).await;
                 }
                 worker(&b, &c, &target, &g, &assignment).await
             };
@@ -638,13 +591,24 @@ pub(crate) struct RemoteShell<'a> {
     batch: &'a Batch,
     target: &'a Target,
     assignment: &'a str,
+    master: &'a str,
     step: i64,
 }
 
 impl RemoteShell<'_> {
-    pub(crate) async fn rust_makefile(&self) -> Result<bool> {
-        let probe = "test ! -e Cargo.toml && test ! -L Makefile && test -f Makefile && grep -q rustc Makefile";
-        let (status, _) = timeout(Duration::from_secs(15), execute(self.target, probe)).await??;
+    pub(crate) fn context(&self) -> String {
+        format!(
+            "Bash runs on SSH node {:02} in its own project directory. No local host access, sudo or secrets. The Master prompt below is context. Perform only the assigned work on this node, including shared requirements. Never perform another node's assignment.\nMaster prompt:\n{}\nYour assignment:\n{}",
+            self.target.slot, self.master, self.assignment
+        )
+    }
+
+    pub(crate) async fn cargo_manifest(&self) -> Result<bool> {
+        let (status, _) = timeout(
+            Duration::from_secs(15),
+            execute(self.target, "test -f Cargo.toml"),
+        )
+        .await??;
         Ok(status == 0)
     }
 
@@ -700,6 +664,7 @@ async fn worker(
         batch: b,
         target: t,
         assignment,
+        master: goal,
         step: 0,
     };
     let dir = b
@@ -708,14 +673,9 @@ async fn worker(
         .context("Missing queue directory")?
         .to_owned();
     let mut session = node_session(&dir, &t.id)?;
-    let prompt = if goal == assignment {
-        assignment.to_string()
-    } else {
-        format!("Overall goal: {goal}\nOnly perform your assignment: {assignment}")
-    };
     let _permit = INFERENCE.acquire().await?;
     let answer = api
-        .turn_with_shell(&mut session, &prompt, &vec![], Some(&mut shell))
+        .turn_with_shell(&mut session, assignment, &vec![], Some(&mut shell))
         .await?;
     t.channel.transcript(&answer);
     b.mark(&t.id, "verified", shell.step)

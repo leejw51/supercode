@@ -581,14 +581,22 @@ const assert = require('node:assert')
         })
         let output
         if (!body.tools) {
-          assert(/test passed|Demo output/.test(JSON.stringify(body.input)))
+          assert(/test passed|Demo output|AI-RUN|Hello, world!/.test(JSON.stringify(body.input)))
           phases.push('review')
           output = answer('DONE')
-        } else if (last && /test passed|Demo output/.test(last.output)) {
+        } else if (last && /test passed|Demo output|AI-RUN|Hello, world!/.test(last.output)) {
           output = answer('Verified the project.')
         } else {
           const repair = last?.output.includes('fixture failed')
           const cargo = JSON.stringify(body.input.at(-1)).includes('run hello world in rust')
+          const runProject = body.instructions.includes('Your assignment:\nrun\n') || body.instructions.endsWith('Your assignment:\nrun')
+          const missing = JSON.stringify(body.input.at(-1)).includes('no Cargo.toml')
+          if (cargo) assert(body.instructions.includes('Master prompt:\n01: run hello world in rust'))
+          let command = 'make test'
+          if (repair) command = 'make fix'
+          else if (runProject) command = './demo'
+          else if (cargo) command = 'cargo test'
+          else if (missing) command = 'rustc hello.rs -o hello && ./hello'
           const phase = repair ? 'edit' : 'verify'
           phases.push(phase)
           output = {
@@ -597,7 +605,7 @@ const assert = require('node:assert')
             call_id: require('node:crypto').randomUUID(),
             arguments: JSON.stringify({
               phase,
-              command: repair ? 'make fix' : cargo ? 'cargo test' : 'make test',
+              command,
             }),
           }
         }
@@ -851,8 +859,8 @@ const assert = require('node:assert')
           s.rows.length === 4 &&
           s.rows.every(
             (r) =>
-              r.preview?.command === 'make' &&
-              r.preview.output === 'MAKE-RESULT' &&
+              r.preview?.command === './demo' &&
+              r.preview.output === 'AI-RUN' &&
               r.state === 'verified',
           )
         )
@@ -860,11 +868,11 @@ const assert = require('node:assert')
       await p.waitForFunction(
         () =>
           [...document.querySelectorAll('.vsNode .xterm-rows')].filter((el) =>
-            el.textContent.includes('MAKE-RESULT'),
+            el.textContent.includes('AI-RUN'),
           ).length === 4,
       )
-      assert.equal(phases.length, calls)
-      console.log('PASS Master run executes only make and keeps the result on all nodes')
+      assert(phases.length > calls)
+      console.log('PASS Master run executes the AI-selected command and keeps the result on all nodes')
       // A new numbered prompt must not reuse the previous four-node batch.
       await p.fill('#vibeGoal', '01: qsort\n02: bubble sort')
       await p.click('#vibeRun')
@@ -884,8 +892,8 @@ const assert = require('node:assert')
       await p.waitForSelector('#vibeStatus:text("1/1 verified")', { timeout: 16000 })
       const rustRun = await p.evaluate(() => api('vibe-status'))
       assert.equal(rustRun.rows[0].id, four[0])
-      assert.equal(rustRun.rows[0].preview.command, 'make test && make')
-      console.log('PASS Rust Makefile overrides mistaken Cargo check on node 01')
+      assert.equal(rustRun.rows[0].preview.command, 'rustc hello.rs -o hello && ./hello')
+      console.log('PASS AI selects rustc on node 01 after missing Cargo manifest')
       await p.click('#vibeHome')
       await p.waitForFunction(async (ids) => {
         const { rows } = await api('tabs')

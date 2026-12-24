@@ -43,51 +43,6 @@ fn pending_calls(response: &mut [Value], allow_tools: bool) -> Result<Vec<Pendin
     }
     Ok(calls)
 }
-// Only adapt simple, model-selected Cargo checks in a rustc/Makefile
-// project. Keep explicit user choices and commands with custom flags intact.
-async fn resolve_rust_checks(
-    response: &mut [Value],
-    request: &str,
-    cwd: &str,
-    remote: Option<&crate::vibe::RemoteShell<'_>>,
-) -> Result<()> {
-    if request.to_ascii_lowercase().contains("cargo") {
-        return Ok(());
-    }
-    for call in response.iter_mut().filter(|v| {
-        v["type"] == "function_call" && v["name"] == "bash" && v["provider_executed"] != true
-    }) {
-        let Ok(mut args) =
-            serde_json::from_str::<Value>(call["arguments"].as_str().unwrap_or_default())
-        else {
-            continue;
-        };
-        let command = args["command"].as_str().unwrap_or_default().trim();
-        let replacement = match command {
-            "cargo test" | "cargo test && cargo run" => "make test && make",
-            "cargo run" => "make",
-            _ => continue,
-        };
-        let use_make = if let Some(shell) = remote {
-            shell.rust_makefile().await?
-        } else {
-            let dir = std::path::Path::new(cwd);
-            let path = dir.join("Makefile");
-            !dir.join("Cargo.toml").try_exists()?
-                && path
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() < 1_000_000)
-                && std::fs::read_to_string(path).is_ok_and(|text| text.contains("rustc"))
-        };
-        if use_make {
-            args["command"] = json!(replacement);
-            args["phase"] = json!("verify");
-            call["arguments"] = json!(args.to_string());
-        }
-    }
-    Ok(())
-}
-
 struct RunToolsStep {
     response: Vec<Value>,
     calls: Vec<PendingCall>,
@@ -313,7 +268,8 @@ impl Api {
         let request = objective.as_deref().unwrap_or(prompt);
         let mut task = task::Task::new(request, &session.items);
         task.pinned = objective.is_some();
-        let review = objective.is_some() || recovery.is_some() || task::implementation(prompt);
+        let review =
+            !local || objective.is_some() || recovery.is_some() || task::implementation(prompt);
         let start = session.items.len();
         session
             .items
@@ -333,17 +289,12 @@ impl Api {
         if recovery.is_some() {
             activity::show("📂 Resuming saved work · checking the files");
         }
-        let (snapshot, guidance) = if local {
+        let (snapshot, guidance) = if let Some(shell) = remote.as_deref() {
+            (String::new(), shell.context())
+        } else {
             let mut guidance = project::instructions(cwd.as_ref())?;
             guidance.push_str(&project::selected(cwd.as_ref(), prompt)?);
             (project::snapshot(prompt, &cwd)?, guidance)
-        } else {
-            (
-                String::new(),
-                String::from(
-                    "Bash is connected by SSH to the current project. Stay in this directory. No sudo, secrets or host tools. Inspect the remote files with Bash. Modify the existing project in place. A bare programming task means implement it. For a new program replace the old demo entry point, preserve unrelated files and verify that make prints only the requested result. Run make test and make unless instructed otherwise.",
-                ),
-            )
         };
         let mut advice = if local && let Some(request) = prompt.trim().strip_prefix("/advisor ") {
             Some(crate::advisor::consult(request.trim(), false).await?)
@@ -528,15 +479,6 @@ impl Api {
                         .as_array_mut()
                         .map(std::mem::take)
                         .context("missing output")?;
-                    if mode.is_none() && !drafting {
-                        resolve_rust_checks(
-                            &mut response,
-                            &review_request,
-                            &cwd,
-                            remote.as_deref(),
-                        )
-                        .await?;
-                    }
                     let calls = pending_calls(&mut response, mode.is_none() && !drafting)?;
                     if calls.is_empty() {
                         let (answer, refused) = final_answer(&response)?;
@@ -600,6 +542,22 @@ impl Api {
                                 activity::show("🛡️ Command blocked · protecting existing files");
                                 task.resume(&message)?;
                                 results.push(message);
+                                continue;
+                            }
+                            // Give missing prerequisites back to the agent. Never
+                            // substitute a different executable for the model's command.
+                            if matches!(
+                                cmd.trim(),
+                                "cargo test" | "cargo run" | "cargo test && cargo run"
+                            ) && !prompt.to_ascii_lowercase().contains("cargo")
+                                && !(match remote.as_deref() {
+                                    Some(shell) => shell.cargo_manifest().await?,
+                                    None => std::path::Path::new(&cwd).join("Cargo.toml").is_file(),
+                                })
+                            {
+                                let reason = "Skipped: no Cargo.toml in this project. Inspect existing source and build files, choose a compatible command, and verify the requested behavior.";
+                                task.resume(reason)?;
+                                results.push(reason.to_string());
                                 continue;
                             }
                             activity::approve_web_command(cmd).await?;
