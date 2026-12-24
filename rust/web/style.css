@@ -2275,3 +2275,18 @@ body,
 #cancelTask {
   padding: 5px 12px;
 }
+
+#advisorSettings {
+  margin: 14px 0;
+  min-width: 0;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+}
+#advisorSettings legend {
+  color: var(--mint);
+  padding: 0 6px;
+}
+#localPresets select {
+  width: 100%;
+  margin: 6px 0 12px;
+}

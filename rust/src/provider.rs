@@ -111,7 +111,7 @@ impl Provider {
             let saved=p!=Ollama && crate::settings::get(key).is_some_and(|k|!k.trim().is_empty());
             json!({"name":p.name(),"model":p.model(),"keyName":key,"saved":saved,"configured":p==Ollama||p.key().is_some()})
         });
-        json!({"active":self.name(),"providers":providers})
+        json!({"active":self.name(),"providers":providers,"advisor":crate::advisor::config()})
     }
     fn validate_key(self, key: &str) -> Result<()> {
         ensure!(
@@ -147,6 +147,9 @@ impl Provider {
             "enter an API key"
         );
         let mut fields = json!({"SUPERCODE_PROVIDER":self.name()});
+        if self == Ollama {
+            crate::advisor::save(v, &mut fields)?;
+        }
         fields[model_name] = json!(model);
         if !key.is_empty() {
             fields[key_name] = json!(key)

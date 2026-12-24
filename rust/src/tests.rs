@@ -419,7 +419,9 @@ fn future_schema_rejected_and_failed_migration_rolls_back() -> Result<()> {
     Ok(())
 }
 
-fn scripted_model(outputs: Vec<Value>) -> Result<(Api, thread::JoinHandle<Result<Vec<Value>>>)> {
+pub(crate) fn scripted_model(
+    outputs: Vec<Value>,
+) -> Result<(Api, thread::JoinHandle<Result<Vec<Value>>>)> {
     let server = TcpListener::bind("127.0.0.1:0")?;
     let api = Api {
         provider: Provider::Ollama,
@@ -476,7 +478,7 @@ fn scripted_model(outputs: Vec<Value>) -> Result<(Api, thread::JoinHandle<Result
     });
     Ok((api, mock))
 }
-fn reply(text: &str) -> Value {
+pub(crate) fn reply(text: &str) -> Value {
     json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]})
 }
 fn command(id: &str, cmd: &str) -> Value {
@@ -1344,7 +1346,7 @@ async fn pinned_goal_survives_other_turn_and_dashboard_recovers_totals() -> Resu
     assert_eq!(totals["input"], 160);
     assert_eq!(totals["output"], 40);
     assert_eq!(totals["calls"], 8);
-    assert!(totals["cost"].is_null());
+    assert!(totals["cost"].as_str().unwrap().contains("USD 0.000000"));
     assert!(usage::dashboard(&s.library.db, s.id, "different")?.is_null());
     assert!(usage::dashboard(&s.library.db, s.id + 1, cwd)?.is_null());
     assert!(

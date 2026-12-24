@@ -427,6 +427,18 @@ refresh()
 let selected
 function showSettings(settings, chosen = settings.active) {
   $('providers').replaceChildren()
+  const advisor = $('advisorProvider')
+  advisor.onchange = () => {
+    const item = settings.providers.find((p) => p.name === advisor.value)
+    $('advisorModelField').hidden = !item
+    $('advisorModel').value = item?.model || ''
+    $('advisorHint').textContent = !item ? '' : item.configured
+      ? 'Uses the saved ' + names[item.name] + ' key.'
+      : 'Choose ' + names[item.name] + ' above and save its key first.'
+  }
+  advisor.value = settings.advisor?.provider || ''
+  advisor.onchange()
+  if (advisor.value) $('advisorModel').value = settings.advisor.model
   for (const item of settings.providers) {
     const button = document.createElement('button')
     const label = document.createElement('strong'),
@@ -505,6 +517,9 @@ bind('apply', async () => {
   $('secret').value = ''
   $('replaceKey').disabled = true
   resetModels()
+  if (selected === 'ollama') {
+    fields.advisor = { provider: $('advisorProvider').value, model: $('advisorModel').value.trim() }
+  }
   const settings = await api('configure', fields)
   showSettings(settings)
   $('saved').textContent = names[settings.active] + ' saved'

@@ -177,6 +177,30 @@ model. Use a local model for offline inference. Local sessions live in
 `~/.supercode/local/` to keep them separate from OpenAI sessions. Bash
 still has filesystem and network access in both modes.
 
+### Ollama presets and optional cloud advisor
+
+Choose **Setup → Ollama** and pick an installed preset. **Load models**
+queries the local server. Selecting a preset does not download it.
+Run the real local editing test with an installed model using either command.
+
+```sh
+OLLAMA_MODEL=muse-glimmer-1.5:30b make test-ollama
+OLLAMA_MODEL=inkling-2-mini:26b-a5b-nvfp4 make test-ollama
+```
+
+In Setup, save the desired cloud provider key using **Save key only**.
+Return to Ollama, select an advisor and its model, then apply. Advisor mode
+defaults to Off. A normal Ollama task stays local. For one paid consultation,
+type `/advisor Implement a Rust counter and test overflow handling`.
+The cloud provider receives the task text following the command and a fixed
+advisory prompt. Keep secrets out of that text. The request excludes the
+session, project files, images and tools. It permits up to 1,536 output
+tokens and has no automatic retry. Ollama receives the suggestions, edits
+and verifies locally. The local journal records the advice. An interrupted
+task can be continued without calling the advisor again. Local Ollama usage
+counts toward tokens, with zero provider fees. Cloud price estimates depend
+on availability. Do not configure a cloud-backed Ollama model for offline work.
+
 ## Server, web console and remote client
 
 Use OpenSSL 3 for the one-time certificate setup. Start the server in the

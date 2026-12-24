@@ -3,6 +3,7 @@ use reqwest::{Client, Version};
 use serde_json::{Value, json};
 use std::{env, time::Duration};
 mod activity;
+mod advisor;
 mod album;
 mod audit;
 mod auth;
@@ -103,7 +104,10 @@ impl Api {
         })
     }
 
-    async fn complete(&self, mut body: Value) -> Result<Value> {
+    async fn complete(&self, body: Value) -> Result<Value> {
+        self.complete_inner(body, false).await
+    }
+    async fn complete_inner(&self, mut body: Value, once: bool) -> Result<Value> {
         if self.provider == Provider::Ollama && self.model.starts_with("qwen3:") {
             // Qwen3 hybrid models understand this template flag. Keep the
             // output budget available for structured tool calls.
@@ -121,15 +125,28 @@ impl Api {
         if self.provider.chat() {
             body = provider::request(&body)?;
         }
+        if once {
+            body[if self.provider.chat() {
+                "max_tokens"
+            } else {
+                "max_output_tokens"
+            }] = json!(1536);
+        }
         req = req.json(&body);
         if self.h3 {
             req = req.version(Version::HTTP_3);
         }
-        let response = retry::send(
-            req,
-            (self.provider == Provider::Openai).then_some(self.model.as_str()),
-        )
-        .await?;
+        let price_model = match self.provider {
+            Provider::Openai => Some(self.model.as_str()),
+            Provider::Ollama => Some("local:ollama"),
+            _ => None,
+        };
+        let response = if once {
+            journal::reserve(price_model)?;
+            req.send().await?
+        } else {
+            retry::send(req, price_model).await?
+        };
         let remaining = response
             .headers()
             .get("x-ratelimit-remaining-tokens")
@@ -149,11 +166,7 @@ impl Api {
             return Ok(json!({"overflow":true}));
         }
         if status.is_success() || data.get("usage").is_some() {
-            usage::report(
-                &data,
-                (self.provider == Provider::Openai).then_some(self.model.as_str()),
-                remaining,
-            )?;
+            usage::report(&data, price_model, remaining)?;
         }
         // Never execute a partial tool argument stream. Let the task retry
         // with smaller edits while preserving the last durable step.

@@ -88,16 +88,20 @@ impl Counts {
             .or_else(|| usage["prompt_tokens_details"]["cached_tokens"].as_u64())
             .unwrap_or(0)
             .min(input.unwrap_or(0));
-        let usd = input.zip(output).and_then(|(i, o)| {
-            if !matches!(
-                response["service_tier"].as_str(),
-                None | Some("default" | "auto" | "standard")
-            ) {
-                return None;
-            }
-            let (a, b, c) = rates(response["model"].as_str().unwrap_or(model?), i)?;
-            Some(((i - cached) as f64 * a + cached as f64 * b + o as f64 * c) / 1_000_000.)
-        });
+        let usd = if model == Some("local:ollama") {
+            Some(0.)
+        } else {
+            input.zip(output).and_then(|(i, o)| {
+                if !matches!(
+                    response["service_tier"].as_str(),
+                    None | Some("default" | "auto" | "standard")
+                ) {
+                    return None;
+                }
+                let (a, b, c) = rates(response["model"].as_str().unwrap_or(model?), i)?;
+                Some(((i - cached) as f64 * a + cached as f64 * b + o as f64 * c) / 1_000_000.)
+            })
+        };
         Self {
             input,
             output,
@@ -247,6 +251,9 @@ impl Totals {
             limit.is_finite() && limit >= 0.,
             "Invalid SUPERCODE_MAX_TASK_USD"
         );
+        if model == Some("local:ollama") {
+            return Ok(());
+        }
         anyhow::ensure!(
             !self.partial_cost && model.and_then(|m| rates(m, 0)).is_some(),
             "No reliable model price for the USD limit. Progress saved."

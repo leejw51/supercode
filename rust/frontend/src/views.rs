@@ -625,6 +625,22 @@ fn Settings() -> impl IntoView {
                 <p id="keyHelp" class="small">
                 </p>
                 <div id="localPresets" hidden=true>
+                    <fieldset id="advisorSettings">
+                        <legend>"Advisor mode"</legend>
+                        <label for="advisorProvider">"Cloud advisor"</label>
+                        <select id="advisorProvider">
+                            <option value="">"Off · local only"</option>
+                            <option value="openai">"OpenAI"</option>
+                            <option value="claude">"Claude"</option>
+                            <option value="gemini">"Gemini"</option>
+                            <option value="grok">"Grok"</option>
+                        </select>
+                        <label id="advisorModelField" hidden=true>"Advisor model"
+                            <input id="advisorModel" maxlength="160" autocomplete="off" spellcheck="false"/>
+                        </label>
+                        <p id="advisorHint" class="small"></p>
+                        <p class="small">"Use /advisor TASK for one paid request. Only TASK text goes to the advisor. Omit secrets. Ollama handles edits and tests."</p>
+                    </fieldset>
                     <label for="localPreset">"Ollama presets"</label>
                     <select id="localPreset">
                         <option value="">"Choose a local model"</option>
