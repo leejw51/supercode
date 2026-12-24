@@ -1679,3 +1679,32 @@ async fn interrupted_advisor_is_never_charged_twice() -> Result<()> {
         .await;
     Ok(())
 }
+
+#[tokio::test]
+async fn declined_web_command_never_reaches_bash() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut session = store::Session::open(dir.path().into(), dir.path().to_str().unwrap(), false)?;
+    let command = "echo changed > marker";
+    let (api, mock) = scripted_model(vec![step("write", "edit", command)])?;
+    let run = activity::Activity::web(true);
+    let images = vec![];
+    let task = run
+        .clone()
+        .scope(api.turn(&mut session, "Write the marker file", &images));
+    let deny = async {
+        loop {
+            if let Some(prompt) = run.approval() {
+                assert_eq!(prompt["command"], command);
+                run.decide(prompt["id"].as_str().unwrap(), false).unwrap();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(task, deny) }).await?;
+    assert!(result.unwrap_err().to_string().contains("declined"));
+    assert!(!dir.path().join("marker").exists());
+    assert_eq!(mock.join().unwrap()?.len(), 1);
+    Ok(())
+}

@@ -2297,3 +2297,11 @@ body,
   width: 100%;
   margin: 6px 0 12px;
 }
+#approvalCommand {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 28vh;
+  overflow: auto;
+  user-select: text;
+  font-family: var(--mono);
+}

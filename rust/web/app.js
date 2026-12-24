@@ -21,6 +21,7 @@ let progressTimer,
 function showProgress(session) {
   const version = ++progressVersion
   clearTimeout(progressTimer)
+  $('bashApproval').hidden = true
   if (!$('send').disabled) return
   const provider = activeProvider
   const current = () =>
@@ -29,6 +30,25 @@ function showProgress(session) {
     if (!current()) return
     try {
       const status = await api('progress', { session, provider })
+      if (current()) {
+        const gate = $('bashApproval')
+        const approval = status.approval
+        gate.hidden = !approval
+        if (approval) {
+          $('approvalCommand').textContent = approval.command
+          const decide = async (allow) => {
+            if (!current()) return
+            gate.hidden = true
+            try {
+              await api('approve-bash', { session, provider, approval: approval.id, allow })
+            } catch (e) {
+              warn(e)
+            }
+          }
+          $('allowBash').onclick = () => decide(true)
+          $('denyBash').onclick = () => decide(false)
+        }
+      }
       if (current() && status.label) $('taskStatus').textContent = status.label
       if (current() && status.recent?.length) {
         let trace = $('taskTrace')
@@ -383,6 +403,7 @@ $('send').onclick = async () => {
   } finally {
     pendingRuns.delete(session)
     if (activeSession === session) {
+      $('bashApproval').hidden = true
       $('send').disabled = false
       $('send').textContent = 'Send ↑'
     }
@@ -448,14 +469,17 @@ refresh()
 let selected
 function showSettings(settings, chosen = settings.active) {
   $('providers').replaceChildren()
+  $('askBash').checked = settings.askBash === true
   const advisor = $('advisorProvider')
   advisor.onchange = () => {
     const item = settings.providers.find((p) => p.name === advisor.value)
     $('advisorModelField').hidden = !item
     $('advisorModel').value = item?.model || ''
-    $('advisorHint').textContent = !item ? '' : item.configured
-      ? 'Uses the saved ' + names[item.name] + ' key.'
-      : 'Choose ' + names[item.name] + ' above and save its key first.'
+    $('advisorHint').textContent = !item
+      ? ''
+      : item.configured
+        ? 'Uses the saved ' + names[item.name] + ' key.'
+        : 'Choose ' + names[item.name] + ' above and save its key first.'
   }
   const enabled = $('advisorEnabled')
   enabled.checked = settings.advisor?.enabled === true
@@ -539,6 +563,7 @@ $('replaceKey').onclick = async () => {
 }
 bind('apply', async () => {
   const fields = {
+    askBash: $('askBash').checked,
     provider: selected,
     key: $('secret').value.trim(),
     model: $('model').value.trim(),
@@ -547,7 +572,11 @@ bind('apply', async () => {
   $('replaceKey').disabled = true
   resetModels()
   if (selected === 'ollama') {
-    fields.advisor = { enabled: $('advisorEnabled').checked, provider: $('advisorProvider').value, model: $('advisorModel').value.trim() }
+    fields.advisor = {
+      enabled: $('advisorEnabled').checked,
+      provider: $('advisorProvider').value,
+      model: $('advisorModel').value.trim(),
+    }
   }
   const settings = await api('configure', fields)
   showSettings(settings)

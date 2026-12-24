@@ -11,6 +11,9 @@ pub struct Activity {
     usage: Mutex<Vec<String>>,
     pub inbox: Mutex<Option<crate::journal::Inbox>>,
     foreground: bool,
+    ask_bash: bool,
+    pending: Mutex<Option<Approval>>,
+    sequence: tokio::sync::Mutex<()>,
 }
 pub type Run = Arc<Activity>;
 tokio::task_local! {pub static CURRENT: Run;}
@@ -18,7 +21,16 @@ static FOREGROUND: Mutex<Weak<Activity>> = Mutex::new(Weak::new());
 
 impl Activity {
     pub fn new(foreground: bool) -> Run {
+        Self::build(foreground, false)
+    }
+    pub fn web(ask: bool) -> Run {
+        Self::build(false, ask)
+    }
+    fn build(foreground: bool, ask_bash: bool) -> Run {
         let run = Arc::new(Self {
+            ask_bash,
+            pending: Mutex::default(),
+            sequence: tokio::sync::Mutex::new(()),
             stop: crate::STOP.child_token(),
             label: Mutex::new("Starting".into()),
             recent: Mutex::default(),
@@ -127,4 +139,91 @@ pub fn preview(prefix: &str, text: &str) {
             *a.label.lock().unwrap() = format!("{prefix} · {line}");
         }
     });
+}
+
+// Only model-generated Bash in web/desktop turns uses this optional gate.
+// Parallel writers share one prompt slot. A decision expires with the turn.
+struct Approval {
+    id: String,
+    command: String,
+    reply: tokio::sync::oneshot::Sender<bool>,
+}
+impl Activity {
+    pub fn approval(&self) -> Option<serde_json::Value> {
+        self.pending
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| serde_json::json!({"id":p.id,"command":p.command}))
+    }
+    pub fn decide(&self, id: &str, allow: bool) -> Result<()> {
+        let mut slot = self.pending.lock().unwrap();
+        anyhow::ensure!(
+            !self.stop.is_cancelled() && slot.as_ref().is_some_and(|p| p.id == id),
+            "Approval expired"
+        );
+        slot.take()
+            .unwrap()
+            .reply
+            .send(allow)
+            .map_err(|_| anyhow::anyhow!("Approval expired"))
+    }
+    async fn ask(&self, command: &str) -> Result<()> {
+        let _guard = self.sequence.lock().await;
+        anyhow::ensure!(!self.stop.is_cancelled(), "Cancelled");
+        let id = format!("{:032x}", rand::random::<u128>());
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        crate::journal::record("approval_requested", serde_json::json!(id))?;
+        *self.pending.lock().unwrap() = Some(Approval {
+            id: id.clone(),
+            command: command.to_owned(),
+            reply,
+        });
+        show("Waiting for Bash approval");
+        let approved = tokio::select! {
+            _=self.stop.cancelled()=>false,
+            response=tokio::time::timeout(std::time::Duration::from_secs(300),rx)=>matches!(response,Ok(Ok(true))),
+        };
+        self.pending.lock().unwrap().take();
+        crate::journal::record(
+            "approval_result",
+            serde_json::json!({"id":id,"approved":approved}),
+        )?;
+        anyhow::ensure!(
+            approved && !self.stop.is_cancelled(),
+            "Bash approval declined or expired. Task paused."
+        );
+        Ok(())
+    }
+}
+
+pub async fn approve_web_command(command: &str) -> Result<()> {
+    if let Ok(run) = CURRENT.try_with(Arc::clone)
+        && run.ask_bash
+    {
+        run.ask(command).await?;
+    }
+    Ok(())
+}
+#[tokio::test]
+async fn web_approval_is_scoped_and_single_use() -> Result<()> {
+    let run = Activity::web(true);
+    let other = Activity::web(true);
+    for allow in [true, false] {
+        let decide = async {
+            let prompt = run.approval().unwrap();
+            assert_eq!(prompt["command"], "make test");
+            let id = prompt["id"].as_str().unwrap();
+            assert!(other.decide(id, true).is_err());
+            assert!(run.decide("stale", true).is_err());
+            run.decide(id, allow).unwrap();
+            assert!(run.decide(id, true).is_err());
+        };
+        let (out, ()) =
+            tokio::join!(biased; run.clone().scope(approve_web_command("make test")),decide);
+        assert_eq!(out.is_ok(), allow);
+    }
+    let (out, ()) = tokio::join!(biased;run.ask("exit"),async{run.cancel()});
+    assert!(out.is_err() && run.approval().is_none());
+    Ok(())
 }

@@ -613,6 +613,12 @@ Bundled [fonts](web/fonts/CREDITS.txt), [xterm.js](web/XTERM-LICENSE.txt),
 
 ### Execution controls
 
+- In **Setup**, enable **Ask before each AI Bash command** and apply.
+  New web and desktop tasks then show the exact command for one-time
+  approval. Declining or waiting five minutes pauses the task. The default
+  is automatic execution. This setting does not apply to CLI turns,
+  explicit shell commands, SSH or provider requests.
+
 - Use `/scope src/lib TASK` to include nested instructions from the root
   through that directory. Select `/agent NAME TASK`, `/command NAME TASK`
   or `/skill NAME TASK` for a workspace profile. Agent and command profiles

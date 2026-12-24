@@ -261,6 +261,12 @@ fn Chat() -> impl IntoView {
             <div id="log" aria-live="polite">
             </div>
             <div class="composer">
+                <section id="bashApproval" hidden=true>
+                    <strong>"Run this Bash command?"</strong>
+                    <pre id="approvalCommand"></pre>
+                    <button id="denyBash">"Decline and pause"</button>
+                    <button id="allowBash" class="primary">"Allow once"</button>
+                </section>
                 <div id="taskProgress" role="progressbar" aria-label="Supercode is working"></div>
                 <div id="taskControls">
                     <span id="taskStatus" role="status">"Starting…"</span>
@@ -618,6 +624,7 @@ fn Settings() -> impl IntoView {
             <p>
                 "Choose the provider for this server and future sessions."
             </p>
+            <label><input type="checkbox" id="askBash"/>" Ask before each AI Bash command in new web and desktop tasks"</label>
             <div id="providers">
             </div>
             <div class="configBox">

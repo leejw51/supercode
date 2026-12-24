@@ -473,6 +473,16 @@ impl Api {
                             results.push("Skipped due to newer user instructions.".into());
                             continue;
                         }
+                        if let Some(cmd) = call.input["command"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            activity::approve_web_command(cmd).await?;
+                            if journal::stale(revision, false)? {
+                                results.push("Command superseded during approval.".into());
+                                continue;
+                            }
+                        }
                         results.push(run_tool(call, &cwd, &mut task, &mut screenshots, &scratch)?);
                     }
                     if step.calls.iter().all(|call| {

@@ -14,7 +14,9 @@ const assert = require('node:assert')
     let broken = true
     const server = require('node:http').createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html')
-      res.end(`<button onclick="document.querySelector('span').textContent='${broken ? 'wrong' : 'moved'}'">Go</button><span>ready</span>`)
+      res.end(
+        `<button onclick="document.querySelector('span').textContent='${broken ? 'wrong' : 'moved'}'">Go</button><span>ready</span>`,
+      )
     })
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
     try {
@@ -145,16 +147,22 @@ const assert = require('node:assert')
       await p.click('#overview')
       await p.waitForSelector('#metrics .metric')
       await p.waitForSelector('#taskTokens:text("No token usage reported")')
-      for (const id of ['local', 'cloud']) await p.waitForSelector('#' + id + 'Tokens:text("0 tokens")')
+      for (const id of ['local', 'cloud'])
+        await p.waitForSelector('#' + id + 'Tokens:text("0 tokens")')
       let calls = 0
       await p.route('**/api', (route) => {
         if (route.request().postDataJSON().action !== 'task-usage') return route.continue()
         calls++
         const usage = (n) => ({
-          calls, tokens: calls * n, input: calls * (n - 10), output: calls * 10,
+          calls,
+          tokens: calls * n,
+          input: calls * (n - 10),
+          output: calls * 10,
           cost: 'USD 0.10 · KRW 130 · HKD 0.78',
         })
-        return route.fulfill({ json: { task: usage(90), local: usage(60), cloud: usage(30), unknown: usage(20) } })
+        return route.fulfill({
+          json: { task: usage(90), local: usage(60), cloud: usage(30), unknown: usage(20) },
+        })
       })
       await p.click('#reloadStats')
       await p.waitForSelector('#taskTokens:text("90 tokens")')
@@ -196,6 +204,37 @@ const assert = require('node:assert')
       assert(asked)
       await p.unroute('**/api')
       console.log('PASS album and synthetic screen question')
+
+      let request, decision
+      await p.route('**/api', async (route) => {
+        const body = route.request().postDataJSON()
+        if (body.action === 'run' && body.input === 'approval-fixture') {
+          request = route
+          return
+        }
+        if (body.action === 'progress') {
+          return route.fulfill({
+            json: { busy: true, approval: { id: 'single', command: 'echo <test>' } },
+          })
+        }
+        if (body.action === 'approve-bash') {
+          decision = body
+          await route.fulfill({ json: { ok: true } })
+          return request.fulfill({ json: { ok: true, output: 'test' } })
+        }
+        return route.continue()
+      })
+      await p.fill('#input', 'approval-fixture')
+      await p.click('#send')
+      await p.waitForSelector('#bashApproval')
+      assert.equal(await p.textContent('#approvalCommand'), 'echo <test>')
+      await p.click('#allowBash')
+      await p.waitForSelector('#send:enabled')
+      assert.equal(decision.approval, 'single')
+      assert.equal(decision.allow, true)
+      assert.equal(decision.session, request.request().postDataJSON().session)
+      await p.unroute('**/api')
+      console.log('PASS single-command approval')
 
       await p.click('#newSession')
       await p.fill('#sessionName', 'Network review')

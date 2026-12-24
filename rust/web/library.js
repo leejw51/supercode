@@ -92,21 +92,34 @@ function watchUsage() {
   const version = ++usageVersion
   const count = (n) => (n == null ? '—' : n.toLocaleString())
   const render = (id, u, fallback) => {
-    $(id + 'Tokens').textContent = !u ? fallback : u.partial && !u.tokens
-      ? 'Token count unavailable'
-      : count(u.tokens) + (u.partial ? ' reported tokens' : ' tokens')
-    $(id + 'Breakdown').textContent = !u ? '' :
-      count(u.input) + ' input · ' + count(u.output) + ' output · ' +
-      count(u.calls) + (u.calls === 1 ? ' API call' : ' API calls')
-    $(id + 'Cost').textContent = !u ? '' : u.cost
-      ? (u.partialCost ? 'Partial estimate · ' : 'Estimated · ') + u.cost
-      : 'Cost unavailable'
+    $(id + 'Tokens').textContent = !u
+      ? fallback
+      : u.partial && !u.tokens
+        ? 'Token count unavailable'
+        : count(u.tokens) + (u.partial ? ' reported tokens' : ' tokens')
+    $(id + 'Breakdown').textContent = !u
+      ? ''
+      : count(u.input) +
+        ' input · ' +
+        count(u.output) +
+        ' output · ' +
+        count(u.calls) +
+        (u.calls === 1 ? ' API call' : ' API calls')
+    $(id + 'Cost').textContent = !u
+      ? ''
+      : u.cost
+        ? (u.partialCost ? 'Partial estimate · ' : 'Estimated · ') + u.cost
+        : 'Cost unavailable'
   }
   const show = (data, fallback) => {
     for (const id of ['local', 'cloud', 'task']) render(id, data?.[id], fallback)
     const old = data?.unknown
     $('usageUnknown').textContent = old?.calls
-      ? 'Unclassified history · ' + count(old.calls) + ' calls · ' + count(old.tokens) + ' reported tokens'
+      ? 'Unclassified history · ' +
+        count(old.calls) +
+        ' calls · ' +
+        count(old.tokens) +
+        ' reported tokens'
       : ''
   }
   show(null, 'Loading token usage…')

@@ -533,6 +533,11 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
         {
             return Ok(json!({"ok":true,"output":out,"switched":true}));
         }
+        if action=="approve-bash" {
+            let run=hub.runs.get(&id).and_then(|r|r.upgrade()).context("Task no longer active")?;
+            run.decide(v["approval"].as_str().context("Missing approval")?,v["allow"].as_bool().context("Missing decision")?)?;
+            return Ok(json!({"ok":true}));
+        }
         if action=="steer" {
             let run=hub.runs.get(&id).and_then(|r|r.upgrade()).context("Task no longer active")?;
             run.inbox.lock().unwrap().as_ref().context("This task is not accepting updates")?.send(v["input"].as_str().context("Missing instruction")?)?;
@@ -545,10 +550,11 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             {
                 run.cancel();
             }
-            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"recent":run.map(|r|r.recent())}));
+            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"approval":run.as_ref().and_then(|r|r.approval()),"recent":run.map(|r|r.recent())}));
         }
         let guard = live.try_lock_owned();
-        let run = crate::activity::Activity::new(false);
+        let ask = action == "run" && crate::settings::read()?.get("WEB_ASK_BASH").is_some_and(|v|v!=false);
+        let run = crate::activity::Activity::web(ask);
         if action == "run" && guard.is_ok() {
             hub.runs.insert(id, Arc::downgrade(&run));
         }
