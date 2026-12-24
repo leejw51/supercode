@@ -17,7 +17,8 @@ The first implementation extends manual SSH. A local Ollama planner assigns one 
 
 - Implemented in the preview: square session views, click to type, standard-session duplication, pan and zoom, directional pulses, per-worker command replay, project checks, independent test and repair loops, worker and batch cancellation. Manual login and the AI channel have independent input streams.
 - Pending: validate on physical hosts across operating systems, coordinate dependent tasks across hosts, richer editor and debugger events, durable receipt correlation, usage totals and explicit reconciliation of interrupted tasks. The preview replays model commands locally and never injects animation frames into a shell.
-- Tests use two SSH connections to a disposable server and a deterministic model fixture. The separate opt-in local Ollama test checks planning and the first action without executing generated commands.
+- Test grids reuse independent GUIDs for 2×2 and 3×3 layouts. SQLite stores the active grid, viewport, terminal selection and reported directories. Remote workers run inside `~/.supercode/user/<account>/vibeshell/<guid>/`.
+- Quick Start distributes three Rust exercises in parallel and verifies each with an independent test. Per-node cursor trails show command replay. The browser suite uses disposable SSH and a deterministic model fixture. The opt-in local Ollama Quick Start test compiles and runs the generated Rust in isolated local folders.
 
 **Goal.** Vibe Shell coordinates work across SSH terminals on selected machines from a single prompt. A Three.js view shows each terminal typing, editing, building and testing in real time. The user can follow several cursors at once and focus any tile to inspect the actual session.
 

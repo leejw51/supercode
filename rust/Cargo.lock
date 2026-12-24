@@ -4082,6 +4082,7 @@ dependencies = [
  "http-body-util",
  "ml-dsa",
  "nix 0.30.1",
+ "percent-encoding",
  "png",
  "portable-pty",
  "quinn",

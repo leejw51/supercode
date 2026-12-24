@@ -1,0 +1,42 @@
+set -eu
+umask 077
+cd -P -- "$HOME" || exit 125
+base=$PWD
+[ "$base" != / ] || exit 125
+for part in .supercode user "$owner" vibeshell "$terminal" "$project"; do
+  mkdir -p -- "$part" || exit 125
+  [[ ! -L "$part" ]] || exit 125
+  cd -P -- "$part" || exit 125
+  base="$base/$part"
+  [[ "$PWD" == "$base" ]] || exit 125
+done
+work=$PWD
+toolchain=
+for tool in "$HOME"/.rustup/toolchains/stable-*; do
+  if [[ -x "$tool/bin/rustc" ]]; then toolchain="$tool"; break; fi
+done
+if [[ -x /usr/bin/bwrap ]]; then
+  rust=()
+  if [[ -n "$toolchain" ]]; then rust=(--ro-bind "$toolchain" /rust); fi
+  exec /usr/bin/bwrap --unshare-all --die-with-parent --new-session --clearenv \
+    --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
+    "${rust[@]}" --dev /dev --proc /proc --tmpfs /tmp --bind "$work" /work --chdir /work \
+    --setenv HOME /tmp --setenv PATH /rust/bin:/usr/local/bin:/usr/bin:/bin \
+    -- /bin/bash --noprofile --norc -c "$run"
+elif [[ -x /usr/bin/sandbox-exec ]]; then
+  scratch=$(mktemp -d "$work/.tmp.XXXXXXXX")
+  trap 'rmdir "$scratch" 2>/dev/null || :' EXIT
+  toolchain=${toolchain:-$scratch}
+  dev=/Applications/Xcode.app/Contents/Developer
+  bin="$dev/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+  sdk="$dev/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+  if [[ ! -x "$bin/cc" ]]; then
+    bin=/Library/Developer/CommandLineTools/usr/bin
+    sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+  fi
+  /usr/bin/env -i SDKROOT="$sdk" HOME="$scratch" TMPDIR="$scratch" PATH="$toolchain/bin:$bin:$dev/usr/bin:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" \
+    /usr/bin/sandbox-exec -D "WORK=$work" -D "TMP=$scratch" -D "RUST=$toolchain" -p "$profile" \
+    /bin/bash --noprofile --norc -c "$run"
+else
+  exit 125
+fi

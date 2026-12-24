@@ -17,7 +17,142 @@ fn session_id() -> String {
         .to_string()
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct GridView {
+    order: Vec<String>,
+    group: Option<Vec<String>>,
+    selected: Option<String>,
+    focused: Option<String>,
+    camera: Option<[f64; 5]>,
+    targets: Vec<(String, String)>,
+}
+
 impl Workspace {
+    fn terminal_db(&self) -> Result<rusqlite::Connection> {
+        let dir = self.dir.join("vibeshell");
+        crate::platform::private_dir(&dir)?;
+        let mut db = rusqlite::Connection::open(dir.join("queue.sqlite"))?;
+        db.busy_timeout(std::time::Duration::from_secs(4))?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS ssh_terminals(id TEXT PRIMARY KEY, position INTEGER, config TEXT NOT NULL,cwd TEXT);
+        CREATE TABLE IF NOT EXISTS ssh_view(singleton INTEGER PRIMARY KEY CHECK(singleton=1),page TEXT,layout TEXT);")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM ssh_view)", [], |r| {
+            r.get::<_, bool>(0)
+        })? {
+            let legacy = self.read("view.jsonl")?;
+            let page = if legacy.first().is_some_and(|v| v["ssh"] == true) {
+                "shell"
+            } else {
+                ""
+            };
+            tx.execute("INSERT INTO ssh_view VALUES(1,?1,'{}')", [page])?;
+            Self::store_tabs(&tx, &self.read("ssh-tabs.jsonl")?)?;
+        }
+        tx.commit()?;
+        Ok(db)
+    }
+    fn store_tabs(db: &rusqlite::Connection, rows: &[Value]) -> Result<()> {
+        db.execute("DELETE FROM ssh_terminals", [])?;
+        for (i, r) in rows.iter().enumerate() {
+            let mut config = r.clone();
+            let cwd = config
+                .as_object_mut()
+                .context("invalid tab")?
+                .remove("cwd")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            db.execute(
+                "INSERT INTO ssh_terminals VALUES(?1,?2,?3,?4)",
+                rusqlite::params![
+                    r["id"].as_str().context("missing id")?,
+                    i as i64,
+                    config.to_string(),
+                    cwd
+                ],
+            )?;
+        }
+        Ok(())
+    }
+    fn load_tabs(db: &rusqlite::Connection) -> Result<Vec<Value>> {
+        let mut stmt = db.prepare("SELECT config,cwd FROM ssh_terminals ORDER BY position")?;
+        let mut rows = stmt.query([])?;
+        let mut result = vec![];
+        while let Some(row) = rows.next()? {
+            let mut config: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            if let Some(path) = row.get::<_, Option<String>>(1)? {
+                config["cwd"] = json!(path);
+            }
+            result.push(config)
+        }
+        Ok(result)
+    }
+    pub fn set_ssh_folder(&self, id: &str, cwd: &str) -> Result<()> {
+        ensure!(
+            cwd.starts_with('/') && cwd.len() <= 4096 && !cwd.chars().any(char::is_control),
+            "invalid remote folder"
+        );
+        ensure!(
+            self.terminal_db()?
+                .execute("UPDATE ssh_terminals SET cwd=?1 WHERE id=?2", [cwd, id])?
+                == 1,
+            "unknown tab"
+        );
+        Ok(())
+    }
+    fn save_view(&self, v: &Value) -> Result<Value> {
+        let db = self.terminal_db()?;
+        if let Some(open) = v["open"].as_bool() {
+            let page = if !open {
+                ""
+            } else if v["vibe"] == true {
+                "vibeShell"
+            } else {
+                "shell"
+            };
+            db.execute("UPDATE ssh_view SET page=?1", [page])?;
+        }
+        if !v["layout"].is_null() {
+            let state: GridView = serde_json::from_value(v["layout"].clone())?;
+            let valid = |id: &String| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+            ensure!(
+                state.order.len() <= 64
+                    && state.order.iter().all(valid)
+                    && state
+                        .group
+                        .as_ref()
+                        .is_none_or(|g| matches!(g.len(), 4 | 9) && g.iter().all(valid))
+                    && state.selected.as_ref().is_none_or(valid)
+                    && state.focused.as_ref().is_none_or(valid),
+                "invalid session layout"
+            );
+            ensure!(
+                state.targets.len() <= 64
+                    && state.targets.iter().all(|(id, path)| valid(id)
+                        && path.starts_with('/')
+                        && path.len() <= 4096
+                        && !path.chars().any(char::is_control)),
+                "invalid project"
+            );
+            if let Some([w, h, z, x, y]) = state.camera {
+                ensure!(
+                    w > 0.
+                        && h > 0.
+                        && w <= 3000.
+                        && h <= 3000.
+                        && (0.01..=5.).contains(&z)
+                        && x.abs() < 100000.
+                        && y.abs() < 100000.,
+                    "invalid camera"
+                );
+            }
+            db.execute(
+                "UPDATE ssh_view SET layout=?1",
+                [serde_json::to_string(&state)?],
+            )?;
+        }
+        Ok(json!({}))
+    }
+
     pub fn new(owner: alloy_primitives::Address) -> Result<Self> {
         Self::open(format!("{owner:#x}"))
     }
@@ -47,6 +182,15 @@ impl Workspace {
         file: &str,
         f: impl FnOnce(&mut Vec<Value>) -> Result<()>,
     ) -> Result<Vec<Value>> {
+        if file == "ssh-tabs.jsonl" {
+            let mut db = self.terminal_db()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let mut rows = Self::load_tabs(&tx)?;
+            f(&mut rows)?;
+            Self::store_tabs(&tx, &rows)?;
+            tx.commit()?;
+            return Ok(rows);
+        }
         let _lock = crate::platform::lock(&self.dir)?;
         let mut rows = self.read(file)?;
         f(&mut rows)?;
@@ -96,12 +240,26 @@ impl Workspace {
     pub fn ssh(&self, v: &Value) -> Result<Value> {
         let action = v["action"].as_str().context("action")?;
         if action == "ssh-view" {
-            let open = v["open"] == true;
-            self.edit("view.jsonl", |rows| {
-                *rows = vec![json!({"ssh":open})];
-                Ok(())
+            return self.save_view(v);
+        }
+        if action == "tabs" {
+            let db = self.terminal_db()?;
+            let (page, layout) = db.query_row("SELECT page,layout FROM ssh_view", [], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })?;
+            return Ok(
+                json!({"rows":Self::load_tabs(&db)?,"restore":!page.is_empty(),"page":page,"layout":serde_json::from_str::<Value>(&layout)?}),
+            );
+        }
+        if action == "tab-folder" {
+            self.set_ssh_folder(
+                v["id"].as_str().context("id")?,
+                v["cwd"].as_str().context("path")?,
+            )?;
             return Ok(json!({}));
+        }
+        if action == "grid-tabs" {
+            return self.grid_tabs(v);
         }
         let file = if action.contains("favorite") {
             "ssh-favorites.jsonl"
@@ -121,10 +279,6 @@ impl Workspace {
                     if source["cwd"].is_string(){item["cwd"]=source["cwd"].clone();}
                     crate::ssh::command(&item)?;
                     rows.insert(0,item);
-                }else if action=="tab-folder"{
-                    let cwd=v["cwd"].as_str().context("missing path")?;
-                    ensure!(cwd.starts_with('/')&&cwd.len()<=4096&&!cwd.chars().any(char::is_control),"invalid remote folder");
-                    rows.iter_mut().find(|r|r["id"]==id).context("unknown tab")?["cwd"]=json!(cwd);
                 }else if action=="rename-tab"{
                     let label=v["label"].as_str().context("label")?.trim();
                     ensure!(!label.is_empty()&&label.chars().count()<=64&&!label.chars().any(char::is_control),"invalid name");
@@ -149,12 +303,46 @@ impl Workspace {
                 Ok(())
             })?
         };
-        let restore = action == "tabs"
-            && self
-                .read("view.jsonl")?
-                .first()
-                .is_some_and(|v| v["ssh"] == true);
-        Ok(json!({"rows":rows,"restore":restore}))
+        Ok(json!({"rows":rows}))
+    }
+    // Reserve the entire grid under one file lock. Reopening or expanding a
+    // grid reuses its existing sessions even when the tab order has changed.
+    fn grid_tabs(&self, v: &Value) -> Result<Value> {
+        let id = v["id"].as_str().context("Choose an SSH session")?;
+        let side = v["side"].as_u64().context("Missing grid size")?;
+        ensure!(matches!(side, 2 | 3), "Choose 2×2 or 3×3");
+        let mut grid = Vec::new();
+        self.edit("ssh-tabs.jsonl", |rows| {
+            let source = rows
+                .iter()
+                .find(|r| r["id"] == id && r["admin"] != true)
+                .context("Choose a standard SSH session")?
+                .clone();
+            crate::ssh::command(&source)?;
+            grid.push(source.clone());
+            for slot in 1..side * side {
+                if let Some(row) = rows
+                    .iter()
+                    .find(|r| r["gridSource"] == id && r["gridSlot"] == slot)
+                {
+                    grid.push(row.clone());
+                    continue;
+                }
+                ensure!(rows.len() < 64, "Not enough free SSH slots (64 maximum)");
+                let mut row = json!({
+                    "id":session_id(),"gridSource":id,"gridSlot":slot,
+                    "host":source["host"],"user":source["user"],
+                    "port":source["port"],"label":source["label"]
+                });
+                if source["cwd"].is_string() {
+                    row["cwd"] = source["cwd"].clone();
+                }
+                rows.push(row.clone());
+                grid.push(row);
+            }
+            Ok(())
+        })?;
+        Ok(json!({"rows":grid}))
     }
     fn sessions(&self, p: Provider, cwd: &str) -> Result<Vec<Value>> {
         Ok(self
@@ -601,5 +789,42 @@ fn vibe_sessions_are_independent_and_bounded() -> Result<()> {
         assert_eq!(row["cwd"], "/work/demo");
         assert_eq!(row["admin"] == true, row["id"] == *id);
     }
+    Ok(())
+}
+
+#[test]
+fn ssh_grid_reuses_ids_and_rejects_partial_allocations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace {
+        address: "test".into(),
+        dir: dir.path().into(),
+    };
+    let open = json!({"action":"open-tab","host":"localhost","user":"dev","port":22});
+    let id = ws.ssh(&open)?["rows"][0]["id"].clone();
+    let grid = |side| ws.ssh(&json!({"action":"grid-tabs","side":side,"id":id}));
+    assert!(grid(4).is_err());
+    let four = grid(2)?;
+    assert_eq!(four["rows"].as_array().unwrap().len(), 4);
+    assert_eq!(four["rows"][0]["id"], id);
+    let nine = grid(3)?;
+    assert_eq!(nine["rows"].as_array().unwrap().len(), 9);
+    assert_eq!(grid(2)?, four);
+    ws.ssh(&json!({"action":"select-tab","id":nine["rows"][6]["id"]}))?;
+    assert_eq!(grid(3)?, nine);
+    let other = ws.ssh(&open)?["rows"][0]["id"].clone();
+    for _ in 10..62 {
+        ws.ssh(&open)?;
+    }
+    assert!(
+        ws.ssh(&json!({"action":"grid-tabs","side":2,"id":other}))
+            .is_err()
+    );
+    assert_eq!(
+        ws.ssh(&json!({"action":"tabs"}))?["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        62
+    );
     Ok(())
 }

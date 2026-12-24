@@ -729,8 +729,15 @@ fn Ssh() -> impl IntoView {
                 <div class="vibeBar">
                     <strong>"⚡ VIBE SHELL"</strong>
                     <span id="vibeCount"></span>
+                    <button id="vibeAll" hidden=true>"All"</button>
+                    <button id="vibeQuick" title="Run Fibonacci, bubble sort and sliding window in Rust on nodes 1–3">"⚡ QUICK START"</button>
+                    <button id="vibeAdd">"＋ Add Session"</button>
+                    <div class="vsTests">
+                    <span>"Test"</span>
+                    <button id="vibeTwo" aria-pressed="false">"2×2"</button>
+                    <button id="vibeThree" aria-pressed="false">"3×3"</button>
+                    </div>
                     <button id="vibeStop" hidden=true>"Stop all"</button>
-                    <button id="vibeAdd">"＋ SSH"</button>
                     <button id="vibeExit">"Exit"</button>
                 </div>
                 <div id="vibeView" tabindex="0" aria-label="SSH sessions"></div>
@@ -742,9 +749,15 @@ fn Ssh() -> impl IntoView {
                     <button id="vibeFit">"Fit"</button>
                 </div>
             </section>
+            <dialog id="vibePick" class="sheet" aria-labelledby="vibePickTitle">
+                <h2 id="vibePickTitle">"Choose an SSH session"</h2>
+                <p id="vibePickInfo" role="status"></p>
+                <div id="vibeSources"></div>
+                <button id="vibePickCancel">"Cancel"</button>
+            </dialog>
             <dialog id="vibeSheet" class="sheet">
                 <h2>"⚡ Master"</h2>
-                <p>"One goal · local Ollama · parallel SSH workers. Each worker can edit and test files inside its selected project."</p>
+                <p>"One goal · local Ollama · parallel SSH workers. Each worker uses a private project under ~/.supercode/user/."</p>
                 <textarea id="vibeGoal" rows="4" placeholder="What should the team build and verify?"></textarea>
                 <div id="vibeTargets"></div>
                 <p id="vibeNotice" role="status"></p>

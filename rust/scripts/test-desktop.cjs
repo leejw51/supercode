@@ -77,6 +77,12 @@ async function test() {
     await page.waitForSelector('#vibeShell.active[aria-current="page"]')
     assert(await page.isVisible('aside'))
     assert((await page.locator('#vibeView').boundingBox()).height > 200)
+    for (const id of ['vibeTwo', 'vibeThree']) {
+      await page.click('#' + id)
+      await page.waitForSelector('#vibePickTitle:text("SSH 세션 선택")')
+      assert(await page.isVisible('#vibeSources .primary'))
+      await page.click('#vibePickCancel')
+    }
     await page.click('#chat')
     assert(!(await page.isVisible('#vibe')))
     await page.click('#vibeShell')

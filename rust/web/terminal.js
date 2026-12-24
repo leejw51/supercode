@@ -353,18 +353,31 @@ async function forget(purpose) {
   }
 }
 let fromGrid = false
-const vibe = vibeShell(tabs, (t) => {
-  fromGrid = true
-  active = t
-  expand(true)
-  syncStatus(t)
-  if (!t.term) connect(t)
-  else {
-    render()
-    focus()
+async function openGrid(source, side) {
+  const { rows } = await api('grid-tabs', { id: source.id, side })
+  if (tabs.get(source.id) !== source) return []
+  const group = rows.map((row) => tabs.get(row.id) || addTab(row))
+  for (const t of group) {
+    if (!t.ws) connect(t, false, true)
   }
-  api('select-tab', { id: t.id }).catch(warn)
-})
+  return group.map((t) => t.id)
+}
+const vibe = vibeShell(
+  tabs,
+  (t) => {
+    fromGrid = true
+    active = t
+    expand(true)
+    syncStatus(t)
+    if (!t.term) connect(t)
+    else {
+      render()
+      focus()
+    }
+    api('select-tab', { id: t.id }).catch(warn)
+  },
+  openGrid,
+)
 window.showVibe = () => vibe.show(active)
 window.hideVibe = () => {
   if (vibe.visible()) vibe.hide()
@@ -467,6 +480,7 @@ function render() {
   el('connection').textContent = active ? identity(active) : 'Disconnected'
   el('connect').textContent = active?.ws ? 'Disconnect' : active?.term ? 'Clear' : 'Connect'
   el('pty').classList.toggle('idle', !active?.term)
+  if (fromGrid && active) vibe.focus(active)
   ask(active)
 }
 function addTab(row) {
@@ -475,9 +489,9 @@ function addTab(row) {
   tabs.set(t.id, t)
   return t
 }
-function connect(t, resume = false) {
+function connect(t, resume = false, background = false) {
   if (t.term) disconnect(t)
-  if (!resume) active = t
+  if (!resume && !background) active = t
   el('pty').append(t.panel)
   t.panel.hidden = t !== active
   t.term = new Terminal({
@@ -614,6 +628,7 @@ window.closeSSH = () => {
   favorites([])
 }
 window.openSSH = async (address) => {
+  const initial = wallet !== address
   if (wallet !== address) {
     window.closeSSH()
     wallet = address
@@ -626,6 +641,7 @@ window.openSSH = async (address) => {
     else Object.assign(tabs.get(row.id), row)
   for (const [id, t] of tabs) if (!t.term && !state.rows.some((r) => r.id === id)) tabs.delete(id)
   if (!tabs.has(active?.id)) active = tabs.values().next().value
+  if (initial) vibe.restore(state.layout)
   const chosen = active
   for (const row of state.rows) {
     const t = tabs.get(row.id)
@@ -640,7 +656,7 @@ window.openSSH = async (address) => {
   el('unlockVault').hidden = !!root
   render()
   focus()
-  return !!active && state.restore
+  return state.page === 'vibeShell' ? 'vibeShell' : active && state.restore ? 'shell' : false
 }
 window.showSSH = () => {
   render()
@@ -734,7 +750,7 @@ function expand(enabled) {
   ssh.classList.toggle('expanded', enabled)
   if (!enabled && fromGrid) {
     fromGrid = false
-    vibe.show(active)
+    vibe.back(active)
   }
   el('exitSSH').lastElementChild.textContent = fromGrid ? 'Grid' : 'Exit full screen'
   el('exitSSH').hidden = !enabled
@@ -934,7 +950,8 @@ async function saveFolder(t, cwd) {
 function rememberFolder(t, path) {
   if (!path.startsWith('/') || path.length > 4096 || /[\u0000-\u001f\u007f]/.test(path)) return
   clearTimeout(t.folderTimer)
-  t.folderTimer = setTimeout(() => saveFolder(t, path).catch(warn), 180)
+  t.cwd = path
+  if (active === t) renderLocation()
 }
 el('readPath').onclick = () => {
   if (!active?.ws) return

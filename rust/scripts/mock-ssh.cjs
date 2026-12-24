@@ -1,10 +1,12 @@
 const { Server } = require('ssh2')
 const { generateKeyPairSync } = require('node:crypto')
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+let assignedFailure = false
 const server = new Server(
   { hostKeys: [privateKey.export({ format: 'pem', type: 'pkcs1' })] },
   (client) => {
-    let repaired = false
+    let repaired = false,
+      fail = false
     client.on('authentication', (ctx) =>
       ctx.method === 'password' && ctx.password === 'test-only-42'
         ? ctx.accept()
@@ -19,7 +21,18 @@ const server = new Server(
             let body = ''
             stream.on('data', (buf) => (body += buf.toString()))
             stream.on('end', () => {
-              if (body.includes("work='/project-0'") && !repaired) {
+              if (body.includes("project='quick-")) {
+                const test = body.includes('rustc --edition=2021')
+                stream.write(test ? 'test result: ok. 1 passed; 0 failed' : 'written')
+                stream.exit(0)
+                stream.end()
+                return
+              }
+              if (!assignedFailure) {
+                assignedFailure = true
+                fail = true
+              }
+              if (fail && !repaired) {
                 repaired = body.includes("run='make fix'")
                 stream.write(repaired ? 'fixed' : 'fixture failed')
                 stream.exit(repaired ? 0 : 1)
@@ -30,13 +43,14 @@ const server = new Server(
                 body.includes('sandbox-exec') &&
                 body.includes('bwrap') &&
                 body.includes("run='make test'") &&
-                /work='\/project-[01]'/.test(body)
+                /terminal='[a-f0-9]{32}'/.test(body)
               stream.write(ok ? 'test passed' : 'unexpected worker input')
               stream.exit(ok ? 0 : 1)
               stream.end()
             })
             return
           }
+          if (info.command.startsWith('exec /bin/sh -c ')) return session.emit('shell', a)
           const marker = info.command.match(/SC-SUDO-[a-f0-9]+:/)?.[0]
           if (!marker) return r()
           const c = a()
@@ -56,6 +70,11 @@ const server = new Server(
             channel.setEncoding('utf8')
             channel.on('data', (text) => {
               input += text
+              if (input.endsWith('folder-update'))
+                setTimeout(
+                  () => channel.write('\x1b]1337;CurrentDir=/tmp/after disconnect\x07'),
+                  800,
+                )
               if (input.endsWith('안녕하세요 🌐')) channel.write('한글 정상\r\n')
               if (input === '안녕하세요 🌐한글中文日本語하이 하이 Español العربية हिन्दी 🌏')
                 channel.write('Unicode OK\r\n')

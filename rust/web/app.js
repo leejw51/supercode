@@ -248,8 +248,8 @@ async function refresh(session = activeSession) {
   $('logout').hidden = data.desktop
   $('login').hidden = true
   if (restore) {
-    tab('shell', false)
-    window.showSSH()
+    tab(restore, false)
+    if (restore === 'shell') window.showSSH()
   }
   $('status').textContent = names[data.provider]
   $('cwdButton').textContent = data.cwd
@@ -320,6 +320,7 @@ bind('unlock', async () => {
   window.celebrate($('status'))
 })
 bind('logout', async () => {
+  await window.flushSSHView?.()
   window.lockVault()
   window.closeSSH()
   await window.clearDraft()
@@ -452,7 +453,7 @@ $('input').onkeydown = (e) => {
 }
 function tab(active, save = true) {
   const ssh = active === 'shell' || active === 'vibeShell'
-  if (save && ssh === $('ssh').hidden) api('ssh-view', { open: ssh }).catch(warn)
+  if (save && (ssh || !$('ssh').hidden)) window.saveSSHView(ssh, active === 'vibeShell')
   if (active !== 'vibeShell') window.hideVibe?.()
   $('secret').value = ''
   window.consoleApi.navigate(active)

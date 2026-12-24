@@ -2554,3 +2554,86 @@ body,
 #vibe .vsNode:is([data-phase='interrupted'], [data-phase='review required']) {
   border-color: #ff9076;
 }
+#vibe .vibeBar {
+  flex-wrap: wrap;
+}
+#vibe .vibeBar button[aria-pressed='true'] {
+  color: #65f5d0;
+  border-color: #458f81;
+  background: #123633;
+}
+#vibeSources {
+  display: grid;
+  gap: 8px;
+  max-height: 50dvh;
+  overflow: auto;
+  margin-bottom: 14px;
+}
+#vibeSources .vsSource {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  padding: 12px;
+}
+#vibeSources .vsSource:hover {
+  border-color: var(--mint);
+}
+.vsSource small {
+  color: var(--muted);
+  font: 12px var(--mono);
+}
+@media (max-width: 530px) {
+  #vibeCount {
+    flex: 1 0 50%;
+  }
+}
+#vibe #vibeAdd {
+  background: var(--vs);
+  color: #081917;
+  font-weight: 650;
+}
+.vsTests {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #9bb0c1;
+  font-size: 12px;
+}
+#vibe #vibeQuick {
+  background: #143936;
+  border-color: #338b77;
+  color: #83ffda;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+#vibe .vsReplay,
+.vsCaret {
+  color: var(--beam);
+}
+.vsGlow {
+  color: white;
+  text-shadow:
+    0 0 4px var(--beam),
+    0 0 10px var(--beam);
+  opacity: calc(0.54 + var(--intensity) * 0.46);
+}
+.vsCaret {
+  font-style: normal;
+  text-shadow:
+    0 0 4px var(--beam),
+    0 0 10px var(--beam),
+    0 0 18px var(--beam);
+}
+#vibe .vsNode[data-phase='executing'] {
+  border-color: var(--beam);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--beam) 22%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vsCaret,
+  .vsGlow {
+    text-shadow: none;
+  }
+}

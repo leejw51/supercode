@@ -25,10 +25,13 @@ struct Batch {
     previews: Arc<Mutex<HashMap<String, Value>>>,
 }
 static RUNS: LazyLock<Mutex<HashMap<PathBuf, Batch>>> = LazyLock::new(Default::default);
+static LAST: LazyLock<Mutex<HashMap<PathBuf, Batch>>> = LazyLock::new(Default::default);
 struct Target {
     id: String,
     cwd: String,
     channel: ssh::Channel,
+    assignment: Option<String>,
+    quick: Option<usize>,
 }
 fn open(file: &PathBuf) -> Result<Connection> {
     let db = Connection::open(file)?;
@@ -55,18 +58,22 @@ impl Batch {
     }
 }
 
-fn status(db: &Connection, batch: Option<&Batch>) -> Result<Value> {
+fn status(db: &Connection, file: &std::path::Path, batch: Option<&Batch>) -> Result<Value> {
     let group: Option<String> = db.query_row(
         "SELECT (SELECT batch FROM jobs ORDER BY rowid DESC LIMIT 1)",
         [],
         |r| r.get(0),
     )?;
-    let mut query=db.prepare("SELECT terminal,state,step,seq FROM jobs WHERE batch=(SELECT batch FROM jobs ORDER BY rowid DESC LIMIT 1)")?;
-    let rows=query.query_map([],|r|{
-    let id:String=r.get(0)?;
-    let preview=batch.and_then(|b|b.previews.lock().unwrap().get(&id).cloned());
-    Ok(json!({"id":id,"state":r.get::<_,String>(1)?,"step":r.get::<_,i64>(2)?,"seq":r.get::<_,i64>(3)?,"preview":preview}))
- })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let recent = LAST.lock().unwrap().get(file).cloned();
+    let current = batch
+        .or(recent.as_ref())
+        .filter(|b| Some(&b.group) == group.as_ref());
+    let mut query = db.prepare("SELECT terminal,state,step,seq FROM jobs WHERE batch=?1")?;
+    let rows = query.query_map([&group], |r| {
+        let id: String = r.get(0)?;
+        let preview = current.and_then(|b| b.previews.lock().unwrap().get(&id).cloned());
+        Ok(json!({"id":id,"state":r.get::<_,String>(1)?,"step":r.get::<_,i64>(2)?,"seq":r.get::<_,i64>(3)?,"preview":preview}))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let done = rows.iter().filter(|r| r["state"] == "verified").count();
     let action = if batch.is_some() {
         "Working"
@@ -90,7 +97,7 @@ pub fn handle(owner: Workspace, v: &Value) -> Result<Value> {
         db.execute("UPDATE jobs SET state='interrupted',seq=seq+1 WHERE state IN ('queued','thinking','executing','reviewing')",[])?;
     }
     match v["action"].as_str() {
-        Some("vibe-status") => return status(&db, runs.get(&file)),
+        Some("vibe-status") => return status(&db, &file, runs.get(&file)),
         Some("vibe-stop") => {
             if let Some(b) = runs.get(&file) {
                 if let Some(id) = v["id"].as_str() {
@@ -114,44 +121,47 @@ pub fn handle(owner: Workspace, v: &Value) -> Result<Value> {
     ensure!((1..=64).contains(&list.len()), "Select 1–64 SSH terminals");
     let tabs = owner.ssh(&json!({"action":"tabs"}))?;
     let mut seen = HashSet::new();
-    let mut projects = Vec::<(String, PathBuf)>::new();
+    let quick = v["quick"] == true;
+    ensure!(
+        !quick || list.len() == 3,
+        "Quick Start requires three live sessions"
+    );
+    let batch_id = crate::album::guid();
     let mut targets = Vec::new();
-    for item in list {
+    for (index, item) in list.iter().enumerate() {
         let id = item["id"].as_str().context("Missing session")?;
         ensure!(seen.insert(id), "Duplicate session");
-        let t = tabs["rows"]
+        let _t = tabs["rows"]
             .as_array()
             .unwrap()
             .iter()
             .find(|r| r["id"] == id && r["admin"] != true)
             .context("Unknown or privileged session")?;
-        let cwd = item["cwd"].as_str().unwrap_or("");
-        ensure!(
-            approved(cwd),
-            "Choose an absolute project folder without symlinks or traversal"
+        let project = if quick {
+            format!("quick-{batch_id}")
+        } else {
+            "project".to_string()
+        };
+        let cwd = format!(
+            "/.supercode/user/{}/vibeshell/{id}/{project}",
+            owner.address
         );
-        let host = format!(
-            "{}:{}",
-            t["host"].as_str().unwrap().to_ascii_lowercase(),
-            t["port"]
-        );
-        let path = PathBuf::from(cwd);
-        ensure!(
-            !projects
-                .iter()
-                .any(|(h, p)| h == &host && (path.starts_with(p) || p.starts_with(&path))),
-            "Overlapping projects on one host"
-        );
-        projects.push((host, path));
+        ensure!(approved(&cwd), "Invalid workspace");
         targets.push(Target {
             id: id.to_string(),
-            cwd: cwd.to_string(),
+            cwd,
+            quick: quick.then_some(index),
+            assignment: if quick {
+                Some(EXAMPLES[index].0.to_string())
+            } else {
+                item["assignment"].as_str().map(str::to_owned)
+            },
             channel: ssh::channel(id)?,
         });
     }
     let batch = Batch {
         file: file.clone(),
-        group: crate::album::guid(),
+        group: batch_id,
         stop: crate::STOP.child_token(),
         workers: Arc::new(
             targets
@@ -178,17 +188,36 @@ pub fn handle(owner: Workspace, v: &Value) -> Result<Value> {
             result=dispatch(&batch,targets,goal)=>if result.is_err(){"planning failed"}else{"interrupted"}
         };
         let _ = batch.finish(state);
+        LAST.lock().unwrap().insert(file.clone(), batch.clone());
         RUNS.lock().unwrap().remove(&file);
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        LAST.lock()
+            .unwrap()
+            .retain(|_, entry| entry.group != batch.group);
     });
     Ok(json!({"batch":group}))
 }
-fn approved(s: &str) -> bool {
-    s.starts_with('/')
-        && s.len() <= 4096
-        && s.split('/')
-            .skip(1)
-            .all(|part| !matches!(part, "" | "." | ".."))
-        && !s.chars().any(char::is_control)
+pub(crate) fn approved(s: &str) -> bool {
+    let parts = s.split('/').collect::<Vec<_>>();
+    let [
+        "",
+        ".supercode",
+        "user",
+        owner,
+        "vibeshell",
+        terminal,
+        project,
+    ] = parts.as_slice()
+    else {
+        return false;
+    };
+    let hex = |v: &str, len: usize| v.len() == len && v.bytes().all(|c| c.is_ascii_hexdigit());
+    (*owner == "desktop" || owner.strip_prefix("0x").is_some_and(|v| hex(v, 40)))
+        && hex(terminal, 32)
+        && (*project == "project"
+            || project
+                .strip_prefix("quick-")
+                .is_some_and(|v| uuid::Uuid::parse_str(v).is_ok()))
 }
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
@@ -196,28 +225,18 @@ fn quote(s: &str) -> String {
 fn script(cwd: &str, command: &str) -> Result<String> {
     ensure!(
         approved(cwd) && !command.is_empty() && command.len() <= 32768 && !command.contains('\0'),
-        "invalid command"
+        "Invalid command"
     );
     crate::safety::check(command)?;
+    let path = cwd.split('/').collect::<Vec<_>>();
     Ok(format!(
-        r#"set -eu
-work={}
-cd -P -- "$work"
-[[ "$PWD" == "$work" && "$PWD" != "$HOME" && "$PWD" != / ]] || exit 125
-run={}
-if [[ -x /usr/bin/bwrap ]]; then
-  exec /usr/bin/bwrap --unshare-all --die-with-parent --new-session --clearenv --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 --dev /dev --proc /proc --tmpfs /tmp --bind "$work" /work --chdir /work --setenv HOME /tmp --setenv PATH /usr/local/bin:/usr/bin:/bin -- /bin/bash --noprofile --norc -c "$run"
-elif [[ -x /usr/bin/sandbox-exec ]]; then
-  scratch=$(mktemp -d /private/tmp/vibe.XXXXXXXX)
-  trap 'rmdir "$scratch" 2>/dev/null || :' EXIT
-  /usr/bin/env -i HOME="$scratch" TMPDIR="$scratch" PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin /usr/bin/sandbox-exec -D "WORK=$work" -D "TMP=$scratch" -D "RUST=$scratch" -p {} /bin/bash --noprofile --norc -c "$run"
-else
-  exit 125
-fi
-"#,
-        quote(cwd),
+        "owner={}\nterminal={}\nproject={}\nrun={}\nprofile={}\n{}",
+        quote(path[3]),
+        quote(path[5]),
+        quote(path[6]),
         quote(command),
-        quote(concat!(include_str!("agent.sb"), "\n(deny network*)\n"))
+        quote(concat!(include_str!("agent.sb"), "\n(deny network*)\n")),
+        include_str!("vibe-remote.sh")
     ))
 }
 async fn drain(
@@ -231,6 +250,12 @@ async fn drain(
 }
 async fn execute(t: &Target, command: &str) -> Result<(i32, String)> {
     let body = script(&t.cwd, command)?;
+    #[cfg(test)]
+    let body = if let Ok(path) = std::env::var("VIBE_TEST_SYSROOT") {
+        body.replace("toolchain=\n", &format!("toolchain={}\n", quote(&path)))
+    } else {
+        body
+    };
     let mut child = t
         .channel
         .command()
@@ -288,7 +313,9 @@ async fn infer(client: &reqwest::Client, instruction: &str, data: Value) -> Resu
             })),
         "Install a local Ollama model first"
     );
-    let schema = if let Some(slots) = data["slots"].as_array() {
+    let schema = if instruction == RUST_WRITER {
+        json!({"type":"object","properties":{"source":{"type":"string"}},"required":["source"]})
+    } else if let Some(slots) = data["slots"].as_array() {
         json!({"type":"object","properties":{"tasks":{"type":"array","minItems":slots.len(),"maxItems":slots.len(),"items":{"type":"string"}}},"required":["tasks"]})
     } else {
         json!({"type":"object","properties":{"phase":{"type":"string","enum":["inspect","edit","debug","verify","done"]},"command":{"type":"string"}},"required":["phase","command"]})
@@ -330,27 +357,34 @@ async fn dispatch(batch: &Batch, targets: Vec<Target>, goal: String) -> Result<(
         .timeout(Duration::from_secs(180))
         .build()?;
     let mut assignments = vec![];
-    for group in targets.chunks(8) {
-        let slots: Vec<_> = group
+    if targets.iter().all(|t| t.assignment.is_some()) {
+        assignments = targets
             .iter()
-            .enumerate()
-            .map(|(i, t)| json!({"slot":assignments.len()+i,"project":t.cwd}))
-            .collect();
-        let plan = infer(
+            .filter_map(|t| t.assignment.clone())
+            .collect()
+    } else {
+        for group in targets.chunks(8) {
+            let slots: Vec<_> = group
+                .iter()
+                .enumerate()
+                .map(|(i, t)| json!({"slot":assignments.len()+i,"project":t.cwd}))
+                .collect();
+            let plan = infer(
             &client,
             PLANNER,
             json!({"goal":goal,"slots":slots,"total":targets.len(),"alreadyAssigned":assignments}),
         )
         .await?;
-        let items = plan["tasks"].as_array().context("Missing assignments")?;
-        ensure!(items.len() == group.len(), "Wrong assignment count");
-        for item in items {
-            assignments.push(
-                item.as_str()
-                    .filter(|s| !s.trim().is_empty() && s.len() <= 2048)
-                    .context("Invalid assignment")?
-                    .to_string(),
-            );
+            let items = plan["tasks"].as_array().context("Missing assignments")?;
+            ensure!(items.len() == group.len(), "Wrong assignment count");
+            for item in items {
+                assignments.push(
+                    item.as_str()
+                        .filter(|s| !s.trim().is_empty() && s.len() <= 2048)
+                        .context("Invalid assignment")?
+                        .to_string(),
+                );
+            }
         }
     }
     let mut workers = tokio::task::JoinSet::new();
@@ -362,6 +396,9 @@ async fn dispatch(batch: &Batch, targets: Vec<Target>, goal: String) -> Result<(
             let cancel = &b.workers[&target.id];
             let run = async {
                 let _permit = slots.acquire().await?;
+                if let Some(index) = target.quick {
+                    return quick_worker(&b, &c, &target, index).await;
+                }
                 worker(&b, &c, &target, &g, &assignment).await
             };
             let state = tokio::select! {
@@ -437,6 +474,8 @@ async fn worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    const TEST_DIR: &str =
+        "/.supercode/user/desktop/vibeshell/0123456789abcdef0123456789abcdef/project";
     #[test]
     fn restart_does_not_repeat_uncertain_commands() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -487,6 +526,92 @@ mod tests {
         }
         Ok(())
     }
+    #[tokio::test]
+    #[ignore = "Local Ollama and sandboxed Rust compiler"]
+    async fn quick_start_live() -> Result<()> {
+        ensure!(std::env::var_os("CI").is_none(), "Local only");
+        let dir = tempfile::tempdir_in("target")?;
+        let home = dir.path().canonicalize()?;
+        let file = home.join("queue.sqlite");
+        let db = open(&file)?;
+        let mut targets = vec![];
+        for (i, (task, _)) in EXAMPLES.iter().enumerate() {
+            let id = format!("{i:032x}");
+            db.execute(
+                "INSERT INTO jobs(batch,terminal,state) VALUES('test',?1,'queued')",
+                [&id],
+            )?;
+            targets.push(Target {
+                cwd: format!("/.supercode/user/desktop/vibeshell/{id}/project"),
+                id,
+                channel: ssh::Channel::fixture(home.clone()),
+                quick: Some(i),
+                assignment: Some(task.to_string()),
+            });
+        }
+        let batch = Batch {
+            file,
+            group: "test".into(),
+            stop: Default::default(),
+            workers: Arc::new(
+                targets
+                    .iter()
+                    .map(|t| (t.id.clone(), CancellationToken::new()))
+                    .collect(),
+            ),
+            previews: Default::default(),
+        };
+        dispatch(&batch, targets, "All in Rust".into()).await?;
+        let result = status(&db, &batch.file, Some(&batch))?;
+        assert_eq!(result["rows"].as_array().unwrap().len(), 3);
+        for row in result["rows"].as_array().unwrap() {
+            println!(
+                "{} {} {}",
+                row["preview"]["assignment"],
+                row["state"],
+                row["preview"]["output"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(850)
+                    .collect::<String>()
+            );
+        }
+        ensure!(
+            result["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["state"] == "verified"),
+            "Three passing Rust checks required"
+        );
+        Ok(())
+    }
+    #[test]
+    fn completed_preview_belongs_to_its_queue() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join(".").join("queue.sqlite");
+        let db = open(&file)?;
+        db.execute(
+            "INSERT INTO jobs(batch,terminal,state) VALUES('demo','node','verified')",
+            [],
+        )?;
+        let batch = Batch {
+            file: file.clone(),
+            group: "demo".into(),
+            stop: Default::default(),
+            workers: Default::default(),
+            previews: Default::default(),
+        };
+        batch.preview("node", json!({"command":"demo"}));
+        LAST.lock().unwrap().insert(file.clone(), batch);
+        let own = status(&db, &file, None)?;
+        let other = status(&db, &root.path().join("other.sqlite"), None)?;
+        LAST.lock().unwrap().remove(&file);
+        assert_eq!(own["rows"][0]["preview"]["command"], "demo");
+        assert!(other["rows"][0]["preview"].is_null());
+        Ok(())
+    }
     #[test]
     fn worker_preflight() {
         assert_eq!(
@@ -506,26 +631,105 @@ mod tests {
             assert!(script(path, "pwd").is_err());
         }
         assert!(script("/work/demo", "rm -rf .").is_err());
-        assert!(script("/work/demo", "make test").is_ok());
+        assert!(script("/work/demo", "make test").is_err());
+        assert!(script(TEST_DIR, "make test").is_ok());
     }
     #[cfg(target_os = "macos")]
     #[test]
     fn remote_script_stays_in_project() -> Result<()> {
         let root = tempfile::tempdir()?;
         let parent = root.path().canonicalize()?;
-        let folder = parent.join("demo's project");
-        std::fs::create_dir(&folder)?;
+        let folder = parent.join(&TEST_DIR[1..]);
         let run = |cmd: &str| -> Result<bool> {
             let output = std::process::Command::new("/bin/bash")
                 .arg("-c")
-                .arg(script(folder.to_str().unwrap(), cmd)?)
+                .env("HOME", &parent)
+                .arg(script(TEST_DIR, cmd)?)
                 .output()?;
             Ok(output.status.success())
         };
         assert!(run("printf 'ok' > result")?);
         assert_eq!(std::fs::read_to_string(folder.join("result"))?, "ok");
         assert!(!run("printf 'no' > ../outside")?);
-        assert!(!parent.join("outside").exists());
+        assert!(!folder.parent().unwrap().join("outside").exists());
         Ok(())
     }
+}
+
+const RUST_WRITER: &str = "Write a correct, self-contained Rust 2021 implementation of the assigned algorithm. Return JSON with source containing just Rust code. No Markdown, external crates, I/O, tests, main or unsafe code. Follow the function signature exactly. Use English. If a previous attempt failed, fix it.";
+const EXAMPLES: [(&str, &str); 3] = [
+    (
+        "Fibonacci. Implement pub fn fibonacci(n: u32) -> u64, starting with 0, 1. Support n through 90.",
+        "assert_eq!(fibonacci(0),0);assert_eq!(fibonacci(1),1);assert_eq!(fibonacci(10),55);assert_eq!(fibonacci(30),832040);",
+    ),
+    (
+        "Bubble sort. Implement pub fn bubble_sort(a: &mut [i32]) using bubble sort in ascending order.",
+        "let mut v=[5,-1,5,3,0];bubble_sort(&mut v);assert_eq!(v,[-1,0,3,5,5]);bubble_sort(&mut []);",
+    ),
+    (
+        "Sliding window. Implement pub fn max_window(a: &[i32], k: usize) -> Option<i32> returning the largest sum of k adjacent values, None for invalid k.",
+        "assert_eq!(max_window(&[1,4,2,10,2],3),Some(16));assert_eq!(max_window(&[-3,-1],1),Some(-1));assert_eq!(max_window(&[],1),None);assert_eq!(max_window(&[1],0),None);",
+    ),
+];
+const RUST_TEST: &str = "rustc --edition=2021 --test checks.rs -o checks && ./checks";
+async fn quick_worker(b: &Batch, c: &reqwest::Client, t: &Target, index: usize) -> Result<()> {
+    let (task, checks) = EXAMPLES[index];
+    let mut feedback = String::new();
+    let mut previous = String::new();
+    for attempt in 0..4 {
+        let step = attempt * 2 + 1;
+        b.preview(&t.id, json!({"assignment":task}));
+        b.mark(&t.id, "thinking", step)?;
+        let decision = infer(
+            c,
+            RUST_WRITER,
+            json!({"assignment":task,"previous":previous,"diagnostic":feedback}),
+        )
+        .await?;
+        let code = decision["source"]
+            .as_str()
+            .context("Missing Rust source")?
+            .trim();
+        ensure!(
+            !code.is_empty() && code.len() < 12000,
+            "Invalid Rust source"
+        );
+        let source = code
+            .strip_prefix("```rust")
+            .unwrap_or(code)
+            .trim_end_matches("```")
+            .trim();
+        previous = source.to_string();
+        let suite = format!("include!(\"solution.rs\");\n#[test] fn acceptance(){{{checks}}}");
+        let write = format!(
+            "printf '%s\\n' {} > solution.rs && printf '%s\\n' {} > checks.rs",
+            quote(source),
+            quote(&suite)
+        );
+        for (n, phase, cmd) in [
+            (step, "edit", write.as_str()),
+            (step + 1, "verify", RUST_TEST),
+        ] {
+            let display = source;
+            b.preview(
+                &t.id,
+                json!({"assignment":task,"command":display,"step":step,"phase":phase,"source":true}),
+            );
+            b.mark(&t.id, "executing", n)?;
+            let (status, out) = timeout(Duration::from_secs(90), execute(t, cmd)).await??;
+            if phase == "verify" || status != 0 {
+                b.preview(&t.id,json!({"assignment":task,"command":display,"phase":phase,"step":step,"source":true,"exit":status,"output":format!("$ {cmd}\n{}",out.chars().take(900).collect::<String>())}));
+            }
+            b.mark(&t.id, "reviewing", n)?;
+            if phase == "edit" {
+                ensure!(status == 0, "Write failed");
+                continue;
+            }
+            if status == 0 && out.contains("1 passed") && out.contains("0 failed") {
+                return b.mark(&t.id, "verified", n);
+            }
+            feedback = out;
+        }
+    }
+    bail!("Verification failed")
 }

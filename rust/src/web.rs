@@ -367,6 +367,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             | "favorites"
             | "unfavorite"
             | "tabs"
+            | "grid-tabs"
             | "duplicate-tab"
             | "open-tab"
             | "select-tab"

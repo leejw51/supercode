@@ -188,10 +188,8 @@ pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String
     let room = {
         let guard = auth.lock().unwrap();
         ensure!(guard.valid(&token), "expired");
-        let tabs = guard
-            .workspace()?
-            .context("owner")?
-            .ssh(&json!({"action":"tabs"}))?;
+        let owner = guard.workspace()?.context("owner")?;
+        let tabs = owner.ssh(&json!({"action":"tabs"}))?;
         let mut dest = tabs["rows"]
             .as_array()
             .context("tabs")?
@@ -221,7 +219,7 @@ pub async fn bridge(mut socket: WebSocket, auth: Arc<Mutex<Auth>>, token: String
             let worker = room.clone();
             tokio::spawn(async move {
                 let mut event = crate::audit::Event::start("ssh-session");
-                let result = run(dest, &worker, rx).await;
+                let result = run(dest, &worker, rx, owner).await;
                 event.status(i32::from(result.is_err()));
                 worker.stop.cancel();
                 let mut rooms = ROOMS.lock().unwrap();
@@ -292,7 +290,12 @@ impl TerminalPrompts {
         std::future::pending().await
     }
 }
-async fn run(dest: Value, room: &Room, mut incoming: mpsc::Receiver<Message>) -> Result<()> {
+async fn run(
+    dest: Value,
+    room: &Room,
+    mut incoming: mpsc::Receiver<Message>,
+    owner: crate::workspace::Workspace,
+) -> Result<()> {
     #[cfg(unix)]
     let private = tempfile::Builder::new()
         .prefix("sc-")
@@ -325,7 +328,15 @@ async fn run(dest: Value, room: &Room, mut incoming: mpsc::Receiver<Message>) ->
         let marker = format!("SC-SUDO-{:032x}:", rand::random::<u128>());
         cmd.arg(format!("exec /usr/bin/sudo -p '{marker}' -i"));
         admin_marker = Some(marker);
+    } else {
+        cmd.arg(login_script(
+            dest["cwd"].as_str().unwrap_or_default(),
+            &owner.address,
+            dest["id"].as_str().context("session id")?,
+        )?);
     }
+    let mut folders = FolderSignals::default();
+    let mut last_folder = dest["cwd"].as_str().unwrap_or_default().to_string();
     let mut tail = Vec::new();
     let mut admin_pending: Option<String> = None;
     let mut pending: Option<(String, PromptStream)> = None;
@@ -381,6 +392,10 @@ async fn run(dest: Value, room: &Room, mut incoming: mpsc::Receiver<Message>) ->
             },
             data=output.recv()=>{
                 let Some(data)=data else {break};
+                if let Some(path)=folders.feed(&data)&&path!=last_folder{
+                    let id=dest["id"].as_str().context("session id")?;
+                    if owner.set_ssh_folder(id,&path).is_ok(){last_folder=path;}
+                }
                 if admin_pending.is_some() && data.iter().any(|&c|c!=b' '){
                     room.answered();admin_pending=None;deadline=None;
                 }
@@ -479,7 +494,26 @@ pub fn channel(id: &str) -> Result<Channel> {
     })
 }
 impl Channel {
+    #[cfg(test)]
+    pub fn fixture(home: std::path::PathBuf) -> Self {
+        Self {
+            path: home,
+            stop: Default::default(),
+        }
+    }
+
     pub fn command(&self) -> tokio::process::Command {
+        #[cfg(test)]
+        if self.path.is_dir() {
+            let mut shell = tokio::process::Command::new("/bin/bash");
+            shell
+                .env_clear()
+                .env("HOME", &self.path)
+                .env("PATH", "/usr/bin:/bin")
+                .arg("-s")
+                .kill_on_drop(true);
+            return shell;
+        }
         let mut cmd = tokio::process::Command::new("/usr/bin/ssh");
         cmd.env_clear()
             .args(["-F", "/dev/null", "-T", "-S"])
@@ -495,4 +529,91 @@ impl Channel {
             .kill_on_drop(true);
         cmd
     }
+}
+
+// OSC notifications arrive on the PTY, including when there are no browser subscribers.
+#[derive(Default)]
+struct FolderSignals {
+    pending: Vec<u8>,
+    escape: bool,
+    reading: bool,
+}
+impl FolderSignals {
+    fn feed(&mut self, bytes: &[u8]) -> Option<String> {
+        let mut last = None;
+        for &byte in bytes {
+            if self.escape && byte == b']' {
+                self.pending.clear();
+                self.reading = true;
+            } else if self.reading && (byte == 7 || self.escape && byte == b'\\') {
+                if let Some(path) = Self::parse(&self.pending) {
+                    last = Some(path);
+                }
+                self.reading = false;
+                self.pending.clear();
+            } else if self.reading && byte != 27 {
+                if self.pending.len() < 16384 {
+                    self.pending.push(byte)
+                } else {
+                    self.reading = false;
+                    self.pending.clear();
+                }
+            }
+            self.escape = byte == 27;
+        }
+        last
+    }
+    fn parse(bytes: &[u8]) -> Option<String> {
+        let osc = std::str::from_utf8(bytes).ok()?;
+        let path = if let Some(p) = osc.strip_prefix("1337;CurrentDir=") {
+            p.to_string()
+        } else {
+            let uri = osc.strip_prefix("7;file://")?;
+            percent_encoding::percent_decode_str(&uri[uri.find('/')?..])
+                .decode_utf8()
+                .ok()?
+                .into_owned()
+        };
+        (path.starts_with('/') && path.len() <= 4096 && !path.chars().any(char::is_control))
+            .then_some(path)
+    }
+}
+
+fn login_script(cwd: &str, owner: &str, terminal: &str) -> Result<String> {
+    ensure!(
+        crate::vibe::approved(&format!(
+            "/.supercode/user/{owner}/vibeshell/{terminal}/project"
+        )),
+        "invalid session workspace"
+    );
+    ensure!(
+        cwd.is_empty()
+            || cwd.starts_with('/') && cwd.len() <= 4096 && !cwd.chars().any(char::is_control),
+        "invalid SSH folder"
+    );
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\"'\"'"));
+    Ok(format!(
+        "exec /bin/sh -c {} supercode {} {} {}",
+        quote(include_str!("ssh-start.sh")),
+        quote(cwd),
+        quote(owner),
+        quote(terminal)
+    ))
+}
+
+#[test]
+fn split_folder_signals_and_quoted_login() -> Result<()> {
+    let mut f = FolderSignals::default();
+    assert_eq!(f.feed(b"hello\x1b]7;file://server/work/a%"), None);
+    assert_eq!(f.feed(b"20b\x1b\\"), Some("/work/a b".into()));
+    assert_eq!(
+        f.feed("\x1b]1337;CurrentDir=/한글/it's\x07".as_bytes()),
+        Some("/한글/it's".into())
+    );
+    assert_eq!(f.feed(b"\x1b]1337;CurrentDir=/bad\npath\x07"), None);
+    let path = "/work/a' ; echo injected; '";
+    let args = shell_words::split(&login_script(path, "desktop", &"a".repeat(32))?)?;
+    assert_eq!(args.len(), 8);
+    assert_eq!(args[5], path);
+    Ok(())
 }

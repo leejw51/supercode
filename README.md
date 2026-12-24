@@ -141,16 +141,22 @@ supercode --bind 127.0.0.1:8743
 
 ## Vibe Shell preview
 
-Open **Vibe Shell** directly from the main menu or use the shortcut in **SSH** for a live grid of up to 64 SSH tabs. Click a square to type directly in the selected terminal. **Grid** returns to the overview. **Duplicate** opens a separate standard login on the same machine. It copies the folder bookmark but never runs a directory change or inherits administrator privileges.
+Open **Vibe Shell** directly from the main menu or use the shortcut in **SSH** for a live grid of up to 64 SSH tabs. Click a square to type directly in the selected terminal. **Grid** returns to the overview. **Duplicate** opens a separate standard login on the same machine. The new session starts in the saved folder and does not inherit administrator privileges.
 
-1. On a Unix Supercode server, choose an installed local Ollama model in **Setup**. Connect to each trusted machine through SSH first.
-2. Click **Master**, select the participating sessions and enter an absolute, physical project path on each machine. Use separate disposable checkouts without secrets. Avoid aliases for the same host or shared storage.
+Choose **2×2** or **3×3** and select a standard SSH session to fill a grid. The original occupies the first square. Additional squares use independent logins and persistent IDs. Select an **Auth** tile to complete authentication. Resizing reuses matching sessions. **All** shows the other tabs again without closing any connections.
+
+For a demo, choose an installed local Ollama model in **Setup** on the Unix Supercode server. Authenticate standard nodes 1–3 and click **QUICK START**. Those nodes implement Fibonacci, bubble sort and sliding window in Rust in parallel. Each needs a working Rust compiler and the isolation tools below. Look for **3/3 verified**. The fourth tile can stay idle.
+
+For a custom task, follow these steps.
+
+1. Connect to each trusted machine through SSH.
+2. Click **Master**, select the participating sessions and review their folders. Each worker uses a separate remote directory under `~/.supercode/user/<account>/vibeshell/<guid>/`. Regular jobs use `project/` and each demo uses a fresh `quick-<batch>/`. Manual SSH retains the permissions of the login account. Avoid aliases for the same host or shared storage.
 3. Describe the end result once. **Assign & run** authorizes autonomous edits and tests in those projects without per-command confirmation. The planner distributes assignments and runs up to eight workers concurrently, with a 32-step limit per worker. Each command starts in the approved folder.
 4. Watch the command replay, exit codes and verification states. **Stop** interrupts one worker and **Stop all** interrupts the batch. Check remote state after an interruption before retrying. Closing an SSH channel cannot guarantee that every remote process stopped.
 
 Workers reuse an authenticated OpenSSH connection through independent channels. The remote machine needs Bash and either Linux Bubblewrap or macOS sandbox-exec. Unsupported machines keep manual SSH access. Model inference stays on the server. The agent sees command output, so keep credentials outside the projects. No remote agent installation is needed.
 
-Each account has one `vibeshell/queue.sqlite` under its workspace. The database tracks batch IDs, terminal IDs and state transitions. Prompts, command previews and output stay out of the queue database. After restart, unfinished batches require review and are never silently replayed.
+Each account has one `vibeshell/queue.sqlite` under its workspace. The database tracks sessions, grid layout, zoom, folder bookmarks, batch IDs and state transitions. Closing the browser leaves live sessions on the backend. Standard Bash and Zsh sessions report folder changes through shell hooks. A server restart ends live connections. Reconnect to start in the saved folder. Prompts, command previews and output stay out of the queue database. After restart, unfinished batches require review and are never silently replayed.
 
 ## Guides
 
