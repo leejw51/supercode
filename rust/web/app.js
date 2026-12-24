@@ -451,10 +451,12 @@ $('input').onkeydown = (e) => {
   }
 }
 function tab(active, save = true) {
-  if (save && (active === 'shell') === $('ssh').hidden)
-    api('ssh-view', { open: active === 'shell' }).catch(warn)
+  const ssh = active === 'shell' || active === 'vibeShell'
+  if (save && ssh === $('ssh').hidden) api('ssh-view', { open: ssh }).catch(warn)
+  if (active !== 'vibeShell') window.hideVibe?.()
   $('secret').value = ''
   window.consoleApi.navigate(active)
+  if (active === 'vibeShell') window.showVibe()
   requestAnimationFrame(() => {
     const page = document.querySelector('#desk > section:not([hidden])')
     if (page) window.transitionPage(page, $(active))
@@ -613,10 +615,12 @@ bind('apply', async () => {
   await refresh(settings.active === activeProvider ? activeSession : null)
   edit()
 })
-bind('shell', async () => {
-  tab('shell')
-  await window.openSSH(currentWallet)
-})
+for (const page of ['shell', 'vibeShell']) {
+  bind(page, async () => {
+    tab(page)
+    await window.openSSH(currentWallet)
+  })
+}
 
 window.switchSession = async (id) => {
   try {

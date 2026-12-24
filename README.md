@@ -141,7 +141,7 @@ supercode --bind 127.0.0.1:8743
 
 ## Vibe Shell preview
 
-Open **SSH → Vibe Shell** for a live grid of up to 64 SSH tabs. Click a square to type directly in the selected terminal. **Grid** returns to the overview. **Duplicate** opens a separate standard login on the same machine. It copies the folder bookmark but never runs a directory change or inherits administrator privileges.
+Open **Vibe Shell** directly from the main menu or use the shortcut in **SSH** for a live grid of up to 64 SSH tabs. Click a square to type directly in the selected terminal. **Grid** returns to the overview. **Duplicate** opens a separate standard login on the same machine. It copies the folder bookmark but never runs a directory change or inherits administrator privileges.
 
 1. On a Unix Supercode server, choose an installed local Ollama model in **Setup**. Connect to each trusted machine through SSH first.
 2. Click **Master**, select the participating sessions and enter an absolute, physical project path on each machine. Use separate disposable checkouts without secrets. Avoid aliases for the same host or shared storage.

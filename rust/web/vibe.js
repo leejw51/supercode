@@ -321,12 +321,12 @@ export function vibeShell(tabs, select) {
   new ResizeObserver(() => {
     if (!page.hidden) fit()
   }).observe(view)
-  $('vibeExit').onclick = hide
+  $('vibeExit').onclick = () => $('shell').click()
   $('vibeAdd').onclick = () => $('addHost').click()
   document.addEventListener('keydown', (e) => {
     if (!page.hidden && e.key === 'Escape' && !document.querySelector('dialog[open]')) {
       e.preventDefault()
-      hide()
+      $('vibeExit').click()
     }
   })
   function configure() {

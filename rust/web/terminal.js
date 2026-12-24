@@ -365,7 +365,11 @@ const vibe = vibeShell(tabs, (t) => {
   }
   api('select-tab', { id: t.id }).catch(warn)
 })
-el('vibeOpen').onclick = () => vibe.show(active)
+window.showVibe = () => vibe.show(active)
+window.hideVibe = () => {
+  if (vibe.visible()) vibe.hide()
+}
+el('vibeOpen').onclick = () => el('vibeShell').click()
 el('duplicateTab').onclick = async () => {
   const source = active
   if (!source || tabs.size >= 64) return

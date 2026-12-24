@@ -140,6 +140,9 @@ fn Sidebar() -> impl IntoView {
                 <button id="chat" class:active=move || selected("chat")>
                     "Vibe Coding"
                 </button>
+                <button id="vibeShell" class:active=move || selected("vibeShell")>
+                    "Vibe Shell"
+                </button>
                 <button id="overview" class:active=move || selected("overview")>
                     "Dashboard"
                 </button>
@@ -707,7 +710,7 @@ fn Settings() -> impl IntoView {
 #[component]
 fn Ssh() -> impl IntoView {
     view! {
-        <section id="ssh" class="page" hidden=move || !selected("shell")>
+        <section id="ssh" class="page" hidden=move || !(selected("shell") || selected("vibeShell"))>
             <div class="row sshTitle">
                 <div>
                     <div class="eyebrow">

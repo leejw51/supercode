@@ -156,6 +156,7 @@ window.welcomePanel = () => {
 
 const paths = [
   'M4 5l7 7-7 7m9 0h7',
+  'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7zM10 6h4M6 10v4M18 10v4M10 18h4',
   'M3 3h7v9H3zM14 3h7v5h-7zM3 16h7v5H3zM14 12h7v9h-7z',
   'M4 4v16m5-16v16m5-15 6 15',
   'M5 3h14v13l-5 5H5zM9 8h6m-6 4h5m0 9v-5h5',

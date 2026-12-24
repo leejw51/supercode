@@ -74,6 +74,7 @@ Back up these words privately before you continue. They are required for future 
 Use a dedicated wallet with no funds. Only enter words on your own verified server. The browser signs locally. Access grants unrestricted Bash on the host.|잔액이 없는 전용 지갑을 사용하세요. 검증한 내 서버에만 입력하세요. 브라우저가 직접 서명하며 로그인하면 호스트의 Bash를 제한 없이 사용할 수 있습니다.|残高のない専用ウォレットを使い、確認済みの自分のサーバーでのみ入力してください。ブラウザー内で署名し、ホストの Bash に無制限にアクセスできます。|請用冇資金嘅專用銀包，只喺自己核實過嘅伺服器輸入。瀏覽器會喺本機簽署。登入後可以無限制使用主機 Bash。|请使用无资金的专用钱包，仅在已验证的自有服务器输入。浏览器在本地签名。登录后可无限制使用主机 Bash。|Použijte samostatnou prázdnou peněženku jen na vlastním ověřeném serveru. Prohlížeč podepisuje místně. Přístup umožní neomezený Bash.|Usa una cartera sin fondos solo en tu propio servidor verificado. El navegador firma localmente. El acceso permite usar Bash sin restricciones.
 Sign & connect|서명 후 연결|署名して接続|簽署並連線|签名并连接|Podepsat a připojit|Firmar y conectar
 WORKSPACE|작업 공간|ワークスペース|工作區|工作区|PRACOVNÍ PROSTOR|ESPACIO
+Vibe Shell|바이브 쉘|バイブシェル|Vibe Shell|Vibe Shell|Vibe Shell|Vibe Shell
 Vibe Coding|바이브코딩|バイブコーディング|氛圍編程|氛围编程|Vibe Coding|Vibe Coding
 Session workspace|세션 작업 공간|セッションの作業場所|工作階段目錄|会话工作区|Pracovní prostor|Espacio de sesión
 Web font|웹 글꼴|ウェブフォント|網頁字型|网页字体|Písmo webu|Fuente web
