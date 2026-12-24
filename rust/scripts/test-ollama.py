@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
         HOME=str(home),
         TMPDIR=tmp,
         SUPERCODE_IMAGES="0",
+        SUPERCODE_ADVISOR="off",
         SUPERCODE_AGENT_NETWORK="deny",
         OLLAMA_MODEL=model,
         SUPERCODE_MAX_REQUESTS="12",

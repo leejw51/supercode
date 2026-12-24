@@ -66,7 +66,7 @@ impl Provider {
     pub fn chat(self) -> bool {
         matches!(self, Claude | Grok | Gemini)
     }
-    fn vars(self) -> (&'static str, &'static str, &'static str) {
+    pub(crate) fn vars(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Openai => ("OPENAI_API_KEY", "OPENAI_MODEL", "gpt-5.4-mini"),
             Claude => ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "claude-sonnet-4-6"),

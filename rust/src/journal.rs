@@ -114,6 +114,17 @@ impl Drop for Journal {
     }
 }
 
+pub fn claim_advisor(detail: Value) -> Result<bool> {
+    CURRENT.try_with(|j| {
+        let n = j.db.execute(
+            "INSERT INTO agent_progress(session,cwd,goal,kind,detail)
+             SELECT ?1,?2,?3,'advisor_requested',?4 WHERE NOT EXISTS (
+             SELECT 1 FROM agent_progress WHERE session=?1 AND cwd=?2 AND goal=?3 AND kind='advisor_requested')",
+            params![j.session,j.cwd,j.goal as i64,detail.to_string()])?;
+        Ok(n == 1)
+    }).unwrap_or(Ok(cfg!(test)))
+}
+
 pub fn record(kind: &str, detail: Value) -> Result<()> {
     CURRENT
         .try_with(|j| j.append(kind, detail))

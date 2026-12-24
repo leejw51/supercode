@@ -183,6 +183,7 @@ pub struct Task {
     pub pinned: bool,
     verified: bool,
     failed_checks: usize,
+    failure_type: &'static str,
     planned_at: usize,
     game: bool,
     edited: bool,
@@ -353,6 +354,15 @@ impl Task {
         );
         Ok(self.repeats <= 3)
     }
+    pub fn advice_reason(&self) -> Option<&'static str> {
+        if self.failed_checks >= 2 {
+            Some(self.failure_type)
+        } else if self.retries >= 2 {
+            Some("premature completion without verification")
+        } else {
+            None
+        }
+    }
     pub fn used_bash(&self) -> bool {
         self.repeats > 0
     }
@@ -374,6 +384,7 @@ impl Task {
             if matches!(phase, "verify" | "playtest") {
                 self.verified = false;
                 self.failed_checks += 1;
+                self.failure_type = crate::advisor::diagnosis(output);
                 crate::activity::show("🔎 Check failed · tracking down the cause");
             }
             return;

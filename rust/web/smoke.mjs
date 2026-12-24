@@ -89,6 +89,12 @@ console.log('Web authentication, replay rejection, project notes and Bash passed
 const settings = await post('settings')
 assert.equal(settings.providers.length, 5)
 assert.equal(settings.active, 'ollama')
+assert.equal(settings.advisor.enabled, true)
+for (const enabled of [false, true]) {
+  const advisor = { enabled, provider: 'openai', model: 'sample-model' }
+  await post('configure', { provider: 'ollama', model: 'sample-model', advisor })
+  assert.deepEqual((await post('settings')).advisor, advisor)
+}
 await post('configure', { provider: 'claude', model: 'bad\nOWNER_WALLET=x', key: 'test' }, 400)
 for (const provider of ['claude', 'grok', 'gemini', 'openai', 'ollama']) {
   const key = provider === 'ollama' ? '' : 'test-private-123'

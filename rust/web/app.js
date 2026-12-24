@@ -457,7 +457,15 @@ function showSettings(settings, chosen = settings.active) {
       ? 'Uses the saved ' + names[item.name] + ' key.'
       : 'Choose ' + names[item.name] + ' above and save its key first.'
   }
-  advisor.value = settings.advisor?.provider || ''
+  const enabled = $('advisorEnabled')
+  enabled.checked = settings.advisor?.enabled === true
+  enabled.onchange = () => {
+    advisor.disabled = !enabled.checked
+    $('advisorModel').disabled = !enabled.checked
+    $('advisorHint').hidden = !enabled.checked
+  }
+  enabled.onchange()
+  advisor.value = settings.advisor?.provider || 'openai'
   advisor.onchange()
   if (advisor.value) $('advisorModel').value = settings.advisor.model
   for (const item of settings.providers) {
@@ -539,7 +547,7 @@ bind('apply', async () => {
   $('replaceKey').disabled = true
   resetModels()
   if (selected === 'ollama') {
-    fields.advisor = { provider: $('advisorProvider').value, model: $('advisorModel').value.trim() }
+    fields.advisor = { enabled: $('advisorEnabled').checked, provider: $('advisorProvider').value, model: $('advisorModel').value.trim() }
   }
   const settings = await api('configure', fields)
   showSettings(settings)

@@ -1656,3 +1656,26 @@ fn cargo_workspace_fixture_is_self_contained() -> Result<()> {
     assert!(status.success(), "{text}");
     Ok(())
 }
+
+#[tokio::test]
+async fn interrupted_advisor_is_never_charged_twice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut session = store::Session::open(dir.path().into(), dir.path().to_str().unwrap(), false)?;
+    let (log, _) = journal::Journal::open(&session, false)?;
+    session.items.push(json!({"role":"user","content":"test"}));
+    session.save(0)?;
+    journal::CURRENT
+        .scope(log, async {
+            assert!(journal::claim_advisor(json!({})).unwrap());
+            assert!(!journal::claim_advisor(json!({})).unwrap());
+        })
+        .await;
+    let (log, recovery) = journal::Journal::open(&session, true)?;
+    assert!(recovery.is_some());
+    journal::CURRENT
+        .scope(log, async {
+            assert!(!journal::claim_advisor(json!({})).unwrap());
+        })
+        .await;
+    Ok(())
+}

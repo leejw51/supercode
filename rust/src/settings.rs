@@ -7,7 +7,7 @@ fn path() -> Result<PathBuf> {
         .context("missing home")?
         .join(".supercode/settings.jsonl"))
 }
-fn read() -> Result<Value> {
+pub(crate) fn read() -> Result<Value> {
     let path = path()?;
     let mut data = json!({});
     if path.try_exists()? {

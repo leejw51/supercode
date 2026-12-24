@@ -1,10 +1,103 @@
-// Cloud advice is explicitly requested per prompt. Never forward the local transcript.
+// Automatic requests contain only fixed diagnostic labels.
 use crate::{Api, Provider, activity, journal, settings, task};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
+fn decode(data: &Value) -> Value {
+    let provider = data["ADVISOR_PROVIDER"].as_str().unwrap_or("openai");
+    let enabled = match data.get("ADVISOR_ENABLED") {
+        Some(v) => v.as_bool() == Some(true),
+        None => !provider.is_empty(),
+    };
+    let (provider, model) = if provider.is_empty() || data.get("ADVISOR_PROVIDER").is_none() {
+        ("openai", "gpt-5.4-mini")
+    } else {
+        (provider, data["ADVISOR_MODEL"].as_str().unwrap_or(""))
+    };
+    json!({"enabled":enabled,"provider":provider,"model":model})
+}
 pub fn config() -> Value {
-    json!({"provider":settings::get("ADVISOR_PROVIDER").unwrap_or_default(),"model":settings::get("ADVISOR_MODEL").unwrap_or_default()})
+    settings::read()
+        .map(|data| decode(&data))
+        .unwrap_or_else(|_| decode(&json!({"ADVISOR_ENABLED":false})))
+}
+pub fn diagnosis(output: &str) -> &'static str {
+    [
+        "E0382",
+        "E0308",
+        "E0502",
+        "E0277",
+        "E0599",
+        "E0432",
+        "E0425",
+        "E0499",
+        "E0061",
+        "SyntaxError",
+        "TypeError",
+        "ImportError",
+        "AssertionError",
+        "panicked",
+        "timed out",
+        "permission denied",
+        "command not found",
+        "segmentation fault",
+    ]
+    .into_iter()
+    .find(|s| output.contains(s))
+    .unwrap_or("repeated unsuccessful tests")
+}
+fn brief(request: &str, reason: &'static str) -> Option<String> {
+    let lower = request.to_lowercase();
+    if [
+        "local only",
+        "local-only",
+        "no cloud",
+        "no paid",
+        "offline",
+        "do not use cloud",
+        "no advisor",
+        "로컬만",
+        "로컬 모델만",
+        "로컬로만",
+        "클라우드 금지",
+        "유료 금지",
+        "오프라인",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        return None;
+    }
+    let stack = [
+        "rust",
+        "python",
+        "love2d",
+        "lua",
+        "javascript",
+        "sqlite",
+        "playwright",
+        "leptos",
+        "tauri",
+        "bash",
+        "makefile",
+        "game",
+    ]
+    .into_iter()
+    .filter(|s| lower.contains(s))
+    .collect::<Vec<_>>()
+    .join(", ");
+    Some(format!(
+        "Local coding agent stalled. Stack hints [{stack}]. Diagnostic [{reason}]. Give specific debugging steps, minimal checks and likely fixes to unblock it."
+    ))
+}
+pub async fn automatic(request: &str, reason: &'static str) -> Result<Option<String>> {
+    let Some(text) = brief(request, reason) else {
+        return Ok(None);
+    };
+    if !config()["enabled"].as_bool().unwrap_or(false) {
+        return Ok(None);
+    }
+    consult(&text, true).await.map(Some)
 }
 
 pub fn validate(v: &Value) -> Result<Option<(Provider, String)>> {
@@ -31,28 +124,53 @@ pub fn save(v: &Value, fields: &mut Value) -> Result<()> {
         return Ok(());
     };
     let (name, model) = if let Some((provider, model)) = validate(v)? {
-        ensure!(
-            provider.credentials()?.is_some(),
-            "Save a key for this provider first"
-        );
         (provider.name(), model)
     } else {
         ("", String::new())
     };
+    let enabled = match v.get("enabled") {
+        None => !name.is_empty(),
+        Some(value) => value.as_bool().context("Invalid advisor switch")?,
+    };
+    ensure!(!enabled || !name.is_empty(), "Choose an advisor first");
+    fields["ADVISOR_ENABLED"] = json!(enabled);
     fields["ADVISOR_PROVIDER"] = json!(name);
     fields["ADVISOR_MODEL"] = json!(model);
     Ok(())
 }
 
-pub async fn consult(prompt: &str) -> Result<String> {
-    let (p, model) = validate(&config())?.context("Choose an advisor in Setup → Ollama first")?;
+pub async fn consult(prompt: &str, auto: bool) -> Result<String> {
+    ensure!(
+        !cfg!(test)
+            && std::env::var_os("CI").is_none()
+            && std::env::var_os("GITHUB_ACTIONS").is_none()
+            && !matches!(
+                std::env::var("SUPERCODE_ADVISOR").as_deref(),
+                Ok("off" | "0" | "false")
+            ),
+        "Advisor unavailable in this environment"
+    );
+    let data = settings::read()?;
+    let cfg = decode(&data);
+    ensure!(cfg["enabled"] == true, "Advisor disabled in Setup");
+    let (p, model) = validate(&cfg)?.context("Choose an advisor in Setup → Ollama first")?;
     ensure!(
         !prompt.trim().is_empty() && prompt.len() <= 8192,
         "Advisor accepts 1–8192 bytes of task text"
     );
     let api = Api {
         provider: p,
-        key: p.credentials()?,
+        key: if auto {
+            Some(
+                data[p.vars().0]
+                    .as_str()
+                    .filter(|k| !k.trim().is_empty())
+                    .context("No saved advisor key")?
+                    .to_owned(),
+            )
+        } else {
+            p.credentials()?
+        },
         url: p.url().to_owned(),
         h3: false,
         model,
@@ -66,14 +184,14 @@ pub async fn consult(prompt: &str) -> Result<String> {
 }
 
 async fn ask(api: &Api, prompt: &str) -> Result<String> {
+    ensure!(
+        journal::claim_advisor(json!({"provider":api.provider.name(),"model":api.model}))?,
+        "Already consulted for this goal"
+    );
     activity::show(format!(
         "💡 Consulting {} · one paid request",
         api.provider.name()
     ));
-    journal::record(
-        "advisor_requested",
-        json!({"provider":api.provider.name(),"model":api.model}),
-    )?;
     let response=api.complete_inner(json!({
         "model":api.model,"store":false,
         "instructions":"Advise a local coding agent about this task. Give a compact implementation strategy, pitfalls and acceptance tests. Do not claim to have inspected files or run commands. No tool use. Reply in the user's language.",
@@ -94,6 +212,28 @@ async fn ask(api: &Api, prompt: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_advice_is_limited_to_labels_and_respects_settings() -> Result<()> {
+        let mut data = json!({});
+        assert_eq!(decode(&data)["enabled"], true);
+        assert_eq!(decode(&json!({"ADVISOR_PROVIDER":""}))["enabled"], false);
+        for enabled in [false, true] {
+            let cfg = json!({"enabled":enabled,"provider":"claude","model":"custom"});
+            save(&json!({"advisor":cfg}), &mut data)?;
+            assert_eq!(decode(&data), cfg);
+        }
+        let mut task = task::Task::new("Rust private task", &[]);
+        task.result("a", "verify", false, "private message", false);
+        assert!(task.advice_reason().is_none());
+        task.result("b", "verify", false, "private E0382 /sensitive", false);
+        let reason = task.advice_reason().unwrap();
+        let text = brief("Rust private task", reason).unwrap();
+        assert!(text.contains("rust") && text.contains("E0382"));
+        assert!(!text.contains("private") && !text.contains("sensitive"));
+        assert!(brief("local only", reason).is_none());
+        assert!(brief("로컬만", reason).is_none());
+        Ok(())
+    }
     #[tokio::test]
     async fn advice_is_one_text_only_call() -> Result<()> {
         assert!(validate(&json!({"provider":""}))?.is_none());
