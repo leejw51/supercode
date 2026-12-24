@@ -28,9 +28,20 @@ One prompt starts a live coding and debugging session. Each worker takes a step,
 
 **Acceptance scenario.** Start two workers from one prompt. While one compiles, follow the other opening a file, reproducing a failing test, locating the fault, editing, saving and rerunning the test. A viewer must be able to identify what failed, what changed and which check passed from the live view alone. Compare the resulting files and exit statuses with the displayed events.
 
+### Live message flow
+
+Give each terminal a unique, persistent GUID (UUID v4) at creation. Keep it across reconnects, renames, grid rearrangements and focus changes. Two terminals on the same machine have different GUIDs. Never reuse a closed terminal's GUID. Display a short unambiguous label on each tile and the full GUID in its details. Validate ownership separately from identity.
+
+- Draw a wire between the master node and each connected terminal. Animate a directional pulse for every actual outbound command, acknowledgment, progress update, result, error and cancellation. Concurrent messages in opposite directions must remain distinguishable.
+- Show terminal-to-terminal exchanges along their actual route. When the master relays a message, animate both hops in order. Show a direct wire only for a real direct exchange. Highlight the selected terminal's incoming and outgoing traffic and dim unrelated wires.
+- Record message ID, correlation ID, source and destination identifiers, sequence, event type and delivery state. Show sending, receipt, failure and timeout distinctly. A pulse reaching a node cannot establish success. Use receipt events and command exit status. Exclude payloads, credentials and raw terminal text from wire labels.
+- Keep traffic legible with 64 terminals. Group bursts visually with counts, preserve individual events in the timeline and provide static directional indicators for reduced motion.
+
+**Acceptance scenario.** Open two terminals on the same host. Send a task from the master to A, relay A's result to B, then return B's verification to the master. Verify directions and event order against the message log. Reconnect A and rearrange the grid during delivery. Confirm that each pulse still targets the right GUID, a duplicate receipt is counted once and a dropped message never appears delivered.
+
 | Stage | Deliverable | Acceptance check |
 | --- | --- | --- |
-| V1 | Rust and Leptos session selection with a Three.js grid from 1×1 to 8×8. Show live state, host aliases, focus, connection loss and independent cursors. | Exercise 1, 4, 16 and 64 synthetic sessions. Reject a 65th session. Resizing and switching focus preserve identity. |
+| V1 | Persistent terminal GUIDs, master node, bidirectional message wires and Rust and Leptos session selection with a Three.js grid from 1×1 to 8×8. Show live state, host aliases, focus, connection loss and independent cursors. | Exercise 1, 4, 16 and 64 synthetic sessions. Reject a 65th session. Resizing and switching focus preserve identity. |
 | V2 | Animate actual input and edits as human-paced typing. Keep separate ordered event queues for each terminal. Support Korean text, backspace, multiline edits, catch-up and reduced motion. | Replay concurrent fixtures. Cursor position, text and completion match the real terminal. Animation never sends keystrokes or delays cancellation. Never render secret input. |
 | V3 | Bind each selected SSH session to an approved remote project directory and a restricted execution environment. Keep credentials in the existing SSH authentication flow, outside prompts and logs. | Use disposable SSH fixtures. Reject unapproved hosts, stale sessions, path escapes, destructive commands and commands during password prompts. |
 | V4 | Give the agent one goal and a bounded set of remote Bash workers. Inspect each project, coordinate dependent edits, run tests, repair failures and report per-host results. | Run one prompt on two isolated fixtures with different tasks. Break one test, repair and verify it, and preserve the other host's changes. |
