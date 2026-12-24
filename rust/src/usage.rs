@@ -67,6 +67,8 @@ pub struct Totals {
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Counts {
+    #[serde(default)]
+    local: Option<bool>,
     input: Option<u64>,
     output: Option<u64>,
     cached: u64,
@@ -103,6 +105,7 @@ impl Counts {
             })
         };
         Self {
+            local: Some(model == Some("local:ollama")),
             input,
             output,
             cached,
@@ -114,7 +117,7 @@ impl Counts {
 }
 
 impl Totals {
-    pub fn record(&mut self, c: Counts) -> String {
+    fn accumulate(&mut self, c: Counts) {
         if self.calls == 0 {
             self.input = Some(0);
             self.output = Some(0);
@@ -133,6 +136,9 @@ impl Totals {
         self.usd += c.usd.unwrap_or_default();
         self.partial_tokens |= c.total.is_none();
         self.partial_cost |= c.usd.is_none();
+    }
+    pub fn record(&mut self, c: Counts) -> String {
+        self.accumulate(c);
         let number = |v: Option<u64>| v.map_or_else(|| "—".into(), |n| n.to_string());
         let mut line = format!(
             "🪙 API #{} · {} in · {} out · {} tokens · {} {}",
@@ -189,11 +195,19 @@ pub fn dashboard(db: &rusqlite::Connection, session: i64, base: &str) -> Result<
         return Ok(Value::Null);
     };
     let t: Totals = serde_json::from_str(&raw)?;
-    Ok(serde_json::json!({
-        "calls":t.calls, "tokens":t.tokens, "input":t.input, "output":t.output,
-        "partial":t.partial_tokens, "partialCost":t.partial_cost,
-        "cost":(!t.partial_cost || t.usd>0.).then(||currencies(t.usd))
-    }))
+    Ok(t.view())
+}
+impl Totals {
+    fn view(&self) -> Value {
+        let t = self;
+        serde_json::json!({
+            "calls":t.calls,"tokens":t.tokens,
+            "input":if t.calls==0{Some(0)}else{t.input},
+            "output":if t.calls==0{Some(0)}else{t.output},
+            "partial":t.partial_tokens,"partialCost":t.partial_cost,
+            "cost":(!t.partial_cost || t.usd>0.).then(||currencies(t.usd))
+        })
+    }
 }
 
 pub fn report(response: &Value, model: Option<&str>, remaining: Option<u64>) -> Result<()> {
@@ -264,4 +278,112 @@ impl Totals {
         );
         Ok(())
     }
+}
+
+// The last call in each usage row is a delta. The rest of the row is a
+// cumulative task snapshot and must not be added to other snapshots.
+#[derive(Default)]
+struct Split {
+    local: Totals,
+    cloud: Totals,
+    unknown: Totals,
+}
+impl Split {
+    pub fn add(&mut self, db: &rusqlite::Connection, ids: &[i64], cwd: &str) -> Result<()> {
+        let mut query = db.prepare(
+            "SELECT json_extract(detail,'$.last') FROM agent_progress
+            WHERE session=?1 AND cwd=?2 AND kind='usage'",
+        )?;
+        for id in ids {
+            for item in query.query_map(rusqlite::params![id, cwd], |r| {
+                r.get::<_, Option<String>>(0)
+            })? {
+                let Some(raw) = item? else { continue };
+                let c: Counts = serde_json::from_str(&raw)?;
+                let bucket = match c.local {
+                    Some(true) => &mut self.local,
+                    Some(false) => &mut self.cloud,
+                    None => &mut self.unknown,
+                };
+                bucket.accumulate(c);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn view(&self, task: Value) -> Value {
+        serde_json::json!({"task":task,"local":self.local.view(),"cloud":self.cloud.view(),"unknown":self.unknown.view()})
+    }
+}
+#[test]
+fn split_counts_each_delta_once_and_keeps_unclassified_history() -> Result<()> {
+    use serde_json::json;
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE agent_progress(session INTEGER,cwd TEXT,kind TEXT,detail TEXT)",
+    )?;
+    let mut totals = Totals::default();
+    for (i, model) in [
+        "local:ollama",
+        "gpt-5.4-mini",
+        "local:ollama",
+        "legacy",
+        "other-session",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let c = Counts::read(
+            &json!({"usage":{"input_tokens":10,"output_tokens":3}}),
+            Some(model),
+            None,
+        );
+        totals.record(c);
+        let mut v = json!(totals);
+        if i == 3 {
+            v["last"].as_object_mut().unwrap().remove("local");
+        }
+        db.execute(
+            "INSERT INTO agent_progress VALUES (?,'app','usage',?)",
+            rusqlite::params![if i == 4 { 2 } else { 1 }, v.to_string()],
+        )?;
+    }
+    let mut split = Split::default();
+    split.add(&db, &[1], "app")?;
+    split.add(&db, &[1], "other")?;
+    let v = split.view(Value::Null);
+    assert_eq!(v["local"]["tokens"], 26);
+    assert_eq!(v["local"]["calls"], 2);
+    assert_eq!(v["cloud"]["tokens"], 13);
+    assert_eq!(v["cloud"]["input"], 10);
+    assert_eq!(v["cloud"]["output"], 3);
+    assert!(v["cloud"]["cost"].as_str().unwrap().contains("HKD"));
+    assert_eq!(v["unknown"]["tokens"], 13);
+    Ok(())
+}
+
+pub fn project(
+    sources: Vec<(crate::Provider, Vec<i64>)>,
+    selected: crate::Provider,
+    id: i64,
+    base: String,
+) -> Result<Value> {
+    let mut split = Split::default();
+    let mut task = Value::Null;
+    for (provider, ids) in sources {
+        let path = crate::directory(provider)?.join("history.db");
+        if !path.is_file() {
+            continue;
+        }
+        let db = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_progress')",[],|r|r.get::<_,bool>(0))? {continue;}
+        if selected == provider && ids.contains(&id) {
+            task = dashboard(&db, id, &base)?;
+        }
+        split.add(&db, &ids, &base)?;
+    }
+    Ok(split.view(task))
 }

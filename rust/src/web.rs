@@ -501,8 +501,12 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
         if action == "task-usage" {
             let id = v["session"].as_i64().unwrap_or(hub.active);
             let base = hub.base(id)?;
-            let db = app.library.lock().map_err(|_| anyhow::anyhow!("library unavailable"))?;
-            return crate::usage::dashboard(&db.db,id,&base);
+            let sources = hub.usage_sources()?;
+            let selected = hub.provider;
+            drop(hub);
+            return tokio::task::spawn_blocking(move || {
+                crate::usage::project(sources, selected, id, base)
+            }).await?;
         }
         let mut state = hub.snapshot()?;
         if action == "state" {

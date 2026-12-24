@@ -286,6 +286,23 @@ impl Hub {
             .context("unknown session")?;
         Ok(row["base"].as_str().unwrap_or(&self.cwd).to_string())
     }
+    pub fn usage_sources(&self) -> Result<Vec<(Provider, Vec<i64>)>> {
+        let owner = self.owner()?;
+        let mut sources = vec![];
+        for provider in crate::provider::ALL {
+            let mut ids = owner
+                .sessions(provider, &self.cwd)?
+                .iter()
+                .filter_map(|r| r["id"].as_i64())
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids.dedup();
+            if !ids.is_empty() {
+                sources.push((provider, ids));
+            }
+        }
+        Ok(sources)
+    }
     pub fn snapshot(&self) -> Result<Value> {
         Ok(
             json!({"active":self.active,"sessions":self.list()?,"wallet":self.owner()?.address,"provider":self.provider.name(),"cwd":self.base(self.active)?,"model":self.provider.model()}),

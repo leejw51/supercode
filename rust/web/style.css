@@ -416,6 +416,12 @@ article img {
   font-size: 16px;
   letter-spacing: -0.3px;
 }
+.aiUsage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 14px;
+}
+.aiUsage .panel,
 #taskUsage {
   margin-top: 18px;
   display: grid;
@@ -424,6 +430,7 @@ article img {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.aiUsage strong,
 #taskTokens {
   color: var(--mint);
   font: 600 clamp(20px, 3vw, 30px) var(--ui, system-ui);

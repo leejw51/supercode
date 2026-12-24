@@ -143,23 +143,24 @@ const assert = require('node:assert')
       await p.click('#overview')
       await p.waitForSelector('#metrics .metric')
       await p.waitForSelector('#taskTokens:text("No token usage reported")')
+      for (const id of ['local', 'cloud']) await p.waitForSelector('#' + id + 'Tokens:text("0 tokens")')
       let calls = 0
       await p.route('**/api', (route) => {
         if (route.request().postDataJSON().action !== 'task-usage') return route.continue()
         calls++
-        return route.fulfill({
-          json: {
-            calls,
-            tokens: calls * 90,
-            input: calls * 80,
-            output: calls * 10,
-            cost: 'USD 0.10 · KRW 130 · HKD 0.78',
-          },
+        const usage = (n) => ({
+          calls, tokens: calls * n, input: calls * (n - 10), output: calls * 10,
+          cost: 'USD 0.10 · KRW 130 · HKD 0.78',
         })
+        return route.fulfill({ json: { task: usage(90), local: usage(60), cloud: usage(30), unknown: usage(20) } })
       })
       await p.click('#reloadStats')
       await p.waitForSelector('#taskTokens:text("90 tokens")')
       await p.waitForSelector('#taskTokens:text("180 tokens")')
+      assert.equal(await p.textContent('#localTokens'), '120 tokens')
+      assert.equal(await p.textContent('#cloudTokens'), '60 tokens')
+      assert.match(await p.textContent('#cloudCost'), /USD.*KRW.*HKD/)
+      assert.match(await p.textContent('#usageUnknown'), /40 reported tokens/)
       assert.match(await p.textContent('#taskBreakdown'), /160 input · 20 output · 2 API calls/)
       assert.match(await p.textContent('#taskCost'), /USD.*KRW.*HKD/)
       await p.unroute('**/api')

@@ -90,16 +90,26 @@ function renderRows(target, rows) {
 let usageVersion = 0
 function watchUsage() {
   const version = ++usageVersion
-  const tokens = $('taskTokens')
-  const breakdown = $('taskBreakdown')
-  const cost = $('taskCost')
   const count = (n) => (n == null ? '—' : n.toLocaleString())
-  const show = (total, details = '', estimate = '') => {
-    tokens.textContent = total
-    breakdown.textContent = details
-    cost.textContent = estimate
+  const render = (id, u, fallback) => {
+    $(id + 'Tokens').textContent = !u ? fallback : u.partial && !u.tokens
+      ? 'Token count unavailable'
+      : count(u.tokens) + (u.partial ? ' reported tokens' : ' tokens')
+    $(id + 'Breakdown').textContent = !u ? '' :
+      count(u.input) + ' input · ' + count(u.output) + ' output · ' +
+      count(u.calls) + (u.calls === 1 ? ' API call' : ' API calls')
+    $(id + 'Cost').textContent = !u ? '' : u.cost
+      ? (u.partialCost ? 'Partial estimate · ' : 'Estimated · ') + u.cost
+      : 'Cost unavailable'
   }
-  show('Loading token usage…')
+  const show = (data, fallback) => {
+    for (const id of ['local', 'cloud', 'task']) render(id, data?.[id], fallback)
+    const old = data?.unknown
+    $('usageUnknown').textContent = old?.calls
+      ? 'Unclassified history · ' + count(old.calls) + ' calls · ' + count(old.tokens) + ' reported tokens'
+      : ''
+  }
+  show(null, 'Loading token usage…')
   const update = async () => {
     if (version !== usageVersion || $('dashboard').hidden || $('desk').hidden) return
     const session = activeSession
@@ -109,24 +119,9 @@ function watchUsage() {
     try {
       const u = await api('task-usage', { session, provider })
       if (!current()) return
-      if (!u) show('No token usage reported')
-      else
-        show(
-          u.partial && !u.tokens
-            ? 'Token count unavailable'
-            : count(u.tokens) + (u.partial ? ' reported tokens' : ' tokens'),
-          count(u.input) +
-            ' input · ' +
-            count(u.output) +
-            ' output · ' +
-            count(u.calls) +
-            (u.calls === 1 ? ' API call' : ' API calls'),
-          u.cost
-            ? (u.partialCost ? 'Partial estimate · ' : 'Estimated · ') + u.cost
-            : 'Cost unavailable',
-        )
+      show(u, 'No token usage reported')
     } catch {
-      if (current()) show('Token usage unavailable')
+      if (current()) show(null, 'Token usage unavailable')
     } finally {
       if (version === usageVersion) setTimeout(update, 2000)
     }

@@ -308,6 +308,21 @@ fn Dashboard() -> impl IntoView {
                     </button>
                 </div>
             </div>
+            <div class="aiUsage">
+                <section class="panel">
+                    <div class="eyebrow">"Local AI · Current folder"</div>
+                    <strong id="localTokens">"…"</strong>
+                    <div id="localBreakdown"></div>
+                    <div id="localCost"></div>
+                </section>
+                <section class="panel">
+                    <div class="eyebrow">"Cloud AI · Current folder"</div>
+                    <strong id="cloudTokens">"…"</strong>
+                    <div id="cloudBreakdown"></div>
+                    <div id="cloudCost"></div>
+                </section>
+            </div>
+            <div class="small" id="usageUnknown"></div>
             <section class="panel" id="taskUsage" aria-live="polite">
                 <div class="eyebrow">"LATEST TASK · SELECTED SESSION"</div>
                 <strong id="taskTokens">"No token usage reported"</strong>
