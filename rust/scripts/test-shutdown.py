@@ -48,14 +48,27 @@ def prompt(args, key, active=False):
             )
             assert remote.strip() == b"remote"
             os.write(master, b"b\r")
-            assert select.select([proc.stdout], [], [], 3)[0]
-            assert proc.stdout.readline() == b"abc\n"
+            # Drain redraws while awaiting stdout. A small PTY buffer can fill
+            # before the submitted command starts on a hosted runner.
             data = b""
-            end = time.monotonic() + 4
-            while b"Ctrl+V" not in data and time.monotonic() < end:
-                if select.select([master], [], [], 0.1)[0]:
-                    data += os.read(master, 65536)
-            assert b"Ctrl+V" in data
+            output = b""
+            end = time.monotonic() + 10
+            while time.monotonic() < end and (
+                b"\n" not in output or b"Ctrl+V" not in data
+            ):
+                ready, _, _ = select.select([proc.stdout, master], [], [], 0.1)
+                if proc.stdout in ready:
+                    output += os.read(proc.stdout.fileno(), 4096)
+                    assert output and proc.poll() is None, "interactive server exited"
+                if master in ready:
+                    chunk = os.read(master, 65536)
+                    if b"\x1b[6n" in data[-3:] + chunk:
+                        os.write(master, b"\x1b[8;1R")
+                    data += chunk
+            assert output.rstrip(b"\n") == b"abc", (
+                "unexpected output from local command"
+            )
+            assert b"Ctrl+V" in data, "interactive prompt did not return"
         if active:
             # Send real keystrokes through the controlling PTY during a foreground job.
             marker = Path("active-child")
