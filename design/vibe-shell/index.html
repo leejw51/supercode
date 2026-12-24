@@ -1,0 +1,1604 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1,maximum-scale=1"
+  />
+  <title>VIBE SHELL · Supercode — Design study 01</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      color-scheme: dark;
+      --bg: #080c10;
+      --line: #223039;
+      --muted: #8c9da9;
+      --mint: #58f3c7;
+      --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: #edf5fa;
+      font: 13px var(--sans);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    button,
+    select {
+      font: inherit;
+      color: inherit;
+      border: 0;
+      background: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      white-space: nowrap;
+      padding: 0 10px;
+      height: 32px;
+      border-radius: 7px;
+    }
+    button:hover,
+    select:hover {
+      background: #24303a;
+      color: white;
+    }
+    button:focus-visible,
+    select:focus-visible {
+      outline: 2px solid var(--mint);
+      outline-offset: 1px;
+    }
+    svg {
+      display: block;
+      flex: none;
+    }
+    header,
+    footer,
+    .row,
+    .nav,
+    .group {
+      display: flex;
+      align-items: center;
+    }
+    header {
+      height: 64px;
+      padding: 0 24px;
+      background: #0c1117;
+      gap: 23px;
+      border-bottom: 1px solid var(--line);
+      flex: none;
+    }
+    .brand {
+      gap: 11px;
+      font-size: 17px;
+      letter-spacing: 1.35px;
+      font-weight: 760;
+      white-space: nowrap;
+    }
+    .logo {
+      color: var(--mint);
+      filter: drop-shadow(0 0 9px #53ffd439);
+    }
+    .demo {
+      font: 10px var(--mono);
+      color: #a1b3be;
+      border: 1px solid #30414d;
+      border-radius: 5px;
+      padding: 4px 6px;
+      letter-spacing: 1px;
+    }
+    .div {
+      height: 21px;
+      width: 1px;
+      background: #29343e;
+    }
+    .nav {
+      gap: 9px;
+      color: #a0b0bd;
+      font-size: 13px;
+    }
+    .nav b {
+      color: #e2ebf1;
+      font-weight: 550;
+    }
+    .grow {
+      flex: 1;
+    }
+    .group {
+      gap: 3px;
+      background: #121a22;
+      border: 1px solid #27333e;
+      border-radius: 9px;
+      padding: 3px;
+    }
+    .group button {
+      font-size: 12px;
+      color: #8fa2b0;
+      height: 28px;
+    }
+    .group button[aria-pressed='true'] {
+      color: #dcecf3;
+      background: #283644;
+      box-shadow: 0 1px 3px #0004;
+    }
+    .group button[aria-pressed='true'] svg {
+      color: var(--mint);
+    }
+    .icon {
+      width: 32px;
+      padding: 0;
+      color: #a1b1bc;
+    }
+    .count {
+      font: 12px var(--mono);
+      color: #b9c9d2;
+      gap: 8px;
+    }
+    .dot {
+      width: 6px;
+      height: 6px;
+      background: var(--tone, var(--mint));
+      border-radius: 50%;
+      box-shadow: 0 0 9px var(--tone, var(--mint));
+      display: inline-block;
+      flex: none;
+    }
+    main {
+      position: relative;
+      min-height: 0;
+      flex: 1;
+      overflow: hidden;
+      background: radial-gradient(ellipse at center, #10252a 0%, #0a1117 48%, #080c10 95%);
+      touch-action: none;
+      cursor: grab;
+      user-select: none;
+    }
+    main:active {
+      cursor: grabbing;
+    }
+    #dots {
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(#50606d55 0.8px, transparent 1px);
+      pointer-events: none;
+    }
+    #world {
+      position: absolute;
+      transform-origin: 0 0;
+      will-change: transform;
+    }
+    #wires {
+      position: absolute;
+      overflow: visible;
+      pointer-events: none;
+    }
+    .wire {
+      fill: none;
+      stroke: #398e81;
+      stroke-width: 1.55;
+      opacity: 0.94;
+    }
+    .return {
+      stroke: #4b7096;
+    }
+    .packet {
+      filter: drop-shadow(0 0 5px currentColor);
+    }
+    .tile,
+    .hub {
+      position: absolute;
+      display: flex;
+      flex-direction: column;
+      background: linear-gradient(140deg, #131c25, #0e151d 74%);
+      border: 1px solid #2b3944;
+      border-radius: 13px;
+      box-shadow:
+        0 7px 18px #0003,
+        0 1px #ffffff04 inset;
+      overflow: hidden;
+      color: #dce6ed;
+    }
+    .tile {
+      cursor: pointer;
+      transition:
+        border-color 0.2s,
+        opacity 0.2s;
+    }
+    .tile:hover,
+    .tile.chosen {
+      border-color: var(--tone);
+      box-shadow:
+        0 0 0 2px color-mix(in srgb, var(--tone) 12%, transparent),
+        0 10px 38px #0005;
+    }
+    .tile .row {
+      gap: 8px;
+    }
+    .tileHead {
+      height: 44px;
+      padding: 0 14px;
+      flex: none;
+    }
+    .host {
+      font-size: 14px;
+      font-weight: 610;
+      letter-spacing: -0.2px;
+    }
+    .node {
+      font: 10px var(--mono);
+      color: #8498aa;
+      letter-spacing: 0.4px;
+    }
+    .tileHead svg {
+      color: #9baebb;
+    }
+    .badge {
+      margin-left: auto;
+      font: 10.5px var(--mono);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--tone);
+    }
+    .badge .dot {
+      width: 5px;
+      height: 5px;
+      box-shadow: 0 0 7px color-mix(in srgb, var(--tone) 48%, transparent);
+    }
+    .file {
+      font: 11.5px var(--mono);
+      padding: 9px 14px;
+      border-block: 1px solid #21303a;
+      background: #101922;
+      color: #adbfca;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    .file .ext {
+      font: 600 11px var(--mono);
+      color: var(--tone);
+    }
+    .code {
+      font: 12.3px/20px var(--mono);
+      padding: 12px 0;
+      flex: 1;
+      overflow: hidden;
+      white-space: pre;
+      color: #c1d0dc;
+      background: #0c131b;
+      position: relative;
+    }
+    .line {
+      display: flex;
+      align-items: center;
+      height: 20px;
+    }
+    .line.current {
+      background: color-mix(in srgb, var(--tone) 7%, transparent);
+    }
+    .ln {
+      display: inline-block;
+      width: 36px;
+      padding-right: 11px;
+      text-align: right;
+      color: #536979;
+      font-size: 11px;
+      flex: none;
+    }
+    .current .ln {
+      color: var(--tone);
+    }
+    .kw {
+      color: #c49aff;
+    }
+    .val {
+      color: #f1b574;
+    }
+    .fn {
+      color: #76c7fa;
+    }
+    .str {
+      color: #8ae6ba;
+    }
+    .cm {
+      color: #697e90;
+    }
+    .ok {
+      color: #54e7b8;
+    }
+    .fail {
+      color: #ff9178;
+    }
+    .caret {
+      display: inline-block;
+      height: 15px;
+      background: var(--tone);
+      width: 6px;
+      margin-left: 1px;
+      box-shadow: 0 0 7px color-mix(in srgb, var(--tone) 40%, transparent);
+      animation: blink 1.2s steps(1) infinite;
+    }
+    @keyframes blink {
+      65% {
+        opacity: 0.2;
+      }
+    }
+    .term .line {
+      padding: 0 14px;
+    }
+    .tileFoot {
+      height: 36px;
+      gap: 7px;
+      padding: 0 13px;
+      border-top: 1px solid #202e39;
+      color: #95a9b8;
+      font-size: 11.5px;
+      flex: none;
+    }
+    .tileFoot svg {
+      color: var(--tone);
+    }
+    .tileFoot .node {
+      color: #748899;
+    }
+    .hub {
+      border-color: #338e7d;
+      background: radial-gradient(circle at 50% 40%, #123a35, #0b1e21 65%, #0c1a20);
+      box-shadow:
+        0 0 45px #27e6bd13,
+        inset 0 0 30px #31edc30a;
+      align-items: center;
+      justify-content: center;
+    }
+    .hubTop {
+      position: absolute;
+      top: 15px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font: 10.5px var(--mono);
+      color: #80eed2;
+      letter-spacing: 1.5px;
+    }
+    .core {
+      position: relative;
+      height: 130px;
+      width: 130px;
+      display: grid;
+      place-items: center;
+    }
+    .core svg {
+      z-index: 2;
+    }
+    .ring {
+      position: absolute;
+      border: 1px solid #5bf5ce36;
+      border-radius: 50%;
+      inset: 5px;
+      animation: spin 20s linear infinite;
+    }
+    .ring:before,
+    .ring:after {
+      content: '';
+      position: absolute;
+      background: #61f5d2;
+      box-shadow: 0 0 8px #64f5cf;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      left: 50%;
+      top: -3px;
+    }
+    .ring:after {
+      left: 50%;
+      top: auto;
+      bottom: -3px;
+    }
+    .ring.r2 {
+      inset: 18px;
+      border-style: dashed;
+      animation-duration: 14s;
+      animation-direction: reverse;
+    }
+    .ring.r3 {
+      inset: 31px;
+      background: #183d38;
+      box-shadow:
+        0 0 30px #59ecc624,
+        inset 0 0 24px #00ffc515;
+    }
+    .ring.r3:before,
+    .ring.r3:after {
+      display: none;
+    }
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    .hub h2 {
+      margin: 1px 0 6px;
+      font-size: 21px;
+      letter-spacing: -0.5px;
+    }
+    .hub small {
+      font: 12px var(--mono);
+      color: #98bfb8;
+    }
+    .bars {
+      display: flex;
+      gap: 3px;
+      position: absolute;
+      bottom: 17px;
+      left: 20px;
+      right: 20px;
+    }
+    .bars i {
+      flex: 1;
+      height: 4px;
+      border-radius: 2px;
+      background: #24413f;
+    }
+    .bars i.on {
+      background: #54ebc3;
+      box-shadow: 0 0 8px #39f7bd45;
+    }
+    footer {
+      background: #0c1117;
+      border-top: 1px solid var(--line);
+      padding: 0 20px;
+      gap: 18px;
+      min-height: 64px;
+      flex: none;
+    }
+    #play {
+      background: var(--mint);
+      color: #09231c;
+      width: 34px;
+      height: 34px;
+    }
+    #ticker {
+      min-width: 0;
+      flex: 1;
+      gap: 10px;
+      font: 12px var(--mono);
+      color: #b1c3d0;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    #ticker b {
+      color: #75e7ca;
+      font-weight: 500;
+    }
+    #ticker span:last-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #tick {
+      color: #7d91a1;
+      font: 11px var(--mono);
+    }
+    .zoom {
+      font: 12px var(--mono);
+      color: #c0ced9;
+      gap: 4px;
+    }
+    .zoom output {
+      width: 55px;
+      text-align: center;
+    }
+    .select {
+      border: 1px solid var(--line);
+      height: 35px;
+      background: #111922;
+      color: #bccbd6;
+      font-size: 12px;
+    }
+    #help {
+      position: absolute;
+      right: 14px;
+      top: 12px;
+      background: #111b24;
+      border: 1px solid #344751;
+      padding: 16px 20px;
+      border-radius: 12px;
+      line-height: 2;
+      box-shadow: 0 18px 60px #0008;
+      z-index: 4;
+    }
+    #help b {
+      color: var(--mint);
+    }
+    [hidden] {
+      display: none !important;
+    }
+    .paused * {
+      animation-play-state: paused !important;
+    }
+    @media (max-width: 960px) {
+      .nav,
+      header .div,
+      #tick,
+      .wide {
+        display: none;
+      }
+      header,
+      footer {
+        padding: 0 12px;
+        gap: 10px;
+      }
+    }
+    @media (max-width: 640px) {
+      header {
+        height: 54px;
+        gap: 7px;
+      }
+      .brand {
+        font-size: 13px;
+        gap: 6px;
+      }
+      .brand svg {
+        width: 24px;
+      }
+      .count,
+      .demo,
+      .group button svg,
+      header .icon {
+        display: none;
+      }
+      .group button {
+        font-size: 11px;
+        padding: 0 7px;
+      }
+      footer {
+        position: relative;
+        padding-top: 30px;
+        min-height: 82px;
+        justify-content: space-between;
+      }
+      #ticker {
+        position: absolute;
+        left: 12px;
+        right: 12px;
+        top: 12px;
+        font-size: 10px;
+      }
+      footer .div {
+        display: none;
+      }
+      #detail {
+        font-size: 10px;
+      }
+      .zoom {
+        gap: 0;
+      }
+      .zoom output {
+        width: 45px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        animation: none !important;
+        transition: none !important;
+      }
+    }
+  </style>
+  <header>
+    <div class="brand row"><span id="logo" class="logo"></span>VIBE SHELL</div>
+    <span class="demo">DEMO</span><i class="div"></i>
+    <div class="nav"><b>Orbit</b><span>/</span><span>Realtime search</span></div>
+    <div class="grow"></div>
+    <div class="count row"><i class="dot"></i><span id="online"></span></div>
+    <div class="group">
+      <button id="flow" aria-pressed="true">메시지</button
+      ><button id="grid" aria-pressed="false">터미널</button>
+    </div>
+    <button class="icon" id="info" title="조작법" aria-label="조작법"></button>
+  </header>
+  <main id="view" tabindex="0" aria-label="세션 지도. 드래그로 이동하고 휠로 확대합니다.">
+    <div id="dots"></div>
+    <div id="world">
+      <svg id="wires"></svg>
+      <div id="nodes"></div>
+    </div>
+    <div id="help" hidden>
+      <b>VIBE SHELL · 디자인 시안</b><br />드래그 · 화면 이동<br />휠 / 두 손가락 · 확대 및 축소<br />터미널
+      클릭 · 전용 화면에서 바로 입력<br />화살표 · 이동　 + / − · 줌<br />Esc 또는 0 · 전체 보기<br />Space ·
+      재생 및 일시 정지<br />모든 데이터는 로컬 예시입니다.
+    </div>
+  </main>
+  <dialog id="detail" aria-label="전용 터미널">
+    <div id="bar" class="row">
+      <button id="back">‹　그리드</button><i class="dot"></i
+      ><select id="machine" aria-label="컴퓨터 선택"></select
+      ><span id="identity"></span><i class="grow"></i><span class="demo">DEMO</span
+      ><button id="prev" aria-label="이전 컴퓨터">←</button
+      ><button id="next" aria-label="다음 컴퓨터">→</button>
+    </div>
+    <section id="session">
+      <div class="dim" id="intro"></div>
+      <div class="console large" id="live"></div>
+      <div id="log"></div>
+      <form class="row" id="prompt">
+        <span class="cmd">❯</span
+        ><input
+          id="entry"
+          type="text"
+          autocapitalize="off"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="프롬프트"
+          placeholder="명령 또는 작업 입력"
+          autofocus
+        /><button id="send" aria-label="입력">↵</button>
+      </form>
+    </section>
+    <div id="hint" class="row">
+      <span>로컬 시안 · 실제 명령 실행 및 전송 없음</span><i class="grow"></i
+      ><span class="optional">↑ ↓ 기록　 Enter 입력　 Esc 그리드</span>
+    </div>
+  </dialog>
+  <footer>
+    <button class="icon" id="play" aria-label="일시 정지"></button><span id="tick">00:00</span>
+    <div id="ticker" class="row" aria-live="off"></div>
+    <select id="density" class="select" aria-label="그리드 크기">
+      <option value="auto">자동 배치</option>
+      <option value="3">3 × 3</option>
+      <option value="5">5 × 5</option>
+      <option value="8">8 × 8</option>
+    </select>
+    <i class="div"></i>
+    <div class="zoom row">
+      <button id="minus" class="icon" aria-label="축소"></button><output id="level">100%</output
+      ><button id="plus" class="icon" aria-label="확대"></button
+      ><button id="fit" title="전체 보기 (0)" aria-label="전체 보기" class="icon"></button>
+    </div>
+  </footer>
+  <script>
+    const $ = (s) => document.getElementById(s)
+    const icons = {
+      bolt: 'M7 6l-6 6 6 6M17 6l6 6-6 6M14 2L8 13h5l-3 9 7-12h-5z',
+      screen: 'M3 4h18v13H3zM8 21h8M12 17v4',
+      term: 'M4 5l7 7-7 7m9-1h7',
+      code: 'M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+      check: 'M4 12l5 5L20 6',
+      arrow: 'M3 12h18M15 6l6 6-6 6',
+      bug: 'M5 10h14v5a7 7 0 01-14 0zM8 10V8a4 4 0 018 0v2M12 10v12M2 6l3 4M22 6l-3 4M2 15h3M19 15h3',
+      flow: 'M3 5h5v5H3zM16 14h5v5h-5zM8 7h4v10h4',
+      grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+      info: 'M22 12a10 10 0 11-20 0 10 10 0 0120 0M12 11v6m0-10v.5',
+      play: 'M6 4l13 8-13 8z',
+      pause: 'M8 5v14M16 5v14',
+      minus: 'M5 12h14',
+      plus: 'M5 12h14M12 5v14',
+      fit: 'M3 9V3h6M15 3h6v6M3 15v6h6M21 15v6h-6',
+      branch: 'M6 3v13m12-8a7 7 0 01-7 7H6m3 3a3 3 0 11-6 0 3 3 0 016 0M21 5a3 3 0 11-6 0 3 3 0 016 0',
+    }
+    const icon = (n, z = 16) =>
+      '<svg width="' +
+      z +
+      '" height="' +
+      z +
+      '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="' +
+      (n === 'pause' ? 3 : 1.7) +
+      '"><path d="' +
+      icons[n] +
+      '"/></svg>'
+    $('logo').innerHTML = icon('bolt', 32)
+    for (let k of ['flow', 'grid', 'info', 'minus', 'plus', 'fit'])
+      $(k).insertAdjacentHTML('afterbegin', icon(k))
+    const samples = [
+      [
+        'atlas',
+        'query.rs',
+        '검색어 정규화',
+        'Edit',
+        'let term = q.trim();',
+        'let key = term',
+        '    .to_lowercase();',
+        '',
+        'let hits = index',
+        '    .lookup(&key);',
+      ],
+      [
+        'nova',
+        'cargo test',
+        '인덱스 검증',
+        'Test',
+        '$ cargo test --lib',
+        '   Compiling orbit v0.8',
+        '    Finished in 1.42s',
+        '',
+        'running 12 tests',
+        'test query::empty ... ok',
+      ],
+      [
+        'luna',
+        'search.css',
+        '검색창 레이아웃',
+        'Edit',
+        '.search-panel {',
+        '  display: grid;',
+        '  gap: 12px;',
+        '  padding: 16px;',
+        '  border-radius: 8px;',
+        '}',
+      ],
+      [
+        'io',
+        'playwright',
+        '키보드 조작 확인',
+        'Test',
+        '$ make test-browser',
+        '  Running 4 tests',
+        '',
+        '  ✓ Opens search',
+        '  ✓ Arrow keys',
+        '  › Enter submits',
+      ],
+      [
+        'vega',
+        'schema.sql',
+        '데이터 마이그레이션',
+        'Ready',
+        'CREATE INDEX idx_title',
+        '  ON documents(title);',
+        '',
+        'SELECT count(*)',
+        '  FROM documents;',
+        '✓ 2,048 rows indexed',
+      ],
+      [
+        'echo',
+        'rank.rs',
+        '검색 결과 순위 조정',
+        'Edit',
+        'fn score(h: &Hit) -> f32 {',
+        '    let boost = 1.25;',
+        '    let weight = h.rank;',
+        '',
+        '    weight * boost',
+        '}',
+      ],
+      [
+        'kepler',
+        'filter.spec',
+        '빈 검색어 오류 추적',
+        'Debug',
+        '$ make test-filter',
+        '  FAIL  empty query',
+        '',
+        '  expected: []',
+        '  received: [null]',
+        '↳ filter.rs:42',
+      ],
+      [
+        'zen',
+        'routes.rs',
+        '검색 API 연결',
+        'Edit',
+        'let api = Router::new()',
+        '    .route("/search",',
+        '        get(search))',
+        '    .with_state(db);',
+        '',
+        'serve(listener, api).await',
+      ],
+      [
+        'pico',
+        'cargo build',
+        '릴리스 빌드',
+        'Build',
+        '$ cargo build --release',
+        '  Compiling tokio',
+        '  Compiling serde',
+        '  Compiling orbit-api',
+        '',
+        '  Building [━━━━━━━··] 78%',
+      ],
+      [
+        'iris',
+        'input.rs',
+        '입력 지연 처리',
+        'Edit',
+        'let query = signal("");',
+        'let delay = 180;',
+        '',
+        'spawn_local(async move {',
+        '    search(query).await;',
+        '});',
+      ],
+      [
+        'lyra',
+        'make test',
+        '캐시 만료 확인',
+        'Ready',
+        '$ make test-cache',
+        '✓ fresh key',
+        '✓ expired key',
+        '✓ cache miss',
+        '',
+        '3 passed in 0.42s',
+      ],
+      [
+        'orion',
+        'search.py',
+        '한글 검색 사례 추가',
+        'Edit',
+        'def test_search():',
+        '    text = "하이"',
+        '    results = find(text)',
+        '    assert len(results) > 0',
+        '    assert results[0].ok',
+        '',
+      ],
+      [
+        'titan',
+        'perf',
+        '응답 시간 측정',
+        'Test',
+        '$ ./bench search',
+        '  800 requests / sec',
+        '',
+        '  p50       12 ms',
+        '  p95       27 ms',
+        '  p99       45 ms',
+      ],
+      [
+        'sol',
+        'api.rs',
+        'JSON 응답 구성',
+        'Edit',
+        '#[derive(Serialize)]',
+        'struct Response {',
+        '    total: usize,',
+        '    hits: Vec<Hit>,',
+        '    cursor: Option<u64>,',
+        '}',
+      ],
+    ]
+    const tones = { Edit: '#72bbff', Build: '#f4bd70', Ready: '#66e7bf', Debug: '#ff927c', Test: '#b09bff' }
+    const ids = Array.from(
+      { length: 65 },
+      (_, i) =>
+        '9c2a' +
+        (0x1ba4 + i * 197).toString(16) +
+        '-e7e2-4930-a204-' +
+        (0xa30000000000 + i * 863).toString(16),
+    )
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    function color(s) {
+      if (/FAIL|expected:|received:/.test(s)) return '<span class="fail">' + esc(s) + '</span>'
+      if (/✓|passed|\.\.\. ok/.test(s)) return '<span class="ok">' + esc(s) + '</span>'
+      return s
+        .split(
+          /("[^"]*"|\b(?:let|as|pub|assert|await|async|move|def|fn|struct|FROM|SELECT|ON|CREATE|INDEX|usize|f32|[0-9]+|[a-z_]+(?=\())\b|^\$)/g,
+        )
+        .map((t, i) =>
+          i % 2
+            ? '<span class="' +
+              (t[0] === '"'
+                ? 'str'
+                : /^\d/.test(t)
+                  ? 'val'
+                  : /^[a-z_]+$/.test(t) && s.includes(t + '(')
+                    ? 'fn'
+                    : t === '$'
+                      ? 'ok'
+                      : 'kw') +
+              '">' +
+              esc(t) +
+              '</span>'
+            : esc(t),
+        )
+        .join('')
+    }
+  </script>
+  <style>
+    .tile:focus-visible {
+      outline: 2px solid var(--mint);
+    }
+    #detail {
+      user-select: text;
+    }
+    .hub .core {
+      color: var(--mint);
+    }
+    .tile[data-phase='Debug'] {
+      border-color: #bc6b54;
+      box-shadow: 0 0 24px #ff714817;
+    }
+    .tile {
+      background: #090f15;
+      box-shadow:
+        inset 0 0 0 4px #151d25,
+        0 8px 20px #0005;
+      padding: 13px 14px;
+      cursor: text;
+      font: 12px/1.55 var(--mono);
+    }
+    .device {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font: 600 13px var(--mono);
+      color: #edf5fa;
+    }
+    .device small {
+      margin-left: auto;
+      color: var(--tone);
+      font-weight: 400;
+    }
+    .console {
+      font: 12px/1.55 var(--mono);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      color: #c6d2dd;
+    }
+    .tile .console {
+      flex: 1;
+      overflow: hidden;
+      margin-top: 10px;
+    }
+    .console .line {
+      height: auto;
+      min-height: 1.55em;
+      white-space: pre-wrap;
+      display: block;
+    }
+    .console .caret {
+      vertical-align: middle;
+    }
+    .cmd {
+      color: #80efd2;
+    }
+    .dim {
+      color: #8399ae;
+    }
+    .mini {
+      white-space: pre;
+      overflow: hidden;
+      color: #a2b5c7;
+    }
+    .mini:before {
+      content: '❯ ';
+      color: var(--mint);
+    }
+    .mini:after {
+      content: '▍';
+      color: var(--mint);
+    }
+    .compact .device {
+      font-size: 21px;
+    }
+    .compact .device small {
+      font-size: 16px;
+    }
+    .hub {
+      cursor: pointer;
+    }
+    dialog {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100dvh;
+      max-width: none;
+      max-height: none;
+      border: none;
+      background: #080e14;
+      color: #dce6ef;
+      --tone: var(--mint);
+    }
+    dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+    dialog::backdrop {
+      background: #080e14;
+    }
+    #bar {
+      padding: 14px 22px;
+      gap: 14px;
+      background: #101822;
+      border-bottom: 1px solid var(--line);
+    }
+    #back {
+      background: #1d2a35;
+      color: #cedee8;
+    }
+    #machine {
+      font: 600 15px var(--mono);
+      color: var(--mint);
+      max-width: 38vw;
+    }
+    #identity {
+      color: #8398aa;
+      font: 12px var(--mono);
+    }
+    #session {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: clamp(16px, 3vw, 44px);
+      cursor: text;
+    }
+    #session,
+    .large,
+    #entry {
+      font: clamp(16px, 1.35vw, 22px)/1.55 var(--mono);
+    }
+    #log,
+    #intro {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    #log {
+      color: #90b3c9;
+    }
+    #entry {
+      min-width: 0;
+      flex: 1;
+      color: #f0f8ff;
+      outline: none;
+      background: none;
+      border: 0;
+      caret-color: var(--mint);
+      padding: 0;
+    }
+    #entry::placeholder {
+      color: #637789;
+    }
+    #prompt {
+      gap: 12px;
+      margin-top: 16px;
+      align-items: center;
+    }
+    #send {
+      background: var(--mint);
+      color: #071717;
+      font: 600 18px var(--mono);
+    }
+    #hint {
+      padding: 12px 22px;
+      gap: 12px;
+      color: #9fb3c4;
+      border-top: 1px solid var(--line);
+      font-size: 12px;
+    }
+    @media (max-width: 760px) {
+      #bar {
+        padding: 10px;
+        gap: 5px;
+      }
+      #identity {
+        display: none;
+      }
+      #hint {
+        font-size: 11px;
+        padding: 10px;
+      }
+      .optional {
+        display: none;
+      }
+      #machine {
+        font-size: 13px;
+      }
+    }
+  </style>
+  <script>
+    const view = $('view'),
+      world = $('world'),
+      wires = $('wires'),
+      detail = $('detail')
+    let W,
+      H,
+      x,
+      y,
+      z,
+      base,
+      tiles = [],
+      paths = [],
+      time = 0,
+      paused = matchMedia('(prefers-reduced-motion:reduce)').matches
+    const stages = [
+      samples[6],
+      [
+        'kepler',
+        'filter.rs',
+        '빈 입력 예외 처리',
+        'Edit',
+        'fn filter(q: &str) -> Rows {',
+        '    if q.trim().is_empty() {',
+        '        return Rows::new();',
+        '    }',
+        '    lookup(q)',
+        '}',
+      ],
+      [
+        'kepler',
+        'cargo test',
+        '수정 후 재검증',
+        'Test',
+        '$ make test-filter',
+        '  Compiling orbit v0.8',
+        '',
+        'running 2 tests',
+        'test filter::empty ... ok',
+        'test filter::text ...',
+      ],
+      [
+        'kepler',
+        'cargo test',
+        '회귀 테스트 통과',
+        'Ready',
+        '$ make test-filter',
+        'test filter::empty ... ok',
+        'test filter::text ... ok',
+        '',
+        '✓ 2 passed, 0 failed',
+        '  Finished in 0.42s',
+      ],
+    ]
+    const events = [
+      ['kepler', 'master', '빈 검색어 테스트 실패 · filter.rs:42'],
+      ['master', 'kepler', '빈 입력 처리 로직 수정'],
+      ['atlas', 'kepler', '정규화한 검색어 전달'],
+      ['kepler', 'master', '수정 완료 · 회귀 테스트 실행'],
+      ['kepler', 'master', '테스트 2개 통과 · 실패 0개'],
+    ]
+    const states = new Map()
+    function state(t) {
+      if (!states.has(t.i)) states.set(t.i, { draft: '', log: '', history: [], cursor: 0 })
+      return states.get(t.i)
+    }
+    let activeNode = null,
+      master
+    function paint(t) {
+      const { el, data: d } = t
+      el.dataset.phase = d[3]
+      el.style.setProperty('--tone', tones[d[3]])
+      el.innerHTML =
+        '<div class="device"><i class="dot"></i>' +
+        t.name +
+        '<small>' +
+        d[3] +
+        '</small></div><div class="console"><div class="dim">~/orbit　·　' +
+        d[2] +
+        '</div><div class="cmd">❯ ' +
+        (d[3] === 'Edit' ? 'vim ' + d[1] : d[4].replace(/^[$] /, '')) +
+        '</div><div class="stream"></div></div><div class="mini"></div>'
+      t.body = el.querySelector('.stream')
+      t.mini = el.querySelector('.mini')
+      t.mini.textContent = state(t).draft
+      t.key = null
+    }
+    function type(t) {
+      let { data: d, i } = t,
+        edit = d[3] === 'Edit',
+        p = (time / 1000 + i * 1.81 + 6) % 12
+      if (i === 6) p = (((time / 1000) % 20) - 4) * 1.5
+      let pos = edit ? Math.min(5, Math.floor(p / 2)) : 5
+      let n = edit ? Math.ceil((d[4 + pos] || '').length * Math.min(1, (p % 2) / 1.5)) : 100
+      if (t.key === pos + '-' + n) return
+      t.key = pos + '-' + n
+      t.body.innerHTML = d
+        .slice(4)
+        .map((s, j) => {
+          if (!edit && !j) return ''
+          let active = j === pos && d[3] !== 'Ready' && d[3] !== 'Debug'
+          return (
+            '<div class="line ' +
+            (active ? 'current' : '') +
+            '">' +
+            (edit ? '<span class="ln">' + ((i === 6 ? 41 : 10 + (i % 40)) + j) + '</span>' : '') +
+            '<span>' +
+            color(j > pos ? '' : j === pos ? s.slice(0, n) : s) +
+            '</span>' +
+            (active ? '<i class="caret"></i>' : '') +
+            '</div>'
+          )
+        })
+        .join('')
+      if (activeNode === t) mirror(t)
+    }
+    function wire(points, i, peer = false) {
+      let d = 'M' + points[0]
+      for (let j = 1; j < points.length - 1; j++) {
+        const a = points[j - 1],
+          b = points[j],
+          c = points[j + 1],
+          toward = (v) => b.map((k, l) => k + Math.sign(v[l] - k) * Math.min(9, Math.abs(v[l] - k) / 2))
+        d += ' L' + toward(a) + ' Q' + b + ' ' + toward(c)
+      }
+      d += ' L' + points.at(-1)
+      const col = peer ? '#ffc38b' : i % 2 ? '#84baff' : '#56ffda'
+      wires.insertAdjacentHTML(
+        'beforeend',
+        '<path class="wire ' +
+          (i % 2 ? 'return' : '') +
+          '" d="' +
+          d +
+          '"/><g class="packet" style="color:' +
+          col +
+          '" fill="currentColor"><circle r="5" opacity=".24"/><circle r="2.6"/><circle r="1.3" fill="white"/></g>',
+      )
+      let packet = wires.lastElementChild,
+        path = packet.previousElementSibling
+      const trail = path.cloneNode()
+      trail.removeAttribute('class')
+      trail.setAttribute('fill', 'none')
+      trail.setAttribute('stroke-width', '2.6')
+      trail.setAttribute('stroke-linecap', 'round')
+      wires.insertBefore(trail, packet)
+      paths.push({ trail, packet, path, len: path.getTotalLength(), i, peer })
+    }
+    function build() {
+      tiles = []
+      paths = []
+      wires.replaceChildren()
+      $('nodes').replaceChildren()
+      const size = +$('density').value,
+        portrait = view.clientHeight > view.clientWidth
+      const cols = size || (portrait ? 3 : 5),
+        rows = size || (portrait ? 5 : 3),
+        even = size === 8
+      W = cols * 300 - 36
+      H = rows * 300 - 36
+      wires.setAttribute('width', W)
+      wires.setAttribute('height', H)
+      const cx = W / 2,
+        cy = H / 2
+      for (let r = 0; r < rows; r++)
+        for (let c = 0; c < cols; c++) {
+          const X = c * 300 + 132,
+            Y = r * 300 + 132,
+            el = document.createElement('article')
+          if (X === cx && Y === cy) continue
+          el.className = 'tile'
+          el.style.cssText = 'left:' + (X - 132) + 'px;top:' + (Y - 132) + 'px;width:264px;height:264px'
+          const i = tiles.length,
+            data = samples[i % samples.length],
+            name = data[0] + (i >= 14 ? '-' + (1 + Math.floor(i / 14)) : '')
+          const t = { el, i, X, Y, data, name }
+          tiles.push(t)
+          $('nodes').append(el)
+          el.tabIndex = 0
+          el.role = 'button'
+          el.title = name + ' · ' + ids[i]
+          el.onclick = (e) => {
+            if (!dragged || !e.detail) focusTile(t)
+          }
+          el.onkeydown = (e) => {
+            if (e.key === 'Enter') focusTile(t)
+          }
+          paint(t)
+          let sx = Math.sign(X - cx),
+            sy = Math.sign(Y - cy),
+            lane = cy + (even ? 0 : (sy || sx) * 150) + ((i % 5) - 2) * 4
+          const start = cx + (even ? 0 : sx * (42 + Math.abs(c - cols / 2) * 19))
+          const line = [
+            [start, even ? cy : cy + Math.sign(lane - cy) * 131],
+            [start, lane],
+          ]
+          if (Math.abs(Y - cy) <= 300 && sy) line.push([X, lane], [X, Y - sy * 131])
+          else {
+            let side = X - (sx || 1) * 150
+            line.push([side, lane], [side, Y], [X - (sx || 1) * 131, Y])
+          }
+          if (!sy && Math.abs(X - cx) === 300)
+            wire(
+              [
+                [cx + sx * 131, cy],
+                [X - sx * 131, Y],
+              ],
+              i,
+            )
+          else wire(line, i)
+        }
+      const hub = document.createElement('div'),
+        s = even ? 34 : 264
+      hub.className = 'hub'
+      hub.style.cssText =
+        'width:' +
+        s +
+        'px;height:' +
+        s +
+        'px;left:' +
+        (cx - s / 2) +
+        'px;top:' +
+        (cy - s / 2) +
+        'px;color:var(--mint)'
+      hub.innerHTML = even
+        ? icon('bolt', 22)
+        : '<div class="hubTop"><i class="dot"></i>MASTER <i class="grow"></i>' +
+          icon('flow') +
+          '</div><div class="core"><i class="ring"></i><i class="ring r2"></i><i class="ring r3"></i>' +
+          icon('bolt', 40) +
+          '</div><h2>실시간 검색 구현</h2><small>Glimmer · ' +
+          tiles.length +
+          ' SSH</small><div class="bars">' +
+          '<i></i>'.repeat(24) +
+          '</div>'
+      $('nodes').append(hub)
+      master = { name: 'master', i: 64, el: hub }
+      hub.tabIndex = 0
+      hub.role = 'button'
+      hub.title = 'Master · 바로 입력'
+      hub.onclick = () => {
+        if (!dragged) focusTile(master)
+      }
+      hub.onkeydown = (e) => {
+        if (e.key === 'Enter') focusTile(master)
+      }
+      $('machine').replaceChildren(...[master, ...tiles].map((t) => new Option(t.name, t.i)))
+      let a = tiles[0],
+        b = tiles[6],
+        gx = a.X + 150,
+        gy = b.Y + (b.Y === 132 ? 150 : -150)
+      wire(
+        [
+          [a.X + 131, a.Y],
+          [gx, a.Y],
+          [gx, gy],
+          [b.X, gy],
+          [b.X, b.Y + Math.sign(gy - b.Y) * 131],
+        ],
+        64,
+        true,
+      )
+      $('online').textContent = tiles.length + ' sessions'
+      fit()
+      draw()
+    }
+    function move() {
+      world.classList.toggle('compact', z < 0.53)
+      world.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + z + ')'
+      $('dots').style.backgroundSize = 24 * z + 'px ' + 24 * z + 'px'
+      $('dots').style.backgroundPosition = x + 'px ' + y + 'px'
+      $('level').value = Math.round(z * 100) + '%'
+    }
+    const input = $('entry'),
+      session = $('session')
+    function closeDetail() {
+      detail.close()
+      activeNode = null
+    }
+    detail.onclose = () => {
+      if (!detail.open) activeNode = null
+    }
+    detail.oncancel = (e) => {
+      e.preventDefault()
+      closeDetail()
+    }
+    function fit() {
+      closeDetail()
+      base = Math.min((view.clientWidth - 32) / W, (view.clientHeight - 32) / H)
+      z = base
+      x = (view.clientWidth - W * z) / 2
+      y = (view.clientHeight - H * z) / 2
+      move()
+    }
+    function mirror(t) {
+      $('live').innerHTML =
+        t === master
+          ? '<span class="cmd">❯ supercode</span>\n실시간 검색 구현 · ' + tiles.length + ' SSH sessions'
+          : t.el.querySelector('.console').innerHTML
+    }
+    function bottom() {
+      input.focus({ preventScroll: true })
+      session.scrollTop = session.scrollHeight
+    }
+    function focusTile(t) {
+      activeNode = t
+      const st = state(t)
+      $('machine').value = t.i
+      $('identity').textContent = ids[t.i]
+      $('intro').textContent = 'dev@' + t.name + '  ~/orbit  (main)\n\n'
+      mirror(t)
+      $('log').textContent = st.log
+      input.value = st.draft
+      if (!detail.open) detail.showModal()
+      bottom()
+      input.setSelectionRange(input.value.length, input.value.length)
+    }
+    $('machine').onchange = (e) => focusTile(tiles[+e.target.value] || master)
+    function cycle(dir) {
+      const list = [master, ...tiles]
+      focusTile(list[(list.indexOf(activeNode) + dir + list.length) % list.length])
+    }
+    $('prev').onclick = () => cycle(-1)
+    $('next').onclick = () => cycle(1)
+    $('back').onclick = closeDetail
+    session.onclick = (e) => {
+      if (!getSelection().toString() && e.target !== input) input.focus()
+    }
+    input.oninput = () => {
+      const st = state(activeNode)
+      st.draft = input.value
+      if (activeNode.mini) activeNode.mini.textContent = input.value
+    }
+    let composing = false
+    input.oncompositionstart = () => (composing = true)
+    input.oncompositionend = () => {
+      composing = false
+      input.oninput()
+    }
+    input.onkeydown = (e) => {
+      if (e.isComposing || composing || e.keyCode === 229) return
+      if (['ArrowUp', 'ArrowDown'].includes(e.key)) {
+        e.preventDefault()
+        let st = state(activeNode)
+        st.cursor = Math.max(0, Math.min(st.history.length, st.cursor + (e.key === 'ArrowUp' ? -1 : 1)))
+        input.value = st.history[st.cursor] || ''
+        input.oninput()
+      }
+    }
+    $('prompt').onsubmit = (e) => {
+      e.preventDefault()
+      const t = activeNode,
+        st = state(t),
+        q = input.value.trim()
+      if (!q || composing) return
+      const reply =
+        q === 'pwd'
+          ? '/workspace/orbit'
+          : q === 'hostname'
+            ? t.name
+            : q === 'ls'
+              ? 'Cargo.toml  Makefile  src/  tests/'
+              : q.startsWith('echo ')
+                ? q.slice(5)
+                : '◇ ' + t.name + ' · 입력 미리보기 (실행 안 함)'
+      st.log = q === 'clear' ? '' : st.log + '\n❯ ' + q + '\n' + reply + '\n'
+      st.history.push(q)
+      st.cursor = st.history.length
+      $('log').textContent = st.log
+      input.value = ''
+      input.oninput()
+      bottom()
+    }
+    function zoom(f, a = view.clientWidth / 2, b = view.clientHeight / 2) {
+      let next = Math.min(4, Math.max(base * 0.55, z * f))
+      x = a - ((a - x) * next) / z
+      y = b - ((b - y) * next) / z
+      z = next
+      move()
+    }
+    let lastEvent = -1
+    function draw() {
+      const step = Math.floor(time / 4000) % 5
+      if (step !== lastEvent) {
+        let [a, b, msg] = events[step]
+        $('ticker').innerHTML =
+          '<b>' +
+          a.toUpperCase() +
+          '</b>' +
+          icon('arrow', 14) +
+          '<b>' +
+          b.toUpperCase() +
+          '</b><span>·　' +
+          msg +
+          '</span>'
+        lastEvent = step
+      }
+      $('tick').textContent = new Date(time).toISOString().slice(14, 19)
+      const k = tiles[6],
+        stage = stages[[0, 1, 1, 2, 3][step]]
+      if (k.data !== stage) {
+        k.data = stage
+        paint(k)
+      }
+      tiles.forEach(type)
+      document.querySelectorAll('.bars i').forEach((e, i) => e.classList.toggle('on', i < 12 + step * 3))
+      for (const { path, packet, trail, len, i, peer } of paths) {
+        const highlight = peer ? step === 2 : i === 6 && step !== 2
+        if (peer) trail.style.display = packet.style.display = path.style.display = highlight ? '' : 'none'
+        path.style.stroke = highlight ? '#ffa586' : ''
+        packet.style.color = highlight ? '#ffb085' : ''
+        const frac = highlight ? (time % 4000) / 4000 : (time / (1800 + (i % 5) * 420) + i * 0.39) % 1
+        const reverse = highlight ? step === 0 || step >= 3 : i % 2
+        const dist = len * (reverse ? 1 - frac : frac)
+        const tail = Math.min(25, len * 0.28)
+        trail.style.stroke = packet.style.color
+        trail.style.strokeDasharray = tail + ' ' + (len + tail)
+        trail.style.strokeDashoffset = (reverse ? 0 : tail) - dist
+        const p = path.getPointAtLength(dist)
+        packet.setAttribute('transform', 'translate(' + p.x + ' ' + p.y + ')')
+      }
+    }
+    let dragged = false,
+      pointers = new Map()
+    function gesture() {
+      const [a, b] = [...pointers.values()]
+      return b ? [(a.x + b.x) / 2, (a.y + b.y) / 2, Math.hypot(a.x - b.x, a.y - b.y)] : [a.x, a.y, 0]
+    }
+    view.onpointerdown = (e) => {
+      if (e.target.closest('#detail,#help')) return
+      if (!pointers.size) dragged = false
+      pointers.set(e.pointerId, e)
+      e.target.setPointerCapture(e.pointerId)
+    }
+    view.onpointermove = (e) => {
+      if (!pointers.has(e.pointerId)) return
+      let [a, b, l] = gesture()
+      pointers.set(e.pointerId, e)
+      let [u, v, m] = gesture()
+      if (l || Math.abs(a - u) + Math.abs(b - v) > 1) dragged = true
+      x += u - a
+      y += v - b
+      if (l) zoom(m / l, u, v - view.offsetTop)
+      else move()
+    }
+    view.onpointerup = view.onpointercancel = (e) => pointers.delete(e.pointerId)
+    view.onwheel = (e) => {
+      e.preventDefault()
+      zoom(Math.exp(-e.deltaY * 0.002), e.clientX, e.clientY - view.offsetTop)
+    }
+    function playback() {
+      document.body.classList.toggle('paused', paused)
+      $('play').innerHTML = icon(paused ? 'play' : 'pause')
+      $('play').ariaLabel = paused ? '재생' : '일시 정지'
+    }
+    $('play').onclick = () => {
+      paused = !paused
+      playback()
+    }
+    $('density').onchange = build
+    $('plus').onclick = () => zoom(1.25)
+    $('minus').onclick = () => zoom(0.8)
+    $('fit').onclick = fit
+    $('info').onclick = () => ($('help').hidden = !$('help').hidden)
+    for (let key of ['flow', 'grid'])
+      $(key).onclick = () => {
+        wires.style.visibility = key === 'grid' ? 'hidden' : 'visible'
+        for (let k of ['flow', 'grid']) $(k).setAttribute('aria-pressed', key === k)
+      }
+    window.onkeydown = (e) => {
+      if (detail.open) return
+      if (e.key === 'Escape' || e.key === '0') {
+        $('help').hidden = true
+        fit()
+        return
+      }
+      if (e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey) return
+      if (e.key === ' ' && e.target.tagName !== 'BUTTON') {
+        e.preventDefault()
+        $('play').click()
+      }
+      if (['+', '='].includes(e.key)) zoom(1.25)
+      if (e.key === '-') zoom(0.8)
+      if (e.key.startsWith('Arrow')) {
+        e.preventDefault()
+        x += { ArrowLeft: 60, ArrowRight: -60 }[e.key] || 0
+        y += { ArrowUp: 60, ArrowDown: -60 }[e.key] || 0
+        move()
+      }
+    }
+    let prev = 0
+    function frame(now) {
+      if (now - prev > 33) {
+        if (!paused) {
+          time += Math.min(100, now - prev)
+          draw()
+        }
+        prev = now
+      }
+      requestAnimationFrame(frame)
+    }
+    window.onresize = () => {
+      if (!detail.open) build()
+      else bottom()
+    }
+    build()
+    playback()
+    requestAnimationFrame(frame)
+  </script>
+</html>
