@@ -7,10 +7,15 @@ const bundle = await build({
     resolveDir: process.cwd(),
     contents: `
   import {Terminal} from '@xterm/xterm'
+  import {FitAddon} from '@xterm/addon-fit'
+  import {watchGridSize} from './web/terminal-fit.js'
+  window.watchGridSize = watchGridSize
+  window.fit = new FitAddon()
   import {UnicodeGraphemesAddon} from '@xterm/addon-unicode-graphemes'
   import {bindIME} from './web/ime.js'
   const term=window.term=new Terminal({allowProposedApi:true,cols:50,rows:8})
   term.loadAddon(new UnicodeGraphemesAddon())
+  term.loadAddon(window.fit)
   term.open(document.querySelector('#pty'))
   bindIME(term)
   term.focus()
@@ -248,6 +253,38 @@ for (const engine of process.env.TEST_WEBKIT ? [chromium, webkit] : [chromium]) 
       engine.name(),
       'passed delayed SSH echo, Korean finals, repeats and Japanese/Chinese candidates',
     )
+    // Reparent the live terminal before the grid page has been revealed.
+    await page.evaluate(() => {
+      const panel = document.getElementById('pty')
+      const host = document.createElement('div')
+      host.style.cssText = 'display:none;width:234px;height:190px;transform:scale(1.24)'
+      document.body.append(host)
+      host.append(panel)
+      panel.style.cssText = 'width:100%;height:100%'
+      term.options.fontSize = 10
+      window.stopFit = watchGridSize(panel, term, fit)
+    })
+    assert.equal(await page.evaluate(() => term.cols), 50)
+    await page.evaluate(
+      () => (document.getElementById('pty').parentElement.style.display = 'block'),
+    )
+    await page.waitForFunction(() => term.cols >= 30 && term.rows >= 13)
+    await page.evaluate(
+      () => new Promise((resolve) => term.write('\r\n0123456789ABCDEFGHIJKLMNOPQRST', resolve)),
+    )
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('.xterm-rows > div')].some((row) =>
+        row.textContent.includes('0123456789ABCDEFGHIJKLMNOPQRST'),
+      ),
+    )
+    await page.evaluate(() => {
+      const host = document.getElementById('pty').parentElement
+      host.style.transform = 'scale(0.65)'
+      host.style.width = '320px'
+    })
+    await page.waitForFunction(() => term.cols >= 45)
+    await page.evaluate(() => window.stopFit())
+    console.log(engine.name(), 'passed hidden Vibe Shell mount, line width and resize')
   } finally {
     await browser.close()
   }

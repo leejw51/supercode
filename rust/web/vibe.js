@@ -1,3 +1,4 @@
+import { watchGridSize } from './terminal-fit.js'
 import { dispatchEffects } from './vibe-effects.js'
 import { Matrix3 } from 'three/src/math/Matrix3.js'
 import { Vector2 } from 'three/src/math/Vector2.js'
@@ -236,7 +237,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       const prev = card.preview
       card.scrollback = (
         (card.scrollback || '') +
-        '$ ' +
+        card.prompt +
         prev.command +
         '\n' +
         prev.output +
@@ -283,7 +284,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         card.screen.replaceChildren(
           node('span', 'vsResult', card.scrollback || ''),
           document.createTextNode(
-            (record.source ? '' : '$ ') + parts.slice(0, Math.max(0, n - 9)).join(''),
+            (record.source ? '' : card.prompt) + parts.slice(0, Math.max(0, n - 9)).join(''),
           ),
         )
         const trail = parts.slice(Math.max(0, n - 9), n)
@@ -376,12 +377,13 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       t.panel.hidden = false
       // Fit the PTY at the same logical font size as Master. The world handles zoom.
       t.term.options.fontSize = parseFloat(getComputedStyle(goal).fontSize)
-      t.fit.fit()
+      card.stopFit = watchGridSize(t.panel, t.term, t.fit)
       t.term.refresh(0, t.term.rows - 1)
     }
   }
   function unmount(card) {
     if (!card.host) return
+    card.stopFit()
     if (inline === card) release()
     if (framed === card.button) frameNode()
     if (card.host.contains(card.t.panel)) {
@@ -505,7 +507,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     card.rain?.remove()
     if (card.preview?.exit != null) {
       card.preview = null
-      card.manualBatch = card.batch
+      // The tab survives grid changes. Do not replay completed typing on Fit.
+      card.t.manualBatch = card.batch
       card.screen.classList.remove('vsReplay')
     }
     inline = card
@@ -651,7 +654,16 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       stop.setAttribute('aria-label', 'Stop worker ' + String(i + 1))
       stop.onclick = () => api('vibe-stop', { id: t.id }).then(poll).catch(warn)
       world.append(stop)
-      const card = { t, button, screen, status, activity, path, stop }
+      const card = {
+        t,
+        button,
+        screen,
+        status,
+        activity,
+        path,
+        stop,
+        prompt: String(i + 1).padStart(2, '0') + '> ',
+      }
       cards.set(t.id, card)
       paint(card)
     })
@@ -985,7 +997,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           try {
             await ensureConnected([t], () => !page.hidden && cards.get(t.id) === c)
             if (!(await defaultFolder(t))) return false
-            c.manualBatch = c.batch
+            c.t.manualBatch = c.batch
             c.preview = null
             c.task = null
             c.screen.classList.remove('vsReplay')
@@ -1154,7 +1166,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         history.replaceChildren()
         history.hidden = true
         for (const c of cards.values()) {
-          c.manualBatch = null
+          c.t.manualBatch = null
           c.screen.replaceChildren()
           effects.stop(c)
         }
@@ -1201,7 +1213,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           c.task = row.preview.assignment.split('.')[0]
         }
         if (
-          c.manualBatch === data.batch ||
+          c.t.manualBatch === data.batch ||
           ['interrupted', 'review required', 'planning failed'].includes(row.state)
         ) {
           c.rain?.remove()
@@ -1215,7 +1227,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           c.preview &&
           (c.preview.exit == null || !c.preview.source || c.finished === data.batch)
         ) {
-          c.manualBatch = data.batch
+          c.t.manualBatch = data.batch
           c.preview = null
           c.last = null
           c.screen.classList.remove('vsReplay')

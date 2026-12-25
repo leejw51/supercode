@@ -697,6 +697,7 @@ const assert = require('node:assert')
       await p.press('#vibeGoal', 'Enter')
       await p.waitForSelector('.vsMaster[data-progress="ai"] .vsProgress:visible')
       assert.equal(await p.locator('.vsNode.vsWaiting').count(), 0)
+      assert.equal(await p.$eval('.vsMaster', el => getComputedStyle(el, '::before').animationName), 'vsScan')
       await p.waitForSelector('.vsReplay', { timeout: 8000 })
       await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 20000 }).catch(async (e)=>{
         console.log("Status",await p.innerText('#vibeStatus'), phases)
@@ -872,6 +873,17 @@ const assert = require('node:assert')
           )
           throw e
         })
+      const fullTerminalGrid = () => {
+        const screens = [...document.querySelectorAll('.vsNode .xterm-screen')]
+        return screens.length === 4 && screens.every((screen) => {
+          const panel = screen.closest('.terminalPanel')
+          return screen.offsetWidth >= panel.clientWidth * 0.85 &&
+            screen.offsetWidth <= panel.clientWidth &&
+            screen.offsetHeight >= panel.clientHeight * 0.85 &&
+            screen.offsetHeight <= panel.clientHeight
+        })
+      }
+      await p.waitForFunction(fullTerminalGrid, null, { timeout: 5000 })
       const paths = await folders()
       for (const [i, id] of four.entries()) {
         assert(paths[i].endsWith('/vibeshell/' + id))
@@ -905,6 +917,25 @@ const assert = require('node:assert')
             )
             throw e
           })
+      }
+      await p.waitForFunction(() =>
+        [...document.querySelectorAll('.vsNode .xterm-rows')].every((rows,i) =>
+          rows.textContent.replace(/\s/g, '').includes('0' + (i + 1) + '>maketest&&make') &&
+          [...rows.children].some((line) => line.textContent.includes('All example assertions passed.'))),
+        null, { timeout: 5000 })
+      if (process.env.VIBE_SCREENSHOT) {
+        const viewport = p.viewportSize()
+        if ((await p.getAttribute('html', 'data-theme')) === 'light') await p.click('#theme')
+        await p.setViewportSize({ width: 1080, height: 1760 })
+        await p.click('#vibeFit')
+        await p.waitForFunction(fullTerminalGrid)
+        await p.waitForSelector('.vsNode[data-phase="verified"]')
+        await p.locator('#vibeHistory').evaluate((el) => el.scrollTop = el.scrollHeight)
+        await p.waitForTimeout(750)
+        assert.equal(await p.locator('.vsTerminal:visible').count(), 4)
+        await p.locator('#vibe').screenshot({ path: 'target/vibe-shell-preview/results.png' })
+        await p.setViewportSize(viewport)
+        await p.waitForFunction(() => document.querySelectorAll('.vsNode[data-phase=verified]').length === 4)
       }
       assert((await p.innerText('#vibeHistory')).includes('Node 1: MPSC'))
       console.log('PASS Quick Start project paths, retained output on click and Master history')
@@ -1030,6 +1061,7 @@ const assert = require('node:assert')
       assert.equal(await p.innerText('#vibeScale'), baseline)
       await p.click('#vibePlus')
       const zoom = await p.innerText('#vibeScale')
+      await p.waitForFunction(fullTerminalGrid, null, { timeout: 5000 })
       await p.waitForFunction(async () => (await api('tabs')).layout.group?.length === 4)
       for (const i of [0, 1, 0]) {
         await nodes.nth(i).click()

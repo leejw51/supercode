@@ -1,3 +1,4 @@
+import { fitVisible } from './terminal-fit.js'
 import { vibeShell } from './vibe.js'
 import { bindIME } from './ime.js'
 import { credential, vaultRoot, slotKey } from './vault.js'
@@ -468,7 +469,7 @@ function focus() {
     !document.querySelector('dialog[open]') &&
     document.activeElement !== el('imeText')
   ) {
-    active.fit.fit()
+    fitVisible(active.panel, active.fit)
     if (!active.prompt) active.term.focus()
   }
 }
@@ -729,7 +730,7 @@ window.showSSH = () => {
 }
 window.addEventListener('pagehide', window.closeSSH)
 new ResizeObserver(() => {
-  if (!el('ssh').hidden) active?.fit?.fit()
+  if (!vibe.visible() && active?.fit) fitVisible(active.panel, active.fit)
 }).observe(el('pty'))
 el('connect').onclick = () => {
   if (!active) return
@@ -957,7 +958,7 @@ window.restyleSSH = () => {
       t.term.options.theme = palette()
       t.term.options.fontFamily = window.sshFont
       if (t.panel.parentElement === el('pty')) t.term.options.fontSize = window.sshSize
-      else t.fit.fit()
+      else fitVisible(t.panel, t.fit)
       t.term.refresh(0, t.term.rows - 1)
     }
   requestAnimationFrame(focus)

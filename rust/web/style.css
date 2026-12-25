@@ -3143,38 +3143,50 @@ body,
 [data-progress='approval'] .vsProgress {
   color: #ffcb78;
 }
+/* A moving highlight indicates an unknown wait, not a completion percentage. */
+@property --vs-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
 .vsMaster[data-progress='ai']::before,
 .vsNode.vsWaiting::before {
   content: '';
   position: absolute;
   pointer-events: none;
-  z-index: 2;
-  inset: 39px 14px auto;
-  height: 2px;
-  border-radius: 2px;
+  z-index: 3;
+  inset: -1px;
+  padding: 2.5px;
+  border-radius: inherit;
   color: var(--beam, #68ffcf);
-  background:
-    linear-gradient(90deg, transparent 15%, currentColor 44%, white 49%, transparent 52%) 0 0 / 260%
-      100%,
-    #95ddd526;
-  filter: drop-shadow(0 0 4px currentColor);
-  animation: vsScan 1.65s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
-.vsNode.vsWaiting::before {
-  inset: 30px 10px auto;
+  background: conic-gradient(
+    from var(--vs-angle),
+    transparent 0deg 220deg,
+    color-mix(in srgb, currentColor 14%, transparent) 255deg,
+    currentColor 333deg,
+    #fff 355deg,
+    currentColor 359deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(white 0 0) content-box,
+    linear-gradient(white 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(white 0 0) content-box,
+    linear-gradient(white 0 0);
+  mask-composite: exclude;
+  animation: vsScan 2.4s linear infinite;
 }
 @keyframes vsScan {
-  from {
-    background-position: 100% 0;
-  }
   to {
-    background-position: 0 0;
+    --vs-angle: 360deg;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .vsMaster[data-progress='ai']::before,
   .vsNode.vsWaiting::before {
     animation: none;
-    background-position: center;
+    background: currentColor;
   }
 }

@@ -1083,7 +1083,7 @@ impl RemoteShell<'_> {
         })??;
         let text = diagnostics(code, &out, &err);
         t.channel
-            .transcript(&format!("$ {cmd}\n{text}\nexit {code}"));
+            .transcript(&format!("{:02}> {cmd}\n{text}\nexit {code}", t.slot));
         if code == 0 && phase == "verify" {
             self.check = CHECKS
                 .iter()
@@ -2321,8 +2321,10 @@ async fn quick_worker(b: &Batch, c: &reqwest::Client, t: &Target, index: usize) 
         );
         let (status, out) = timeout(Duration::from_secs(90), execute(t, &probe)).await??;
         if status != 3 {
-            t.channel
-                .transcript(&format!("$ make test && make\n{out}\nexit {status}"));
+            t.channel.transcript(&format!(
+                "{:02}> make test && make\n{out}\nexit {status}",
+                t.slot
+            ));
             if status == 0 && out.contains("1 passed") && out.contains("0 failed") {
                 b.preview(
                     &t.id,
@@ -2398,7 +2400,8 @@ async fn quick_worker(b: &Batch, c: &reqwest::Client, t: &Target, index: usize) 
             let (status, out) = timeout(Duration::from_secs(90), execute(t, cmd)).await??;
             if phase == "verify" || status != 0 {
                 t.channel.transcript(&format!(
-                    "$ {}\n{}\nexit {status}",
+                    "{:02}> {}\n{}\nexit {status}",
+                    t.slot,
                     if phase == "verify" {
                         cmd
                     } else {
@@ -2406,7 +2409,7 @@ async fn quick_worker(b: &Batch, c: &reqwest::Client, t: &Target, index: usize) 
                     },
                     out.trim_end()
                 ));
-                b.preview(&t.id,json!({"assignment":task,"command":display,"phase":phase,"step":step,"source":true,"exit":status,"output":format!("$ {cmd}\n{}",excerpt(&out,900))}));
+                b.preview(&t.id,json!({"assignment":task,"command":display,"phase":phase,"step":step,"source":true,"exit":status,"output":format!("{:02}> {cmd}\n{}",t.slot,excerpt(&out,900))}));
             }
             b.mark(&t.id, "reviewing", n)?;
             if phase == "edit" {

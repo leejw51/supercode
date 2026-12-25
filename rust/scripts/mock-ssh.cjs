@@ -5,6 +5,7 @@ let assignedFailure = false
 const server = new Server(
   { hostKeys: [privateKey.export({ format: 'pem', type: 'pkcs1' })] },
   (client) => {
+    let example = ''
     let repaired = false,
       failedBuild = false,
       fail = false
@@ -26,6 +27,15 @@ const server = new Server(
                 !body.includes('project=') &&
                 (body.includes('> solution.rs') || body.includes("run='make test && make'"))
               ) {
+                if (body.includes('> main.rs')) {
+                  example = body.includes('MPSC:')
+                    ? 'MPSC channel\nReceived 5 messages in order\nValues: [-3, 0, 4, 4, 8]'
+                    : body.includes('Quicksort:')
+                      ? 'Quicksort\nInput:  [5, -1, 5, 3, 0]\nSorted: [-1, 0, 3, 5, 5]'
+                      : body.includes('Sliding window:')
+                        ? 'Sliding window\nInput: [1, 4, 2, 10, 2]\nMaximum sum for size 3: 16'
+                        : 'Binary tree inversion\nBefore: [4, 2, 1, 3, 7, 6, 9]\nAfter:  [4, 7, 9, 6, 2, 3, 1]'
+                }
                 const test = body.includes("run='make test && make'")
                 if (
                   body.includes('> checks.rs') &&
@@ -39,7 +49,13 @@ const server = new Server(
                   stream.end()
                   return
                 }
-                stream.write(test ? 'test result: ok. 1 passed; 0 failed\nDemo output' : 'written')
+                stream.write(
+                  test
+                    ? 'test result: ok. 1 passed; 0 failed\n\nDemo output\n' +
+                        example +
+                        '\nAll example assertions passed.'
+                    : 'written',
+                )
                 stream.exit(0)
                 stream.end()
                 return
@@ -55,7 +71,8 @@ const server = new Server(
                 stream.end()
                 return
               }
-              if (body.includes('vibe-memory-v1.jsonl')) throw Error('Unexpected remote agent state')
+              if (body.includes('vibe-memory-v1.jsonl'))
+                throw Error('Unexpected remote agent state')
               if (body.includes("run='uname -s")) {
                 stream.write('Linux\nx86_64\ncargo\nCargo.toml\nprivate-ignored-marker\n')
                 stream.exit(0)
@@ -79,7 +96,8 @@ const server = new Server(
                 stream.end()
                 return
               }
-              if (body.includes("run='cargo test'")) throw Error('No Cargo manifest in this project')
+              if (body.includes("run='cargo test'"))
+                throw Error('No Cargo manifest in this project')
               if (body.includes("run='inspect'")) throw Error('Phase name reached SSH')
               if (body.includes("run='pwd'") || body.includes("run='pwd && ls -la'")) {
                 stream.write('project')
