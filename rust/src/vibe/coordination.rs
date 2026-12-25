@@ -9,10 +9,10 @@ use tokio::sync::watch;
 pub(super) type Dependencies = HashMap<u64, Vec<u64>>;
 
 pub(super) fn dependencies(plan: &Value, active: HashSet<u64>) -> Result<Dependencies> {
-    let Some(raw) = plan.get("dependencies") else {
-        return Ok(HashMap::new());
+    let edges: Vec<[u64; 2]> = match plan.get("dependencies") {
+        Some(raw) => serde_json::from_value(raw.clone())?,
+        None => vec![],
     };
-    let edges: Vec<[u64; 2]> = serde_json::from_value(raw.clone())?;
     let mut graph = Dependencies::new();
     for [child, parent] in edges {
         ensure!(
@@ -25,6 +25,17 @@ pub(super) fn dependencies(plan: &Value, active: HashSet<u64>) -> Result<Depende
             "Invalid dependency"
         );
         parents.push(parent);
+    }
+    if let Some(value) = plan.get("integration") {
+        let slot = value.as_u64().filter(|s| active.contains(s));
+        ensure!(
+            active.len() > 1 && slot.is_some(),
+            "Invalid integration slot"
+        );
+        let slot = slot.unwrap();
+        let parents = graph.entry(slot).or_default();
+        *parents = active.iter().copied().filter(|s| *s != slot).collect();
+        parents.sort_unstable();
     }
     // Reject the entire plan before any worker starts, including independent roots.
     let mut pending = active;
@@ -48,6 +59,7 @@ impl Batch {
         targets: &[Target],
         tasks: &[Option<String>],
         graph: &Dependencies,
+        integration: Option<u64>,
     ) -> Result<()> {
         ensure!(targets.len() == tasks.len(), "Incomplete plan");
         let mut db = open(&self.file)?;
@@ -63,9 +75,9 @@ impl Batch {
                 Some(_) => "queued",
             };
             ensure!(tx.execute(
-                "UPDATE jobs SET state=?1,slot=?2,prerequisites=?3,seq=seq+1,updated=unixepoch()
+                "UPDATE jobs SET state=?1,slot=?2,prerequisites=?3,integration=?6,seq=seq+1,updated=unixepoch()
                  WHERE batch=?4 AND terminal=?5 AND state='queued'",
-                params![state,i64::try_from(target.slot)?,serde_json::to_string(parents)?,self.group,target.id],
+                params![state,i64::try_from(target.slot)?,serde_json::to_string(parents)?,self.group,target.id,integration==Some(target.slot)],
             )? == 1, "Inactive job");
             if let Some(task) = task {
                 tx.execute(
@@ -117,6 +129,22 @@ mod tests {
         ] {
             assert!(dependencies(&json!({"dependencies":invalid}), active.clone()).is_err());
         }
+    }
+
+    #[test]
+    fn integration_waits_for_every_active_slot() {
+        let active = HashSet::from([1, 3, 64]);
+        let plan = json!({"dependencies":[[3,1]],"integration":64});
+        assert_eq!(dependencies(&plan, active.clone()).unwrap()[&64], [1, 3]);
+        for invalid in [
+            json!({"integration":2}),
+            json!({"integration":"1"}),
+            json!({"integration":1,"dependencies":[[3,1]]}),
+        ] {
+            assert!(dependencies(&invalid, active.clone()).is_err());
+        }
+        assert!(dependencies(&plan, HashSet::from([64])).is_err());
+        assert!(dependencies(&json!({"integration":64}), HashSet::from([64])).is_err());
     }
 
     #[tokio::test]

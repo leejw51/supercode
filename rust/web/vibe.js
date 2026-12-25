@@ -1246,7 +1246,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
                 ? phaseNames[row.state] || row.state
                 : row.state) +
             ' · ' +
-            (c.task || row.step)
+            (row.integration ? (korean() ? '통합 검증' : 'Integration') : c.task || row.step)
           c.button.dataset.phase = row.state
         }
         // A parent can finish without changing this worker's sequence number.

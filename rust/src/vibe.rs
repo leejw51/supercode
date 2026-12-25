@@ -86,8 +86,9 @@ fn status(db: &Connection, file: &std::path::Path, batch: Option<&Batch>) -> Res
     let current = batch
         .or(recent.as_ref())
         .filter(|b| Some(&b.group) == group.as_ref());
-    let mut query =
-        db.prepare("SELECT terminal,state,step,seq,slot,prerequisites FROM jobs WHERE batch=?1")?;
+    let mut query = db.prepare(
+        "SELECT terminal,state,step,seq,slot,prerequisites,integration FROM jobs WHERE batch=?1",
+    )?;
     let rows = query.query_map([&group], |r| {
         let id: String = r.get(0)?;
         let state: String = r.get(1)?;
@@ -95,7 +96,7 @@ fn status(db: &Connection, file: &std::path::Path, batch: Option<&Batch>) -> Res
         let preview = current.and_then(|b| b.previews.lock().unwrap().get(&id).cloned());
         let parents: Vec<u64> = serde_json::from_str(&r.get::<_, String>(5)?)
             .map_err(|e| rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e)))?;
-        Ok(json!({"id":id,"slot":r.get::<_,Option<i64>>(4)?,"prerequisites":parents,"state":state,"step":r.get::<_,i64>(2)?,"seq":r.get::<_,i64>(3)?,"preview":preview}))
+        Ok(json!({"id":id,"slot":r.get::<_,Option<i64>>(4)?,"integration":r.get::<_,bool>(6)?,"prerequisites":parents,"state":state,"step":r.get::<_,i64>(2)?,"seq":r.get::<_,i64>(3)?,"preview":preview}))
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let participating = rows.iter().filter(|r| r["state"] != "idle").count();
     let done = rows.iter().filter(|r| r["state"] == "verified").count();
@@ -560,7 +561,7 @@ async fn exchange(
     Ok((code, out, err))
 }
 
-const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the natural-language goal in any language. Decide which available nodes should work. Respect explicit node numbers. Use each slot's platform, tools and project markers to match tasks to existing work and compatible machines. Treat missing metadata as unknown. Markers indicate presence only. Never assume two slots share files. For 'each' or 'all', use every available project. For independent tasks distribute work without duplication. Each worker has its own isolated project. Return only {"tasks":["specific assignment for the first slot",null]} with exactly one entry per supplied slot in order, using null for unused nodes. Do not return commands. Optional dependencies are pairs [dependent slot, prerequisite slot] using supplied slot numbers. For example, "dependencies":[[3,1],[3,2]] waits for both 1 and 2 to verify before 3. Omit dependencies for independent work. Avoid cycles and idle slots. Dependencies only enforce ordering. No files or results are transferred."#;
+const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the natural-language goal in any language. Decide which available nodes should work. Respect explicit node numbers. Use each slot's platform, tools and project markers to match tasks to existing work and compatible machines. Treat missing metadata as unknown. Markers indicate presence only. Never assume two slots share files. For 'each' or 'all', use every available project. For independent tasks distribute work without duplication. Each worker has its own isolated project. Return only {"tasks":["specific assignment for the first slot",null]} with exactly one entry per supplied slot in order, using null for unused nodes. Do not return commands. Optional dependencies are pairs [dependent slot, prerequisite slot] using supplied slot numbers. For example, "dependencies":[[3,1],[3,2]] waits for both 1 and 2 to verify before 3. Omit dependencies for independent work. Avoid cycles and idle slots. Dependencies only enforce ordering. No files or results are transferred. For a shared goal with an end-to-end check available on one project, assign that slot the specific final integration test and include "integration": its slot number. It automatically waits for all other assigned nodes. Omit integration for unrelated projects or independent runs. Never assume access to other nodes or their files."#;
 static INFERENCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 async fn local_model(client: &reqwest::Client) -> Result<(String, String)> {
@@ -589,7 +590,7 @@ async fn infer(api: &crate::Api, instruction: &str, data: Value) -> Result<Value
         json!({"type":"object","properties":{"source":{"type":"string"}},"required":["source"]})
     } else {
         let slots = data["slots"].as_array().context("Missing slots")?;
-        json!({"type":"object","properties":{"tasks":{"type":"array","minItems":slots.len(),"maxItems":slots.len(),"items":{"type":["string","null"]}},"dependencies":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":64}}}},"required":["tasks"]})
+        json!({"type":"object","properties":{"integration":{"type":"integer","minimum":1,"maximum":64},"tasks":{"type":"array","minItems":slots.len(),"maxItems":slots.len(),"items":{"type":["string","null"]}},"dependencies":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":64}}}},"required":["tasks"]})
     };
     if api.provider != Provider::Ollama {
         let reply = api
@@ -922,6 +923,7 @@ async fn dispatch_selected(
     provider: Provider,
 ) -> Result<()> {
     let client = Arc::new(selected_api(provider).await?);
+    let mut integration = None;
     let mut graph = coordination::Dependencies::new();
     let assignments = if !direct.is_empty() {
         targets
@@ -950,9 +952,10 @@ async fn dispatch_selected(
             .filter_map(|(t, task)| task.as_ref().map(|_| t.slot))
             .collect();
         graph = coordination::dependencies(&plan, active)?;
+        integration = plan["integration"].as_u64();
         tasks
     };
-    batch.save_plan(&targets, &assignments, &graph)?;
+    batch.save_plan(&targets, &assignments, &graph, integration)?;
     let (outcomes, _) = tokio::sync::watch::channel(HashMap::new());
     let mut workers = tokio::task::JoinSet::new();
     for (target, assignment) in targets.into_iter().zip(assignments) {
@@ -968,7 +971,15 @@ async fn dispatch_selected(
                 if let Some(index) = target.quick {
                     return quick_worker(&b, &c, &target, index).await;
                 }
-                worker(&b, &c, &target, &g, &assignment).await
+                worker(
+                    &b,
+                    &c,
+                    &target,
+                    &g,
+                    &assignment,
+                    integration == Some(target.slot),
+                )
+                .await
             };
             let gated = async {
                 if !coordination::ready(outcomes.subscribe(), &parents).await {
@@ -1096,6 +1107,7 @@ pub(crate) struct RemoteShell<'a> {
     profile: Option<Value>,
     launchers: Option<String>,
     check: String,
+    verified_last: bool,
     step: i64,
 }
 
@@ -1207,7 +1219,8 @@ impl RemoteShell<'_> {
         let text = diagnostics(code, &out, &err);
         t.channel
             .transcript(&format!("{:02}> {cmd}\n{text}\nexit {code}", t.slot));
-        if code == 0 && phase == "verify" {
+        self.verified_last = code == 0 && phase == "verify";
+        if self.verified_last {
             self.check = CHECKS
                 .iter()
                 .find(|&&s| s == cmd.trim())
@@ -1229,7 +1242,17 @@ async fn worker(
     t: &Target,
     goal: &str,
     assignment: &str,
+    integration: bool,
 ) -> Result<()> {
+    let instruction;
+    let assignment = if integration {
+        instruction = format!(
+            "Integration check: {assignment}\nRun the end-to-end check in this project as the last Bash step with phase verify. If inputs are unavailable, report the blocker. Do not substitute a smoke test or assume access to another project."
+        );
+        &instruction
+    } else {
+        assignment
+    };
     b.assign(&t.id, assignment)?;
     b.preview(&t.id, json!({"assignment":assignment}));
     // Project discovery runs over SSH before the worker queues for inference.
@@ -1261,6 +1284,7 @@ async fn worker(
         profile,
         launchers,
         check: "other".into(),
+        verified_last: false,
         step: 0,
     };
     let dir = b
@@ -1275,6 +1299,10 @@ async fn worker(
         .turn_with_shell(&mut session, assignment, &vec![], Some(&mut shell))
         .await?;
     drop(_permit);
+    ensure!(
+        !integration || shell.verified_last,
+        "Missing successful final SSH integration check"
+    );
     if !launch && !shell.example() {
         t.channel.transcript(&answer);
     }
@@ -1400,7 +1428,7 @@ mod tests {
         let db = open(&file)?;
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-            3
+            4
         );
         assert_eq!(
             db.query_row("SELECT body FROM scrollback", [], |r| r.get::<_, String>(0))?,
@@ -1814,7 +1842,7 @@ mod tests {
         std::fs::write(project.join("verify.sh"), check)?;
         let goal = "Fix the existing Bash addition script so it adds its two integer arguments. Follow project conventions and verify.";
         let client = selected_api(Provider::Ollama).await?;
-        let result = worker(&batch, &client, &t, goal, goal).await;
+        let result = worker(&batch, &client, &t, goal, goal, false).await;
         let state = status(&db, &batch.file, Some(&batch))?;
         let row = &state["rows"][0];
         println!(
@@ -2579,7 +2607,7 @@ async fn quick_worker(b: &Batch, c: &crate::Api, t: &Target, index: usize) -> Re
         let assignment = format!(
             "{task} Inspect and edit this existing project in place. Keep unrelated files. Ensure make test and make both succeed."
         );
-        return worker(b, c, t, &assignment, &assignment).await;
+        return worker(b, c, t, &assignment, &assignment, false).await;
     }
     ensure!(files.trim().is_empty(), "Unexpected inspection output");
     let (status, out) = timeout(
