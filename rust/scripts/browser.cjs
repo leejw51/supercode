@@ -591,7 +591,11 @@ const assert = require('node:assert')
           const cargo = JSON.stringify(body.input.at(-1)).includes('run hello world in rust')
           const runProject = body.instructions.includes('Your assignment:\nrun\n') || body.instructions.endsWith('Your assignment:\nrun')
           const missing = JSON.stringify(body.input.at(-1)).includes('no Cargo.toml')
-          if (cargo) assert(body.instructions.includes('Master prompt:\n01: run hello world in rust'))
+          if (cargo) {
+            assert(body.instructions.includes('Master prompt:\n01: run hello world in rust'))
+            assert(body.instructions.includes('Cargo.toml'))
+            assert(!body.instructions.includes('private-ignored-marker'))
+          }
           let command = 'make test'
           if (repair) command = 'make fix'
           else if (runProject) {
@@ -615,6 +619,13 @@ const assert = require('node:assert')
         decision = { status: 'completed', output: [output] }
       } else {
         const item = JSON.parse(body.messages[1].content)
+        if (item.slots) {
+          for (const slot of item.slots) {
+            assert.deepEqual(slot.project.markers, ['Cargo.toml'])
+            assert.deepEqual(slot.project.tools, ['cargo'])
+          }
+          assert(!raw.includes('private-ignored-marker'))
+        }
         const plan = item.slots
           ? {
               tasks: item.slots.map((s, i) => (i < 2 ? 'Test node ' + s.slot : null)),

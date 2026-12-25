@@ -55,6 +55,12 @@ const server = new Server(
                 stream.end()
                 return
               }
+              if (body.includes("run='uname -s")) {
+                stream.write('Linux\nx86_64\ncargo\nCargo.toml\nprivate-ignored-marker\n')
+                stream.exit(0)
+                stream.end()
+                return
+              }
               if (body.includes("run='./demo'")) {
                 stream.write('AI-RUN')
                 stream.exit(0)

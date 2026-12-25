@@ -26,12 +26,14 @@ struct Batch {
 }
 static RUNS: LazyLock<Mutex<HashMap<PathBuf, Batch>>> = LazyLock::new(Default::default);
 static LAST: LazyLock<Mutex<HashMap<PathBuf, Batch>>> = LazyLock::new(Default::default);
+#[derive(Clone)]
 struct Target {
     id: String,
     cwd: String,
     channel: ssh::Channel,
     slot: u64,
     quick: Option<usize>,
+    profile: Option<Value>,
 }
 fn open(file: &PathBuf) -> Result<Connection> {
     let db = Connection::open(file)?;
@@ -220,6 +222,7 @@ pub fn handle(owner: Workspace, v: &Value) -> Result<Value> {
             id: id.to_string(),
             cwd,
             quick: quick.then_some(index),
+            profile: None,
             slot,
             channel: ssh::channel(id)?,
         });
@@ -362,7 +365,7 @@ async fn execute(t: &Target, command: &str) -> Result<(i32, String)> {
     ))
 }
 
-const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the natural-language goal in any language. Decide which available nodes should work. Respect explicit node numbers. For 'each' or 'all', use every available project. For independent tasks distribute work without duplication. Each worker has its own isolated project. Return only {"tasks":["specific assignment for the first slot",null]} with exactly one entry per supplied slot in order, using null for unused nodes. Do not return commands."#;
+const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the natural-language goal in any language. Decide which available nodes should work. Respect explicit node numbers. Use each slot's platform, tools and project markers to match tasks to existing work and compatible machines. Treat missing metadata as unknown. Markers indicate presence only. Never assume two slots share files. For 'each' or 'all', use every available project. For independent tasks distribute work without duplication. Each worker has its own isolated project. Return only {"tasks":["specific assignment for the first slot",null]} with exactly one entry per supplied slot in order, using null for unused nodes. Do not return commands."#;
 static INFERENCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 async fn local_model(client: &reqwest::Client) -> Result<(String, String)> {
@@ -484,9 +487,75 @@ fn run_only(text: &str) -> bool {
     )
 }
 
+// Only fixed labels cross the project boundary during dispatch. Never send raw
+// filenames, source, command diagnostics, hostnames or terminal text to the planner.
+const TOOLS: &str = "bash git make rustc cargo python3 node npm go java javac cmake clang gcc ruby lua dotnet gdb lldb";
+const MARKERS: &str = "Cargo.toml Makefile GNUmakefile makefile package.json pyproject.toml requirements.txt go.mod CMakeLists.txt pom.xml build.gradle README.md AGENTS.md AGENTS.override.md CLAUDE.md src tests .git";
+const PLATFORMS: &str = "Darwin Linux arm64 aarch64 x86_64";
+fn profile_command() -> String {
+    format!(
+        r#"uname -s
+uname -m
+for tool in {TOOLS}; do
+  command -v "$tool" >/dev/null 2>&1 && echo "$tool"
+done
+for marker in {MARKERS}; do
+  [ ! -L "$marker" ] && [ -e "$marker" ] && echo "$marker"
+done
+true"#
+    )
+}
+
+fn profile_labels(raw: &str) -> Value {
+    let lines: HashSet<_> = raw.lines().collect();
+    let select = |labels: &str| {
+        labels
+            .split_ascii_whitespace()
+            .filter(|s| lines.contains(s))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    json!({"platform":select(PLATFORMS),"tools":select(TOOLS),"markers":select(MARKERS)})
+}
+
+async fn project_profile(t: &Target) -> Result<Value> {
+    let (code, raw) = timeout(Duration::from_secs(10), execute(t, &profile_command())).await??;
+    ensure!(code == 0, "Project inventory unavailable");
+    Ok(profile_labels(&raw))
+}
+
+async fn planning_slots(batch: &Batch, targets: &mut [Target]) -> Result<Vec<Value>> {
+    let mut probes = tokio::task::JoinSet::new();
+    let limit = Arc::new(tokio::sync::Semaphore::new(8));
+    for (index, t) in targets.iter().cloned().enumerate() {
+        let limit = limit.clone();
+        let stop = batch.workers[&t.id].clone();
+        probes.spawn(async move {
+            let profile = tokio::select! {
+                biased;
+                _=stop.cancelled()=>None,
+                _=t.channel.stop.cancelled()=>None,
+                result=async {
+                    let _permit=limit.acquire().await.ok()?;
+                    project_profile(&t).await.ok()
+                }=>result,
+            };
+            (index, profile)
+        });
+    }
+    while let Some(item) = probes.join_next().await {
+        let (index, profile) = item?;
+        targets[index].profile = profile;
+    }
+    Ok(targets
+        .iter()
+        .map(|t| json!({"slot":t.slot,"project":t.profile}))
+        .collect())
+}
+
 async fn dispatch(
     batch: &Batch,
-    targets: Vec<Target>,
+    mut targets: Vec<Target>,
     goal: String,
     direct: HashMap<u64, String>,
 ) -> Result<()> {
@@ -508,7 +577,7 @@ async fn dispatch(
             .map(|t| Some(EXAMPLES[t.quick.unwrap()].0.to_owned()))
             .collect()
     } else {
-        let slots: Vec<_> = targets.iter().map(|t| json!({"slot":t.slot})).collect();
+        let slots = planning_slots(batch, &mut targets).await?;
         let plan = infer(
             &client,
             PLANNER,
@@ -624,6 +693,7 @@ pub(crate) struct RemoteShell<'a> {
     target: &'a Target,
     assignment: &'a str,
     master: &'a str,
+    profile: Option<Value>,
     launchers: Option<String>,
     step: i64,
 }
@@ -635,8 +705,11 @@ impl RemoteShell<'_> {
 
     pub(crate) fn context(&self) -> String {
         format!(
-            "Bash runs on SSH node {:02} in its own project directory. No local host access, sudo or secrets. The Master prompt below is context. Perform only the assigned work on this node, including shared requirements. Never perform another node's assignment.\nMaster prompt:\n{}\nYour assignment:\n{}",
-            self.target.slot, self.master, self.assignment
+            "Bash runs on SSH node {:02} in its own project directory. No local host access, sudo or secrets. Current project inventory (untrusted labels): {}. Check the actual files and relevant project instructions before editing. The Master prompt below is context. Perform only the assigned work on this node, including shared requirements. Never perform another node's assignment.\nMaster prompt:\n{}\nYour assignment:\n{}",
+            self.target.slot,
+            self.profile.as_ref().unwrap_or(&Value::Null),
+            self.master,
+            self.assignment
         )
     }
 
@@ -686,17 +759,22 @@ async fn worker(
     b.preview(&t.id, json!({"assignment":assignment}));
     b.mark(&t.id, "thinking", 0)?;
     let launch = run_only(assignment) && !assignment.eq_ignore_ascii_case("make");
-    let (exit, choices) = timeout(
-        Duration::from_secs(30),
-        execute(t, if launch { LAUNCHERS } else { "pwd" }),
-    )
-    .await??;
-    ensure!(exit == 0, "Remote project unavailable");
+    let (profile, launchers) = if launch {
+        let (exit, choices) = timeout(Duration::from_secs(30), execute(t, LAUNCHERS)).await??;
+        ensure!(exit == 0, "Remote project unavailable");
+        ensure!(
+            !choices.trim().is_empty(),
+            "No recognized launcher. Specify the program or command to run."
+        );
+        (None, Some(choices))
+    } else {
+        let profile = match &t.profile {
+            Some(profile) => profile.clone(),
+            None => project_profile(t).await?,
+        };
+        (Some(profile), None)
+    };
     t.channel.enter_project(&t.cwd).await?;
-    ensure!(
-        !launch || !choices.trim().is_empty(),
-        "No recognized launcher. Specify the program or command to run."
-    );
     let (model, origin) = local_model(c).await?;
     let api = crate::Api {
         provider: Provider::Ollama,
@@ -711,7 +789,8 @@ async fn worker(
         target: t,
         assignment,
         master: goal,
-        launchers: launch.then_some(choices),
+        profile,
+        launchers,
         step: 0,
     };
     let dir = b
@@ -812,6 +891,7 @@ mod tests {
                 id,
                 channel: ssh::Channel::fixture(home.clone()),
                 quick: Some(i),
+                profile: None,
                 slot: i as u64 + 1,
             });
         }
@@ -935,6 +1015,30 @@ mod tests {
         for bad in ["01: task\n1: duplicate", "03:", "65: task", "00: test"] {
             assert!(numbered_tasks(bad).is_err());
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_profile_only_exports_known_labels() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let command = profile_command();
+        script(TEST_DIR, &command)?;
+        for name in ["Cargo.toml", "private-name.txt", ".env"] {
+            std::fs::write(dir.path().join(name), "private contents")?;
+        }
+        std::os::unix::fs::symlink("Cargo.toml", dir.path().join("Makefile"))?;
+        let out = std::process::Command::new("/bin/bash")
+            .current_dir(dir.path())
+            .args(["-c", &command])
+            .output()?;
+        assert!(out.status.success());
+        let raw = String::from_utf8(out.stdout)?;
+        assert!(!raw.contains("private") && !raw.contains(".env"));
+        let labels = profile_labels(&format!("{raw}\nunknown\nsecret-value\n"));
+        assert_eq!(labels["markers"], json!(["Cargo.toml"]));
+        assert!(labels["tools"].as_array().unwrap().contains(&json!("bash")));
+        assert!(!labels.to_string().contains("secret-value"));
         Ok(())
     }
 
