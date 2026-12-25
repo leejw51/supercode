@@ -8,7 +8,7 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 
 | Priority | Tracking issue | Current scope |
 | --- | --- | --- |
-| P0 | [Master coordination](https://github.com/leejw51/supercode/issues/1) | Gate dependent tasks on verified prerequisites. Follow with approved handoff and integration checks. |
+| P0 | [Master coordination](https://github.com/leejw51/supercode/issues/1) | Gate dependencies and run a final integration check. Next, add approved artifact handoff. |
 | P1 | [Context and memory](https://github.com/leejw51/supercode/issues/2) | Model-aware budgets, compaction and bounded retrieval |
 | P2 | [Background workers](https://github.com/leejw51/supercode/issues/3) | Child tasks, follow-ups and cancellation |
 | P3 | [Recovery](https://github.com/leejw51/supercode/issues/4) | Reconcile interrupted work before retry or reassignment |
@@ -25,7 +25,7 @@ Vibe Shell is the primary workflow. One Master prompt should coordinate up to 64
 | --- | --- | --- |
 | 1. Routing | Profile available tools and project markers concurrently. Accept a plain goal or numbered assignments. Give beginners an explicit single-node choice. Unaddressed nodes stay idle. | Implemented in preview |
 | 2. Continuity | Reload per-GUID project facts alongside central history. Treat saved verification as historical evidence. Fresh files and the current instruction take priority. A bare run launches once without extra checks. | Master SQLite stores per-terminal history and verification checkpoints. Broader change summaries pending. |
-| 3. Coordination | Track dependencies, ownership and expected outputs in SQLite. Let Master review results, retry unfinished work and hand off only approved artifacts. Show progress, blockers and resume actions per node. | In progress. SQLite records slot numbers, prerequisites and assignments. Workers wait for verified prerequisites and report blockers. No automatic transfer, retry or integration yet. |
+| 3. Coordination | Track dependencies, ownership and expected outputs in SQLite. Let Master review results, retry unfinished work and hand off only approved artifacts. Show progress, blockers and resume actions per node. | In progress. SQLite records slot numbers, prerequisites and assignments. Workers wait for verified prerequisites and report blockers. A designated integration node waits for all other assigned nodes and must finish with a successful SSH verification command. Approved artifact transfer and retry remain open. |
 | 4. Recovery and isolation | Test interruption and reconnect on distinct Linux and macOS hosts. Reconcile in-flight jobs before retry. Add bounded change summaries and allow SFTP only with equivalent project confinement. | Planned |
 
 Regression scenarios include a single goal across hosts, numbered tasks after Quick Start, two GUIDs on one host, stale or malformed context, and cancellation with one worker still running. Keep the eight-worker concurrency limit until load tests justify increasing it.

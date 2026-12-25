@@ -657,7 +657,7 @@ const assert = require('node:assert')
           : { source: '// ' + item.assignment + '\nfn main() {}' }
         if (item.goal?.startsWith('Ordered checks')) {
           plan.tasks[2] = 'Test node 3'
-          plan.dependencies = [[2, 1], [2, 3]]
+          plan.integration = 2
         }
         decision = { message: { content: JSON.stringify(plan) } }
       }
@@ -802,6 +802,7 @@ const assert = require('node:assert')
         const waiting = await p.evaluate(() => api('vibe-status'))
         const first = waiting.rows.find(r => r.slot === 1)
         const next = waiting.rows.find(r => r.slot === 2)
+        assert.equal(next.integration, true)
         assert.deepEqual(next.prerequisites, [1, 3])
         assert.equal(next.step, 0)
         if (stop) await p.evaluate(id => api('vibe-stop', { id }), first.id)
