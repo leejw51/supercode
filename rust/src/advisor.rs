@@ -90,13 +90,37 @@ fn brief(request: &str, reason: &'static str) -> Option<String> {
         "Local coding agent stalled. Stack hints [{stack}]. Diagnostic [{reason}]. Give specific debugging steps, minimal checks and likely fixes to unblock it."
     ))
 }
-pub async fn automatic(request: &str, reason: &'static str) -> Result<Option<String>> {
-    let Some(text) = brief(request, reason) else {
-        return Ok(None);
-    };
+// A single Master goal can fan out to 64 workers. Reserve its one attempt
+// before awaiting I/O so a timeout or cancellation cannot cause another charge.
+#[derive(Default)]
+pub(crate) struct BatchAdvice(std::sync::atomic::AtomicBool);
+
+fn automatic_brief(
+    request: &str,
+    reason: &'static str,
+    remote: Option<(&BatchAdvice, &str)>,
+) -> Option<String> {
+    let text = brief(request, reason)?;
+    if let Some((budget, master)) = remote {
+        brief(master, reason)?;
+        if budget.0.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return None;
+        }
+    }
+    Some(text)
+}
+
+pub async fn automatic(
+    request: &str,
+    reason: &'static str,
+    remote: Option<(&BatchAdvice, &str)>,
+) -> Result<Option<String>> {
     if !config()["enabled"].as_bool().unwrap_or(false) {
         return Ok(None);
     }
+    let Some(text) = automatic_brief(request, reason, remote) else {
+        return Ok(None);
+    };
     consult(&text, true).await.map(Some)
 }
 
@@ -234,6 +258,38 @@ mod tests {
         assert!(brief("로컬만", reason).is_none());
         Ok(())
     }
+    #[tokio::test]
+    async fn four_ssh_workers_share_one_label_only_consultation() -> Result<()> {
+        let (mut api, server) =
+            crate::tests::scripted_model(vec![crate::tests::reply("Check types")])?;
+        api.provider = Provider::Openai;
+        let budget = BatchAdvice::default();
+        assert!(automatic_brief("Rust", "E0308", Some((&budget, "로컬만"))).is_none());
+        assert!(automatic_brief("no advisor", "E0308", Some((&budget, "Rust"))).is_none());
+        let attempt = || async {
+            if let Some(text) = automatic_brief(
+                "Rust private-project",
+                "E0308",
+                Some((&budget, "private master goal")),
+            ) {
+                return ask(&api, &text).await.map(Some);
+            }
+            Ok(None)
+        };
+        let (a, b, c, d) = tokio::join!(attempt(), attempt(), attempt(), attempt());
+        assert_eq!(
+            [a?, b?, c?, d?].into_iter().flatten().collect::<Vec<_>>(),
+            ["Check types"]
+        );
+        let calls = server.join().unwrap()?;
+        assert_eq!(calls.len(), 1);
+        let input = calls[0]["input"].to_string();
+        assert!(input.contains("rust") && input.contains("E0308"));
+        assert!(!input.contains("private") && !input.contains("master"));
+        assert!(calls[0].get("tools").is_none());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn advice_is_one_text_only_call() -> Result<()> {
         assert!(validate(&json!({"provider":""}))?.is_none());

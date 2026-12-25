@@ -39,21 +39,26 @@ with tempfile.TemporaryDirectory() as tmp:
         SUPERCODE_IMAGES="0",
         SUPERCODE_ADVISOR="off",
         SUPERCODE_AGENT_NETWORK="deny",
-        OLLAMA_MODEL=model,
         SUPERCODE_MAX_REQUESTS="12",
     )
+    # With no override this exercises fresh-install selection, including Glimmer
+    # priority. The temporary home and environment have no cloud credentials.
+    if os.environ.get("OLLAMA_MODEL"):
+        env["OLLAMA_MODEL"] = model
     prompt = """Fix calc.py in this directory. It currently contains:
 def add(a, b):
     return a - b
 Change subtraction to addition. Use the bash tool to edit calc.py, then a separate bash call with phase verify to run python3 check.py. Do not change check.py. No network or installs. Stop after verification."""
     result = subprocess.run(
-        [binary, "run", "--local", prompt],
+        [binary, "run", prompt],
         cwd=work,
         env=env,
         timeout=420,
         capture_output=True,
     )
-    with sqlite3.connect(home / ".supercode/local/history.db") as db:
+    local_db = home / ".supercode/local/history.db"
+    assert local_db.is_file(), "Ollama was not selected automatically"
+    with sqlite3.connect(local_db) as db:
         events = db.execute(
             "SELECT kind,detail FROM agent_progress ORDER BY id"
         ).fetchall()

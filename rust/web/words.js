@@ -96,6 +96,8 @@ Ask about this screen|화면에 대해 질문하기|画面について質問|詢
 Master|마스터|マスター|主控|主控|Hlavní|Principal
 Running|실행 중|実行中|執行中|运行中|Běží|En ejecución
 Open|열기|開く|開啟|打开|Otevřít|Abrir
+After repeated failures, all Vibe Shell nodes share one paid consultation per Master request. Automatic advice sends only predefined stack and error labels with a saved key. In local coding, /advisor TASK sends your task text. Omit secrets.|오류가 반복되면 바이브 쉘은 모든 노드를 합쳐 마스터 요청당 최대 한 번 유료 자문을 받습니다. 자동 자문은 저장한 키로 정해진 기술명과 오류 유형만 전송합니다. 로컬 코딩의 /advisor TASK는 작업 원문을 보내므로 비밀 정보를 입력하지 마세요.|||||
+Enable cloud advice when Ollama stalls|Ollama 작업이 막히면 클라우드 자문 사용|||||
 Local AI · Current folder|로컬 AI · 현재 폴더|ローカル AI · 現在のフォルダ|本機 AI · 目前資料夾|本地 AI · 当前文件夹|Místní AI · Aktuální složka|IA local · Carpeta actual
 Cloud AI · Current folder|클라우드 AI · 현재 폴더|クラウド AI · 現在のフォルダ|雲端 AI · 目前資料夾|云端 AI · 当前文件夹|Cloudová AI · Aktuální složka|IA en la nube · Carpeta actual
 LATEST TASK · SELECTED SESSION|최근 작업 · 선택한 세션|最新のタスク · 選択したセッション|最近工作 · 已選工作階段|最近任务 · 已选会话|Poslední úloha · Vybraná relace|Última tarea · Sesión seleccionada

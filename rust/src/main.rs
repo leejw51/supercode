@@ -254,7 +254,7 @@ async fn start() -> Result<()> {
     if let Mode::Server(s) = mode {
         eprintln!("Direct Bash commands run without confirmation or sandbox.");
         if s.desktop {
-            let provider = Provider::selected(s.agent.local, cli.provider)?;
+            let provider = Provider::selected(s.agent.local, cli.provider).await?;
             return desktop::serve(provider).await;
         }
         let auth = auth::Auth::new(
@@ -263,7 +263,7 @@ async fn start() -> Result<()> {
                 .join(".supercode/.env"),
         )?;
         let bind = network::bind(auth.has_owner(), s.bind)?;
-        let provider = Provider::selected(s.agent.local, cli.provider)?;
+        let provider = Provider::selected(s.agent.local, cli.provider).await?;
         let session = if let Some(owner) = auth.workspace()?
             && let Some(s) = workspace::Hub::restore(&owner, provider)?
         {
@@ -283,7 +283,7 @@ async fn start() -> Result<()> {
 async fn run(mode: Mode, choice: Option<Provider>) -> Result<()> {
     let (agent, input) = match mode {
         Mode::GenerateImage { prompt } => {
-            let provider = Provider::selected(false, choice)?;
+            let provider = Provider::selected(false, choice).await?;
             ensure!(
                 generation::supported(provider),
                 "Image generation unavailable or disabled"
@@ -294,7 +294,7 @@ async fn run(mode: Mode, choice: Option<Provider>) -> Result<()> {
         }
         Mode::Init { san } => return cli::init(san),
         Mode::Memory { local, args } => {
-            return library(Provider::selected(local, choice)?)?.memory(&args);
+            return library(Provider::selected(local, choice).await?)?.memory(&args);
         }
         Mode::Search {
             local,
@@ -308,7 +308,7 @@ async fn run(mode: Mode, choice: Option<Provider>) -> Result<()> {
             id,
             output,
         } => {
-            let mut library = library(Provider::selected(local, choice)?)?;
+            let mut library = library(Provider::selected(local, choice).await?)?;
             if all {
                 library.cwd.clear()
             }
@@ -334,7 +334,7 @@ async fn run(mode: Mode, choice: Option<Provider>) -> Result<()> {
             file,
             caption,
         } => {
-            let lib = library(Provider::selected(local, choice)?)?;
+            let lib = library(Provider::selected(local, choice).await?)?;
             let name = file
                 .file_name()
                 .and_then(|v| v.to_str())
@@ -370,7 +370,7 @@ async fn run(mode: Mode, choice: Option<Provider>) -> Result<()> {
         Mode::Server(_) => unreachable!(),
         Mode::Run { agent, input } => (agent, input),
     };
-    let local = Provider::selected(agent.local, choice)?;
+    let local = Provider::selected(agent.local, choice).await?;
     let mut session = session(local, agent.resume)?;
     let mut term = terminal::Terminal::new(input)?;
     term.welcome(local.name(), &env::current_dir()?.display().to_string());

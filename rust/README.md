@@ -39,8 +39,7 @@ open the editor when no prompt is supplied. Use `/quit` or Ctrl+D to exit.
 ## Providers
 
 Choose **Setup** in the authenticated web console or use a command such as
-`supercode run --provider claude "Check the tests"`. OpenAI is the initial
-default. Use `supercode --provider gemini` to start a Gemini server.
+`supercode run --provider claude "Check the tests"`. With no provider selected, startup probes the loopback Ollama server for up to two seconds. Supercode prefers installed local Glimmer, Inkling, then Qwen3 presets, followed by another eligible local model. An explicit model override must match an installed model. If detection fails, OpenAI remains the default. Use `--local` to require Ollama. Use `supercode --provider gemini` to start a Gemini server.
 Changing provider in Setup restores its last active session for this project
 or creates a new one. Wait for running tasks to finish before changing provider.
 
@@ -191,7 +190,7 @@ OLLAMA_MODEL=inkling-2-mini:26b-a5b-nvfp4 make test-ollama
 
 **Advisor is on by default.** In **Setup → Ollama**, select a cloud provider and model or uncheck the advisor switch and apply. Setup stores these preferences in `~/.supercode/settings.jsonl`. A previous explicit Off remains off. Use `SUPERCODE_ADVISOR=off` to disable consultations for a process.
 
-Automatic advice requires a provider key saved through **Save key only**. Two failed checks or repeated premature completion attempts can trigger one paid consultation. Automatic requests include only fixed technology and failure labels. The explicit command `/advisor TASK` sends your task text. Omit secrets. The advisor gets no files, history, tools or images. The agent records the attempt before sending it, limits output to 1,536 tokens and never retries that consultation for the same goal. Ollama continues locally if automatic advice is unavailable.
+Automatic advice requires a provider key saved through **Save key only**. Two failed checks or repeated premature completion attempts can trigger one paid consultation. Automatic requests include only fixed technology and failure labels. Vibe Shell uses one automatic consultation at most across all workers for each Master request. Master and worker opt-outs apply. Direct `/advisor TASK` is restricted to local coding and sends your task text. Omit secrets. The advisor gets no files, history, tools or images. The agent records the attempt before sending it, limits output to 1,536 tokens and never retries that consultation for the same goal. Ollama continues locally if automatic advice is unavailable.
 
 The Dashboard refreshes every two seconds while visible. **Local AI** and **Cloud AI** count API calls and reported input, output and total tokens across the current owner's sessions in this folder. Advisor calls count as cloud. Older unclassified calls appear separately. Prices in USD, KRW and HKD are estimates. Ollama calls assume a locally hosted model. Avoid cloud-backed models for offline work.
 

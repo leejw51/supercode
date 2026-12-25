@@ -6,6 +6,9 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 
 ## Current priorities
 
+- Local inference comes first when a compatible Ollama model is detected and no provider was selected. Prefer installed Glimmer. Preserve explicit selections.
+- Vibe Shell workers share a single automatic cloud consultation budget per Master request. Only predefined diagnostic labels leave the controller. Keep paid calls disabled in CI and test the four-worker race with a mock advisor.
+
 Vibe Shell is the primary workflow. One Master prompt should coordinate up to 64 authorized terminals, including several GUIDs on the same host. Keep inference, credentials, task history and scheduling on the controller. Each remote project needs only its files, tools and a small context record. Use the same coding loop locally and over SSH.
 
 | Phase | Delivery and acceptance | State |

@@ -196,7 +196,7 @@ impl Api {
                     prompt.split_whitespace().next(),
                     Some("/parallel" | "/advisor")
                 ),
-                "Local worktrees and cloud advisors are unavailable over SSH"
+                "SSH workers do not accept /parallel or explicit /advisor commands"
             );
         }
         if shell.is_none()
@@ -305,7 +305,7 @@ impl Api {
         } else {
             None
         };
-        let mut may_advise = local
+        let mut may_advise = launchers.is_none()
             && advice.is_none()
             && self.provider == crate::Provider::Ollama
             && mode.is_none()
@@ -402,6 +402,7 @@ impl Api {
                         match crate::advisor::automatic(
                             &format!("{original} {review_request}"),
                             reason,
+                            remote.as_deref().map(|s| s.advisor()),
                         )
                         .await
                         {

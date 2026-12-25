@@ -509,7 +509,7 @@ function showSettings(settings, chosen = settings.active) {
     $('advisorModel').value = item?.model || ''
     $('advisorHint').textContent = !item
       ? ''
-      : item.configured
+      : item.saved
         ? 'Uses the saved ' + names[item.name] + ' key.'
         : 'Choose ' + names[item.name] + ' above and save its key first.'
   }

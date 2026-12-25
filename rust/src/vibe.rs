@@ -22,6 +22,7 @@ struct Batch {
     group: String,
     stop: CancellationToken,
     workers: Arc<HashMap<String, CancellationToken>>,
+    advisor: Arc<crate::advisor::BatchAdvice>,
     previews: Arc<Mutex<HashMap<String, Value>>>,
 }
 static RUNS: LazyLock<Mutex<HashMap<PathBuf, Batch>>> = LazyLock::new(Default::default);
@@ -257,6 +258,7 @@ pub fn handle(owner: Workspace, v: &Value) -> Result<Value> {
                 .map(|t| (t.id.clone(), CancellationToken::new()))
                 .collect(),
         ),
+        advisor: Default::default(),
         previews: Default::default(),
     };
     let group = batch.group.clone();
@@ -375,8 +377,7 @@ const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the
 static INFERENCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 async fn local_model(client: &reqwest::Client) -> Result<(String, String)> {
-    let model = Provider::Ollama.model();
-    ensure!(!model.to_lowercase().contains("cloud"), "Local models only");
+    let preferred = crate::provider::configured_model("OLLAMA_MODEL");
     let port = std::env::var("SUPERCODE_VIBE_OLLAMA_PORT")
         .ok()
         .and_then(|p| p.parse::<u16>().ok())
@@ -389,17 +390,8 @@ async fn local_model(client: &reqwest::Client) -> Result<(String, String)> {
         .error_for_status()?
         .json()
         .await?;
-    ensure!(
-        tags["models"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|m| {
-                let name = m["name"].as_str().unwrap_or("");
-                (name == model || name.strip_suffix(":latest") == Some(&model))
-                    && m["remote_host"].is_null()
-                    && m["size"].as_u64().unwrap_or(0) > 1_000_000
-            })),
-        "Install a local Ollama model first"
-    );
+    let model = crate::provider::installed_model(&tags, preferred.as_deref())
+        .context("Install a local Ollama model first")?;
     Ok((model, origin))
 }
 
@@ -728,13 +720,14 @@ fn clear_agent_history(dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-// Discover launchers without running a build, reading source or printing a directory
+// Discover launchers without running a build or printing a directory
 // listing in the terminal. Only a selected launch is sent as a tool call.
 const LAUNCHERS: &str = r#"if [ -f Cargo.toml ]; then echo 'cargo run'; echo 'cargo run --quiet'; fi
+make_launch=
 for f in GNUmakefile makefile Makefile; do
   if [ -f "$f" ]; then
-    if grep -Eq '^run[[:space:]]*:' "$f"; then echo 'make run'
-    elif grep -Eq '^start[[:space:]]*:' "$f"; then echo 'make start'
+    if grep -Eq '^run[[:space:]]*:' "$f"; then make_launch=run; echo 'make run'
+    elif grep -Eq '^start[[:space:]]*:' "$f"; then make_launch=start; echo 'make start'
     fi
     break
   fi
@@ -755,7 +748,11 @@ for f in *; do
     *.sh) echo "bash $f";;
     *.rb) echo "ruby $f";;
     *.lua) echo "lua $f";;
-    *.rs) if [ ! -f Cargo.toml ] && [ ! -e "${f%.rs}" ] && [ ! -L "${f%.rs}" ]; then echo "rustc --edition=2021 $f -o ${f%.rs} && ./${f%.rs}"; fi;;
+    *.rs)
+      if [ -z "$make_launch" ] && [ ! -f Cargo.toml ] && [ ! -e "${f%.rs}" ] && [ ! -L "${f%.rs}" ] &&
+         grep -Eq '^[[:space:]]*((pub|async|unsafe)[[:space:]]+)*fn[[:space:]]+main[[:space:]]*\(' "$f"; then
+        echo "rustc --edition=2021 $f -o ${f%.rs} && ./${f%.rs}"
+      fi;;
   esac
 done
 true"#;
@@ -772,6 +769,10 @@ pub(crate) struct RemoteShell<'a> {
 }
 
 impl RemoteShell<'_> {
+    pub(crate) fn advisor(&self) -> (&crate::advisor::BatchAdvice, &str) {
+        (&self.batch.advisor, self.master)
+    }
+
     pub(crate) fn launchers(&self) -> Option<&str> {
         self.launchers.as_deref()
     }
@@ -1057,9 +1058,16 @@ mod tests {
                     .map(|t| (t.id.clone(), CancellationToken::new()))
                     .collect(),
             ),
+            advisor: Default::default(),
             previews: Default::default(),
         };
-        dispatch(&batch, targets, "All in Rust".into(), HashMap::new()).await?;
+        dispatch(
+            &batch,
+            targets.clone(),
+            "All in Rust".into(),
+            HashMap::new(),
+        )
+        .await?;
         let result = status(&db, &batch.file, Some(&batch))?;
         assert_eq!(result["rows"].as_array().unwrap().len(), EXAMPLES.len());
         for row in result["rows"].as_array().unwrap() {
@@ -1083,6 +1091,45 @@ mod tests {
                 .all(|r| r["state"] == "verified"),
             "Four passing Rust checks required"
         );
+        // Follow up through the regular agent loop, without the Quick Start scaffold.
+        let next = Batch {
+            group: "follow-up".into(),
+            previews: Default::default(),
+            advisor: Default::default(),
+            ..batch
+        };
+        for t in &mut targets {
+            t.quick = None;
+            db.execute(
+                "INSERT INTO jobs(batch,terminal,state) VALUES('follow-up',?1,'queued')",
+                [&t.id],
+            )?;
+        }
+        dispatch(&next, targets.clone(), "run".into(), HashMap::new()).await?;
+        let report = status(&db, &next.file, Some(&next))?;
+        for (t, expected) in
+            targets
+                .iter()
+                .zip(["MPSC:", "Quicksort:", "Sliding window:", "Inverted tree:"])
+        {
+            let row = report["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == t.id)
+                .unwrap();
+            println!(
+                "node {} · {} · {}",
+                t.slot, row["state"], row["preview"]["command"]
+            );
+            assert_eq!(row["state"], "verified");
+            assert_eq!(row["step"], 1);
+            assert!(
+                row["preview"]["output"]
+                    .as_str()
+                    .is_some_and(|out| out.contains(expected) && !out.contains("test result:"))
+            );
+        }
         Ok(())
     }
     #[cfg(unix)]
@@ -1136,6 +1183,7 @@ mod tests {
             group: "demo".into(),
             stop: Default::default(),
             workers: Default::default(),
+            advisor: Default::default(),
             previews: Default::default(),
         };
         batch.preview("node", json!({"command":"demo"}));
@@ -1227,6 +1275,31 @@ mod tests {
             "cargo run\ncargo run --quiet\nmake run\nnpm run start\npython3 app.py\n"
         );
         assert!(!root.join("BAD").exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_excludes_rust_modules_and_prefers_make_target() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let choices = || -> Result<String> {
+            let out = std::process::Command::new("/bin/bash")
+                .current_dir(root)
+                .args(["-c", LAUNCHERS])
+                .output()?;
+            ensure!(out.status.success(), "launcher discovery failed");
+            Ok(String::from_utf8(out.stdout)?)
+        };
+        std::fs::write(root.join("solution.rs"), "pub fn sort() {}")?;
+        std::fs::write(root.join("checks.rs"), "#[test] fn check() {}")?;
+        std::fs::write(root.join("main.rs"), "fn main() {}")?;
+        assert_eq!(
+            choices()?,
+            "rustc --edition=2021 main.rs -o main && ./main\n"
+        );
+        std::fs::write(root.join("Makefile"), QUICK_MAKEFILE)?;
+        assert_eq!(choices()?, "make run\n");
         Ok(())
     }
 

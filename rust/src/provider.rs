@@ -12,6 +12,63 @@ pub enum Provider {
 }
 
 use Provider::*;
+const GLIMMER: &str = "muse-glimmer-1.5:30b";
+static DISCOVERED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+pub(crate) fn configured_model(name: &str) -> Option<String> {
+    crate::settings::get(name)
+        .or_else(|| env::var(name).ok())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| global(name))
+}
+
+pub(crate) fn installed_model(tags: &Value, preferred: Option<&str>) -> Option<String> {
+    let mut candidates = tags["models"].as_array()?.iter().filter_map(|entry| {
+        let name = entry["name"].as_str()?;
+        let lower = name.to_ascii_lowercase();
+        (!name.is_empty()
+            && name.len() <= 160
+            && !lower.contains("cloud")
+            && !lower.contains("embed")
+            && entry["remote_host"].is_null()
+            && entry["remote_model"].is_null()
+            && entry["size"].as_u64()? > 1_000_000)
+            .then_some(name)
+    });
+    if let Some(name) = preferred {
+        return candidates
+            .any(|m| m == name || m.strip_suffix(":latest") == Some(name))
+            .then(|| name.to_owned());
+    }
+    candidates
+        .min_by_key(|name| match *name {
+            GLIMMER => 0,
+            "inkling-2-mini:26b-a5b-nvfp4" => 1,
+            "qwen3:1.7b" => 2,
+            _ => 3,
+        })
+        .map(str::to_owned)
+}
+
+async fn discover_model() -> Option<String> {
+    let tags: Value = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .ok()?
+        .get("http://127.0.0.1:11434/api/tags")
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    installed_model(&tags, configured_model("OLLAMA_MODEL").as_deref())
+}
+
 pub const ALL: [Provider; 5] = [Openai, Claude, Grok, Gemini, Ollama];
 
 fn file() -> Result<PathBuf> {
@@ -44,7 +101,18 @@ impl Provider {
             .find(|p| p.name() == s)
             .context("unknown provider")
     }
-    pub fn selected(local: bool, choice: Option<Self>) -> Result<Self> {
+    pub async fn selected(local: bool, choice: Option<Self>) -> Result<Self> {
+        let configured = if !local && choice.is_none() {
+            global("SUPERCODE_PROVIDER")
+                .map(|s| Self::parse(&s))
+                .transpose()?
+        } else {
+            None
+        };
+        let choice = choice.or(configured);
+        if choice.is_none_or(|p| p == Ollama) && DISCOVERED.get().is_none() {
+            let _ = DISCOVERED.set(discover_model().await);
+        }
         if local {
             ensure!(choice.is_none_or(|p| p == Ollama), "--local selects Ollama");
             return Ok(Ollama);
@@ -52,7 +120,11 @@ impl Provider {
         if let Some(p) = choice {
             return Ok(p);
         }
-        Self::parse(global("SUPERCODE_PROVIDER").as_deref().unwrap_or("openai"))
+        Ok(if DISCOVERED.get().is_some_and(Option::is_some) {
+            Ollama
+        } else {
+            Openai
+        })
     }
     pub fn url(self) -> &'static str {
         match self {
@@ -72,7 +144,7 @@ impl Provider {
             Claude => ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "claude-sonnet-4-6"),
             Grok => ("XAI_API_KEY", "XAI_MODEL", "grok-4.7"),
             Gemini => ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-helium"),
-            Ollama => ("", "OLLAMA_MODEL", "qwen3:1.7b"),
+            Ollama => ("", "OLLAMA_MODEL", GLIMMER),
         }
     }
     fn key(self) -> Option<String> {
@@ -99,10 +171,14 @@ impl Provider {
     }
     pub fn model(self) -> String {
         let (_, name, default) = self.vars();
-        crate::settings::get(name)
-            .or_else(|| env::var(name).ok())
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| global(name))
+        configured_model(name)
+            .or_else(|| {
+                if self == Ollama {
+                    DISCOVERED.get().cloned().flatten()
+                } else {
+                    None
+                }
+            })
             .unwrap_or(default.into())
     }
     pub fn settings(self) -> Value {
@@ -346,5 +422,30 @@ impl Provider {
             cursor = next.to_owned();
         }
         Ok(json!({"models":models}))
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    #[test]
+    fn local_preference_is_installed_only_and_respects_explicit_model() {
+        let tags = json!({"models":[
+            {"name":"cloud:latest","size":5000000},
+            {"name":"remote","size":5000000,"remote_host":"example.invalid"},
+            {"name":"tiny","size":32},
+            {"name":"qwen3:1.7b","size":5000000},
+            {"name":"custom:latest","size":5000000},
+            {"name":GLIMMER,"size":5000000}
+        ]});
+        assert_eq!(installed_model(&tags, None).as_deref(), Some(GLIMMER));
+        assert_eq!(
+            installed_model(&tags, Some("custom")).as_deref(),
+            Some("custom")
+        );
+        for name in ["tiny", "cloud:latest", "remote", "missing"] {
+            assert!(installed_model(&tags, Some(name)).is_none());
+        }
+        assert!(installed_model(&json!({"models":[]}), None).is_none());
     }
 }

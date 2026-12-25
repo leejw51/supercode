@@ -665,7 +665,7 @@ fn Settings() -> impl IntoView {
                             <input id="advisorModel" maxlength="160" autocomplete="off" spellcheck="false"/>
                         </label>
                         <p id="advisorHint" class="small"></p>
-                        <p class="small">"Up to one paid call per goal after repeated failures. Automatic advice uses only predefined stack and error labels with a saved key. /advisor TASK sends your TASK text. Omit secrets."</p>
+                        <p class="small">"After repeated failures, all Vibe Shell nodes share one paid consultation per Master request. Automatic advice sends only predefined stack and error labels with a saved key. In local coding, /advisor TASK sends your task text. Omit secrets."</p>
                     </fieldset>
                     <label for="localPreset">"Ollama presets"</label>
                     <select id="localPreset">
