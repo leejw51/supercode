@@ -399,13 +399,24 @@ fn script(cwd: &str, command: &str) -> Result<String> {
 }
 // Keep draining both pipes so a verbose build cannot block SSH. Only human-readable
 // command results may be abbreviated. Machine-readable probes must stay intact.
-async fn drain(mut stream: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+async fn drain(
+    mut stream: impl tokio::io::AsyncRead + Unpin,
+    live: Option<(&Batch, &str)>,
+) -> std::io::Result<Vec<u8>> {
     let mut buf = [0; 8192];
     let mut bytes = Vec::new();
     loop {
         let n = stream.read(&mut buf).await?;
         if n == 0 {
             return Ok(bytes);
+        }
+        if let Some((batch, id)) = live
+            && let Some(preview) = batch.previews.lock().unwrap().get_mut(id)
+        {
+            let mut tail = preview["output"].as_str().unwrap_or_default().to_owned();
+            tail.push_str(&String::from_utf8_lossy(&buf[..n]));
+            preview["output"] =
+                json!(&tail[tail.ceil_char_boundary(tail.len().saturating_sub(4096))..]);
         }
         bytes.extend_from_slice(&buf[..n]);
         if bytes.len() > 32768 {
@@ -453,12 +464,12 @@ async fn execute(t: &Target, command: &str) -> Result<(i32, String)> {
     execute_scoped(t, command, None).await
 }
 async fn execute_scoped(t: &Target, command: &str, extra: Option<&str>) -> Result<(i32, String)> {
-    let (code, out, err) = exchange(t, command, extra).await?;
+    let (code, out, err) = exchange(t, command, extra, None).await?;
     Ok((code, diagnostics(code, &out, &err)))
 }
 
 async fn probe_project(t: &Target, command: &str) -> Result<(i32, String)> {
-    let (code, out, _) = exchange(t, command, None).await?;
+    let (code, out, _) = exchange(t, command, None, None).await?;
     ensure!(out.len() < 32768, "Oversized SSH probe");
     Ok((code, String::from_utf8_lossy(&out).into_owned()))
 }
@@ -467,6 +478,7 @@ async fn exchange(
     t: &Target,
     command: &str,
     extra: Option<&str>,
+    live: Option<(&Batch, &str)>,
 ) -> Result<(i32, Vec<u8>, Vec<u8>)> {
     let body = format!(
         "extra={}\nextra_profile={}\n{}",
@@ -495,8 +507,8 @@ async fn exchange(
             input.write_all(body.as_bytes()).await?;
             input.shutdown().await
         },
-        drain(stdout),
-        drain(stderr),
+        drain(stdout, live),
+        drain(stderr, live),
         child.wait()
     )?;
     let code = exit.code().context("SSH interrupted")?;
@@ -956,8 +968,17 @@ impl RemoteShell<'_> {
             json!({"assignment":self.assignment,"command":cmd,"phase":phase,"step":self.step});
         self.batch.preview(&t.id, preview.clone());
         self.batch.mark(&t.id, "executing", self.step)?;
-        let (code, text) =
-            timeout(Duration::from_secs(seconds), execute_scoped(t, cmd, extra)).await??;
+        let (code, out, err) = timeout(
+            Duration::from_secs(seconds),
+            exchange(t, cmd, extra, Some((self.batch, &t.id))),
+        )
+        .await
+        .with_context(|| {
+            format!(
+                "SSH command timed out after {seconds}s. Check the remote process before retrying."
+            )
+        })??;
+        let text = diagnostics(code, &out, &err);
         t.channel
             .transcript(&format!("$ {cmd}\n{text}\nexit {code}"));
         if code == 0 && phase == "verify" {
@@ -1053,7 +1074,7 @@ mod tests {
         let mut pipes = vec![];
         for label in ["stdout", "stderr"] {
             let log = format!("{label} start {} {label} 끝", "가".repeat(90000));
-            let data = drain(log.as_bytes()).await?;
+            let data = drain(log.as_bytes(), None).await?;
             assert!(data.len() <= 32768);
             pipes.push(data);
         }
@@ -1353,6 +1374,26 @@ mod tests {
             (0, "shared\n".into())
         );
         assert_ne!(execute(t, &command).await?.0, 0);
+        batch.preview(&t.id, json!({"step":1}));
+        {
+            let slow = exchange(
+                t,
+                "printf 'ready'; sleep 1; printf ' done'",
+                None,
+                Some((&batch, &t.id)),
+            );
+            tokio::pin!(slow);
+            tokio::select! {
+                _=&mut slow=>bail!("Expected output before exit"),
+                _=async{loop {
+                  if batch.previews.lock().unwrap()[&t.id]["output"]=="ready"{break;}
+                  tokio::time::sleep(Duration::from_millis(10)).await;
+                }}=>{}
+            }
+            let (code, out, _) = slow.await?;
+            assert_eq!(code, 0);
+            assert_eq!(out, b"ready done");
+        }
         let active = t.clone();
         let running =
             tokio::spawn(
@@ -1468,6 +1509,74 @@ mod tests {
         let (code, output) = execute(&t, "bash sum.sh -7 4 && bash sum.sh 12 9").await?;
         assert_eq!(code, 0);
         assert_eq!(output.trim(), "-3\n21");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires local Ollama, OpenSSH and a sandboxed compiler"]
+    async fn numbered_run_live() -> Result<()> {
+        ensure!(
+            std::env::var_os("CI").is_none()
+                && std::env::var("SUPERCODE_ADVISOR").as_deref() == Ok("off"),
+            "Local only"
+        );
+        let dir = tempfile::tempdir_in("target")?;
+        let home = dir.path().canonicalize()?;
+        let transport = TestTransport::start(&home).await?;
+        let file = home.join("queue.sqlite");
+        let db = open(&file)?;
+        let goal = "01: run\n02:run";
+        let direct = numbered_tasks(goal)?;
+        let mut targets = Vec::new();
+        for (&slot, _) in &direct {
+            let id = format!("{slot:032x}");
+            let t = Target {
+                cwd: format!("/.supercode/user/desktop/vibeshell/{id}"),
+                id,
+                slot,
+                channel: ssh::Channel::fixture(transport.socket.clone()),
+                quick: None,
+                profile: None,
+            };
+            let i = slot as usize - 1;
+            assert_eq!(execute(&t, &quick_files(i, REFERENCE[i])).await?.0, 0);
+            db.execute(
+                "INSERT INTO jobs(batch,terminal,state) VALUES('pair',?1,'queued')",
+                [&t.id],
+            )?;
+            targets.push(t);
+        }
+        let b = Batch {
+            file,
+            group: "pair".into(),
+            stop: Default::default(),
+            workers: Arc::new(
+                targets
+                    .iter()
+                    .map(|t| (t.id.clone(), CancellationToken::new()))
+                    .collect(),
+            ),
+            advisor: Default::default(),
+            previews: Default::default(),
+            approvals: crate::activity::Activity::web(false),
+        };
+        dispatch(&b, targets, goal.into(), direct).await?;
+        let report = status(&db, &b.file, Some(&b))?;
+        let rows = report["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let output = row["preview"]["output"].as_str().unwrap_or_default();
+            println!("{} {} {}", row["state"], row["preview"]["command"], output);
+            assert_eq!(row["state"], "verified");
+            assert_eq!(row["step"], 1);
+            assert!(
+                output.contains(if row["id"].as_str().unwrap().ends_with('1') {
+                    "MPSC:"
+                } else {
+                    "Quicksort:"
+                })
+            );
+        }
         Ok(())
     }
 
@@ -1767,6 +1876,9 @@ mod tests {
     }
     #[test]
     fn numbered_master_only_routes_named_nodes() -> Result<()> {
+        let runs = numbered_tasks("01: run\n02:run")?;
+        assert_eq!(runs.len(), 2);
+        assert!(run_only(&runs[&1]) && run_only(&runs[&2]));
         let all = (1..=64)
             .map(|i| format!("{i:02}: test {i}"))
             .collect::<Vec<_>>()

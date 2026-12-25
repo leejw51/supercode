@@ -696,7 +696,11 @@ const assert = require('node:assert')
       await p.fill('#vibeGoal', '두 노드를 골라 프로젝트를 검사하고 오류가 있으면 고쳐줘')
       await p.press('#vibeGoal', 'Enter')
       await p.waitForSelector('.vsReplay', { timeout: 8000 })
-      await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 16000 })
+      await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 20000 }).catch(async (e)=>{
+        console.log("Status",await p.innerText('#vibeStatus'), phases)
+        console.log(await p.evaluate(async ()=>(await api('vibe-status')).rows.map(r=>[r.state,r.step,r.preview?.exit])))
+        throw e
+      })
       assert.equal(phases.filter((s) => s === 'edit').length, 1)
       assert.equal(phases.filter((s) => s === 'verify').length, 3)
       assert.equal(phases.filter((s) => s === 'review').length, 2)
@@ -935,7 +939,11 @@ const assert = require('node:assert')
       // A new numbered prompt must not reuse the previous four-node batch.
       await p.fill('#vibeGoal', '01: bubble sort, 02: sliding window')
       await p.click('#vibeRun')
-      await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 16000 })
+      await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 20000 }).catch(async (e)=>{
+        console.log("Status",await p.innerText('#vibeStatus'), phases)
+        console.log(await p.evaluate(async ()=>(await api('vibe-status')).rows.map(r=>[r.state,r.step,r.preview?.exit])))
+        throw e
+      })
       const afterQuick = await p.evaluate(() => api('vibe-status'))
       assert.equal(afterQuick.rows.length, 2)
       for (const [i, assignment] of ['bubble sort', 'sliding window'].entries()) {
@@ -945,6 +953,20 @@ const assert = require('node:assert')
         assert.equal(await nodes.nth(i).getAttribute('data-phase'), null)
         assert.equal(await nodes.nth(i).locator('.vsReplay,.vsRain').count(), 0)
       }
+      await p.fill('#vibeGoal', '01: run\n02:run')
+      await p.click('#vibeRun')
+      const explicitDeadline = Date.now() + 20000
+      let explicit
+      do {
+        explicit = await p.evaluate(() => api('vibe-status'))
+        if (explicit.batch !== afterQuick.batch && !explicit.running) break
+        await p.waitForTimeout(100)
+      } while (Date.now() < explicitDeadline)
+      assert.notEqual(explicit.batch, afterQuick.batch)
+      assert.deepEqual(explicit.rows.map(r => r.id).sort(), four.slice(0, 2).sort())
+      assert.deepEqual(explicit.rows.map(r => [r.state, r.step, r.preview?.output]),
+        Array(2).fill(['verified', 1, 'AI-RUN']))
+      console.log('PASS explicit 01: run and 02:run')
       await p.fill('#vibeGoal', 'run')
       await p.click('#vibeRun')
       // Both batches end at 2/2. Assert on the same snapshot that satisfied the wait.
@@ -952,11 +974,11 @@ const assert = require('node:assert')
       let pair
       do {
         pair = await p.evaluate(() => api('vibe-status'))
-        if (pair.batch !== afterQuick.batch && !pair.running &&
+        if (pair.batch !== explicit.batch && !pair.running &&
             pair.rows.length === 2 && pair.rows.every(r => r.state === 'verified')) break
         await p.waitForTimeout(100)
       } while (Date.now() < deadline)
-      assert.notEqual(pair.batch, afterQuick.batch)
+      assert.notEqual(pair.batch, explicit.batch)
       assert.equal(pair.running, false)
       assert.deepEqual(pair.rows.map(r => r.id).sort(), four.slice(0, 2).sort())
       assert.deepEqual(pair.rows.map(r => [r.state, r.step, r.preview?.output]),

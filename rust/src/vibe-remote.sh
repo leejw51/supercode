@@ -32,7 +32,7 @@ if [[ -x /usr/bin/bwrap ]]; then
     --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
     --dev /dev --proc /proc --tmpfs /tmp --bind "$work" /work "${rust[@]}" --chdir /work \
     --setenv HOME /tmp --setenv PATH /rust/bin:/usr/local/bin:/usr/bin:/bin \
-    -- /bin/bash --noprofile --norc -c "$run"
+    -- /bin/bash --noprofile --norc -c "$run" </dev/null
 elif [[ -x /usr/bin/sandbox-exec ]]; then
   scratch=$(mktemp -d "$work/.tmp.XXXXXXXX")
   trap 'rmdir "$scratch" 2>/dev/null || :' EXIT
@@ -46,7 +46,7 @@ elif [[ -x /usr/bin/sandbox-exec ]]; then
   fi
   /usr/bin/env -i SDKROOT="$sdk" HOME="$scratch" TMPDIR="$scratch" PATH="$toolchain/bin:$bin:$dev/usr/bin:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin" \
     /usr/bin/sandbox-exec -D "WORK=$work" -D "TMP=$scratch" -D "RUST=$toolchain" -D "EXTRA=${extra:-$work}" -p "$profile" \
-    /bin/bash --noprofile --norc -c "$run"
+    /bin/bash --noprofile --norc -c "$run" </dev/null
 else
   exit 125
 fi

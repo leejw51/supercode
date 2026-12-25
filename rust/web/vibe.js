@@ -255,15 +255,27 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           )
         : Array.from(record.command)
     const start = performance.now()
-    let shown = 0
+    let shown = 0,
+      output,
+      elapsed
+    const batch = card.batch
     function advance(now) {
-      if (!card.button.isConnected || card.preview?.step !== record.step || card.t.prompt) return
+      if (
+        batch !== card.batch ||
+        !card.button.isConnected ||
+        card.preview?.step !== record.step ||
+        card.t.prompt
+      )
+        return
       const item = card.preview
       const speed = Math.min(60, (record.source ? 7200 : 2400) / Math.max(parts.length, 1))
       const n = reduced.matches
         ? parts.length
         : Math.min(parts.length, Math.floor((now - start) / speed) + 1)
-      if (n !== shown || card.exit !== item.exit) {
+      const seconds = Math.floor((now - start) / 1000)
+      if (n !== shown || card.exit !== item.exit || output !== item.output || elapsed !== seconds) {
+        output = item.output
+        elapsed = seconds
         shown = n
         card.exit = item.exit
         card.last = null
@@ -286,12 +298,29 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           card.screen.append(node('span', 'vsResult', '\n' + item.output + '\nexit ' + item.exit))
           card.finished = card.batch
           pulse(card.t, false)
-        } else card.screen.append(node('i', 'vsCaret', '▏'))
+        } else {
+          if (n === parts.length && output)
+            card.screen.append(node('span', 'vsResult', '\n' + output))
+          if (n === parts.length && seconds >= 2 && !output) {
+            card.screen.append(
+              node(
+                'span',
+                'vsResult',
+                '\n' +
+                  (korean() ? 'SSH 출력 대기 중' : 'Waiting for SSH output') +
+                  ' · ' +
+                  seconds +
+                  's',
+              ),
+            )
+          }
+          card.screen.append(node('i', 'vsCaret', '▏'))
+        }
         card.screen.scrollTop = card.screen.scrollHeight
         if (n < parts.length) effects.follow(card)
       }
       if (n < parts.length || item.exit == null) {
-        if (now - start < 125000) requestAnimationFrame(advance)
+        requestAnimationFrame(advance)
       }
     }
     pulse(card.t, true)
