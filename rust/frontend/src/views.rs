@@ -627,6 +627,8 @@ fn Settings() -> impl IntoView {
             <p>
                 "Choose the provider for this server and future sessions."
             </p>
+            <label><input type="checkbox" id="askExternal" checked=true/>" Ask before one-command read/write access to an additional folder (Vibe Coding and Vibe Shell)"</label>
+            <p>"When off, a folder explicitly named in your request can be used automatically. Other folders still require approval."</p>
             <label><input type="checkbox" id="askBash"/>" Ask before each AI Bash command in new web and desktop tasks"</label>
             <div id="providers">
             </div>

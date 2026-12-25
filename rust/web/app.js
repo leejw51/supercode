@@ -501,6 +501,7 @@ refresh()
 let selected
 function showSettings(settings, chosen = settings.active) {
   $('providers').replaceChildren()
+  $('askExternal').checked = settings.askExternal !== false
   $('askBash').checked = settings.askBash === true
   const advisor = $('advisorProvider')
   advisor.onchange = () => {
@@ -595,6 +596,7 @@ $('replaceKey').onclick = async () => {
 }
 bind('apply', async () => {
   const fields = {
+    askExternal: $('askExternal').checked,
     askBash: $('askBash').checked,
     provider: selected,
     key: $('secret').value.trim(),

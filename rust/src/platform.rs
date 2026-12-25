@@ -62,6 +62,13 @@ pub fn bash() -> Command {
 
 // Model-generated scripts have a separate execution path from explicit ! commands.
 pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
+    scoped_bash(cwd, scratch, None)
+}
+
+pub(crate) fn scoped_bash(cwd: &str, scratch: &Path, extra: Option<&str>) -> io::Result<Command> {
+    if let Some(path) = extra {
+        crate::access::validate_local(Path::new(path), Path::new(cwd)).map_err(io::Error::other)?;
+    }
     let offline = std::env::var("SUPERCODE_AGENT_NETWORK").ok();
     if !matches!(offline.as_deref(), None | Some("allow" | "deny")) {
         return Err(io::Error::other(
@@ -94,17 +101,17 @@ pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
         ] {
             cmd.arg("-D").arg(format!("{name}={}", path.display()));
         }
-        cmd.args([
-            "-p",
-            if offline.as_deref() == Some("deny") {
-                concat!(include_str!("agent.sb"), "\n(deny network*)\n")
-            } else {
-                include_str!("agent.sb")
-            },
-            "/bin/bash",
-            "--noprofile",
-            "--norc",
-        ]);
+        let mut profile = include_str!("agent.sb").to_owned();
+        if offline.as_deref() == Some("deny") {
+            profile.push_str("\n(deny network*)");
+        }
+        if let Some(path) = extra {
+            cmd.arg("-D").arg(format!("EXTRA={path}"));
+            profile.push_str(include_str!("extra.sb"));
+        }
+        cmd.arg("-p")
+            .arg(profile)
+            .args(["/bin/bash", "--noprofile", "--norc"]);
         let path = std::env::var_os("PATH").unwrap_or_default();
         cmd.env_clear()
             .env("PATH", path)
@@ -167,14 +174,17 @@ pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
         .arg(&root)
         .arg("--bind")
         .arg(scratch)
-        .arg(scratch)
-        .arg("--chdir")
-        .arg(&root)
-        .args(["--", "/bin/bash", "--noprofile", "--norc"])
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("HOME", scratch)
-        .env("TMPDIR", scratch)
-        .env("LANG", "C.UTF-8");
+        .arg(scratch);
+        if let Some(path) = extra {
+            cmd.args(["--bind", path, path]);
+        }
+        cmd.arg("--chdir")
+            .arg(&root)
+            .args(["--", "/bin/bash", "--noprofile", "--norc"])
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("HOME", scratch)
+            .env("TMPDIR", scratch)
+            .env("LANG", "C.UTF-8");
         cmd
     };
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]

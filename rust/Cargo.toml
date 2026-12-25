@@ -43,6 +43,7 @@ sha3 = "0.10"
 base64 = "0.22"
 percent-encoding = "2"
 portable-pty = "0.9.0"
+bip39 = { version = "2", features = ["all-languages"] }
 
 [build-dependencies]
 capnpc = "0.28"

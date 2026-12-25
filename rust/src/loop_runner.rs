@@ -119,15 +119,22 @@ async fn run_tool(
             .unwrap_or(120)
             .min(600)
     };
+    let access = crate::access::parse(command)?;
+    let extra = access.as_ref().map(|a| a.folder.as_str());
+    let command = access
+        .as_ref()
+        .map(|a| a.command.as_str())
+        .unwrap_or(command);
     let (status, description, mut text) = if let Some(shell) = remote {
-        let (code, text) = shell.run(phase, command, seconds).await?;
+        let (code, text) = shell.run(phase, command, seconds, extra).await?;
         (Some(code), format!("exit status: {code}"), text)
     } else {
-        let (exit, text) = harness::agent_execute(
+        let (exit, text) = harness::scoped_execute(
             command,
             cwd,
             scratch,
             Some(std::time::Duration::from_secs(seconds)),
+            extra,
         )?;
         (exit.code(), exit.to_string(), text)
     };
@@ -584,7 +591,29 @@ impl Api {
                                 results.push(reason.to_string());
                                 continue;
                             }
-                            activity::approve_web_command(cmd).await?;
+                            if let Some(access) = crate::access::parse(cmd)? {
+                                let requested =
+                                    remote.as_deref().map(|s| s.advisor().1).unwrap_or(prompt);
+                                let named = requested
+                                    .split(|c: char| {
+                                        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ',')
+                                    })
+                                    .any(|word| word == access.folder);
+                                if crate::access::ask() || !named {
+                                    let message = format!(
+                                        "Allow read/write for this command only?\nFolder: {}\nBash: {}",
+                                        access.folder, access.command
+                                    );
+                                    match remote.as_deref() {
+                                        Some(shell) => shell.approve_folder(&message).await?,
+                                        None => activity::approve_folder(&message).await?,
+                                    }
+                                } else {
+                                    activity::approve_web_command(cmd).await?;
+                                }
+                            } else {
+                                activity::approve_web_command(cmd).await?;
+                            }
                             if journal::stale(revision, false)? {
                                 results.push("Command superseded during approval.".into());
                                 continue;

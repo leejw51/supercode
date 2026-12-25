@@ -1,0 +1,2 @@
+
+(allow file-read-data file-write* (subpath (param "EXTRA")))

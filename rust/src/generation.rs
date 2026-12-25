@@ -64,6 +64,7 @@ pub(crate) fn save(dir: &Path, body: &Value) -> Result<String> {
 pub async fn generate(api: &Api, cwd: &str, prompt: &str) -> Result<String> {
     let (url, body) = request(api.provider, prompt)?;
     let key = api.key.as_ref().context("Missing provider key")?;
+    crate::privacy::check(&body, Some(key))?;
     let req = api.client.post(url).json(&body);
     let req = if api.provider == Provider::Gemini {
         req.header("x-goog-api-key", key)

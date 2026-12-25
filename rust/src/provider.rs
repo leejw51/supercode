@@ -187,7 +187,7 @@ impl Provider {
             let saved=p!=Ollama && crate::settings::get(key).is_some_and(|k|!k.trim().is_empty());
             json!({"name":p.name(),"model":p.model(),"keyName":key,"saved":saved,"configured":p==Ollama||p.key().is_some()})
         });
-        json!({"active":self.name(),"providers":providers,"advisor":crate::advisor::config(),"askBash":crate::settings::read().map(|v|v["WEB_ASK_BASH"]==true).unwrap_or(true)})
+        json!({"active":self.name(),"providers":providers,"advisor":crate::advisor::config(),"askExternal":crate::access::ask(),"askBash":crate::settings::read().map(|v|v["WEB_ASK_BASH"]==true).unwrap_or(true)})
     }
     fn validate_key(self, key: &str) -> Result<()> {
         ensure!(
@@ -225,6 +225,12 @@ impl Provider {
         let mut fields = json!({"SUPERCODE_PROVIDER":self.name()});
         if self == Ollama {
             crate::advisor::save(v, &mut fields)?;
+        }
+        if let Some(ask) = v.get("askExternal") {
+            fields["ASK_EXTERNAL_FOLDER"] = json!(
+                ask.as_bool()
+                    .context("Invalid folder approval preference")?
+            );
         }
         if let Some(ask) = v.get("askBash") {
             fields["WEB_ASK_BASH"] = json!(ask.as_bool().context("Invalid approval preference")?);

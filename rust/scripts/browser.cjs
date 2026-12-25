@@ -933,19 +933,35 @@ const assert = require('node:assert')
       assert.deepEqual(phases.slice(calls), Array(8).fill('verify'))
       console.log('PASS Master run executes the AI-selected command and keeps the result on all nodes')
       // A new numbered prompt must not reuse the previous four-node batch.
-      await p.fill('#vibeGoal', '01: qsort\n02: bubble sort')
+      await p.fill('#vibeGoal', '01: bubble sort, 02: sliding window')
       await p.click('#vibeRun')
       await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 16000 })
       const afterQuick = await p.evaluate(() => api('vibe-status'))
       assert.equal(afterQuick.rows.length, 2)
-      for (const [i, assignment] of ['qsort', 'bubble sort'].entries()) {
+      for (const [i, assignment] of ['bubble sort', 'sliding window'].entries()) {
         assert.equal(afterQuick.rows.find((r) => r.id === four[i]).preview.assignment, assignment)
       }
       for (const i of [2, 3]) {
         assert.equal(await nodes.nth(i).getAttribute('data-phase'), null)
         assert.equal(await nodes.nth(i).locator('.vsReplay,.vsRain').count(), 0)
       }
-      console.log('PASS Quick Start followed by 01: qsort, 02: bubble sort')
+      await p.fill('#vibeGoal', 'run')
+      await p.click('#vibeRun')
+      // Both batches end at 2/2. Assert on the same snapshot that satisfied the wait.
+      const deadline = Date.now() + 20000
+      let pair
+      do {
+        pair = await p.evaluate(() => api('vibe-status'))
+        if (pair.batch !== afterQuick.batch && !pair.running &&
+            pair.rows.length === 2 && pair.rows.every(r => r.state === 'verified')) break
+        await p.waitForTimeout(100)
+      } while (Date.now() < deadline)
+      assert.notEqual(pair.batch, afterQuick.batch)
+      assert.equal(pair.running, false)
+      assert.deepEqual(pair.rows.map(r => r.id).sort(), four.slice(0, 2).sort())
+      assert.deepEqual(pair.rows.map(r => [r.state, r.step, r.preview?.output]),
+        Array(2).fill(['verified', 1, 'AI-RUN']))
+      console.log('PASS Quick Start, run four, two numbered tasks, run two')
       await p.selectOption('#vibeNotice', four[0])
       await p.fill('#vibeGoal', 'run hello world in rust')
       await p.click('#vibeRun')

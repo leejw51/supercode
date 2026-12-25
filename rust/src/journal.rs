@@ -58,7 +58,7 @@ impl Journal {
             if let Some(raw) = saved {
                 totals = serde_json::from_str::<Totals>(&raw)?;
             }
-            let mut query=db.prepare("SELECT kind,detail FROM agent_progress WHERE session=? AND cwd=? AND goal=? AND kind IN ('started','result','review','continue','replan','advisor_reply') ORDER BY id DESC LIMIT 6")?;
+            let mut query=db.prepare("SELECT kind,CASE WHEN kind='started' THEN json_remove(detail,'$.digest') ELSE detail END FROM agent_progress WHERE session=? AND cwd=? AND goal=? AND kind IN ('started','result','review','continue','replan','advisor_reply') ORDER BY id DESC LIMIT 6")?;
             let mut events = query
                 .query_map(args, |r| {
                     Ok(format!(

@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Version};
 use serde_json::{Value, json};
 use std::{env, time::Duration};
+mod access;
 mod activity;
 mod advisor;
 mod album;
@@ -16,6 +17,7 @@ mod mcp;
 mod network;
 mod ollama;
 mod platform;
+mod privacy;
 mod probe;
 mod project;
 mod provider;
@@ -116,6 +118,10 @@ impl Api {
         self.complete_inner(body, false).await
     }
     async fn complete_inner(&self, mut body: Value, once: bool) -> Result<Value> {
+        if let Some(instructions) = body["instructions"].as_str() {
+            body["instructions"] = json!(format!("{}\n{instructions}", privacy::RULE));
+        }
+        privacy::check(&body, self.key.as_deref())?;
         let native = self.provider == Provider::Ollama && self.model.starts_with("qwen3:");
         let mut req = if native {
             body = ollama::request(&body)?;
@@ -145,6 +151,9 @@ impl Api {
             && std::env::var("SUPERCODE_STREAM").as_deref() != Ok("0")
         {
             body["stream"] = json!(true);
+        }
+        if self.provider.chat() || native {
+            privacy::check(&body, self.key.as_deref())?;
         }
         req = req.json(&body);
         if self.h3 {

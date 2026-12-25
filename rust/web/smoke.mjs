@@ -90,10 +90,12 @@ const settings = await post('settings')
 assert.equal(settings.providers.length, 5)
 assert.equal(settings.active, 'ollama')
 assert.equal(settings.advisor.enabled, true)
+assert.equal(settings.askExternal, true)
 for (const enabled of [false, true]) {
   const advisor = { enabled, provider: 'openai', model: 'sample-model' }
-  await post('configure', { provider: 'ollama', model: 'sample-model', advisor, askBash: !enabled })
+  await post('configure', { provider: 'ollama', model: 'sample-model', advisor, askExternal: enabled, askBash: !enabled })
   assert.equal((await post('settings')).askBash, !enabled)
+  assert.equal((await post('settings')).askExternal, enabled)
   assert.deepEqual((await post('settings')).advisor, advisor)
 }
 await post('configure', { provider: 'claude', model: 'bad\nOWNER_WALLET=x', key: 'test' }, 400)

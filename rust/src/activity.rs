@@ -233,7 +233,7 @@ impl Activity {
             .send(allow)
             .map_err(|_| anyhow::anyhow!("Approval expired"))
     }
-    async fn ask(&self, command: &str) -> Result<()> {
+    pub(crate) async fn ask(&self, command: &str) -> Result<()> {
         let _guard = self.sequence.lock().await;
         anyhow::ensure!(!self.stop.is_cancelled(), "Cancelled");
         let id = format!("{:032x}", rand::random::<u128>());
@@ -245,6 +245,13 @@ impl Activity {
             command: command.to_owned(),
             reply,
         });
+        struct Clear<'a>(&'a Mutex<Option<Approval>>);
+        impl Drop for Clear<'_> {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().take();
+            }
+        }
+        let _clear = Clear(&self.pending);
         show("Waiting for Bash approval");
         let approved = tokio::select! {
             _=self.stop.cancelled()=>false,
@@ -261,6 +268,41 @@ impl Activity {
         );
         Ok(())
     }
+}
+
+pub(crate) async fn approve_folder(message: &str) -> Result<()> {
+    use std::io::IsTerminal;
+    let run = CURRENT
+        .try_with(Arc::clone)
+        .map_err(|_| anyhow::anyhow!("Interactive approval required"))?;
+    if !run.foreground {
+        return run.ask(message).await;
+    }
+    anyhow::ensure!(
+        std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+        "Interactive approval required"
+    );
+    let _guard = run.sequence.lock().await;
+    let code = format!("{:06}", rand::random::<u32>() % 1000000);
+    eprintln!("\n{message}\nType {code} and Enter to approve once. Anything else declines.");
+    let mut input = String::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while std::time::Instant::now() < deadline && !cancelled() {
+        if crossterm::event::poll(std::time::Duration::ZERO)? {
+            if let crossterm::event::Event::Key(key) = crossterm::event::read()? {
+                match key.code {
+                    crossterm::event::KeyCode::Char(c) if c.is_ascii_digit() && input.len() < 6 => {
+                        input.push(c)
+                    }
+                    crossterm::event::KeyCode::Enter if input == code => return Ok(()),
+                    _ => break,
+                }
+            }
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        }
+    }
+    bail!("Folder access declined or expired")
 }
 
 pub async fn approve_web_command(command: &str) -> Result<()> {

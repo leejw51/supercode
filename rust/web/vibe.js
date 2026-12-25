@@ -1043,6 +1043,10 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     try {
       const data = await api('vibe-status', { since: history.childElementCount, version })
       if (page.hidden || ticket !== epoch) return
+      if (data.approval) {
+        const allow = window.confirm(data.approval.command)
+        await api('vibe-approve', { batch: data.batch, approval: data.approval.id, allow })
+      }
       if (data.version !== version) {
         version = data.version
         history.replaceChildren()
