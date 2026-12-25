@@ -32,10 +32,7 @@ impl Workspace {
     fn terminal_db(&self) -> Result<rusqlite::Connection> {
         let dir = self.dir.join("vibeshell");
         crate::platform::private_dir(&dir)?;
-        let mut db = rusqlite::Connection::open(dir.join("queue.sqlite"))?;
-        db.busy_timeout(std::time::Duration::from_secs(4))?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS ssh_terminals(id TEXT PRIMARY KEY, position INTEGER, config TEXT NOT NULL,cwd TEXT);
-        CREATE TABLE IF NOT EXISTS ssh_view(singleton INTEGER PRIMARY KEY CHECK(singleton=1),page TEXT,layout TEXT);")?;
+        let mut db = crate::scrollback::open(&dir.join("queue.sqlite"))?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM ssh_view)", [], |r| {
             r.get::<_, bool>(0)

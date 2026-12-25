@@ -9,18 +9,18 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 - Local inference comes first when a compatible Ollama model is detected and no provider was selected. Prefer installed Glimmer. Preserve explicit selections.
 - Vibe Shell workers share a single automatic cloud consultation budget per Master request. Only predefined diagnostic labels leave the controller. Keep paid calls disabled in CI and test the four-worker race with a mock advisor.
 
-Vibe Shell is the primary workflow. One Master prompt should coordinate up to 64 authorized terminals, including several GUIDs on the same host. Keep inference, credentials, task history and scheduling on the controller. Each remote project needs only its files, tools and a small context record. Use the same coding loop locally and over SSH.
+Vibe Shell is the primary workflow. One Master prompt should coordinate up to 64 authorized terminals, including several GUIDs on the same host. Keep inference, credentials, task history and scheduling on the controller. Each remote project needs only its files, tools and isolation runtime. Use the same coding loop locally and over SSH.
 
 | Phase | Delivery and acceptance | State |
 | --- | --- | --- |
 | 1. Routing | Profile available tools and project markers concurrently. Accept a plain goal or numbered assignments. Give beginners an explicit single-node choice. Unaddressed nodes stay idle. | Implemented in preview |
-| 2. Continuity | Reload per-GUID project facts alongside central history. Treat remote records as untrusted hints. Fresh files and the current instruction take priority. A bare run launches once without extra checks. | Local history and remote verification checkpoints implemented. Broader change summaries pending. |
+| 2. Continuity | Reload per-GUID project facts alongside central history. Treat saved verification as historical evidence. Fresh files and the current instruction take priority. A bare run launches once without extra checks. | Master SQLite stores per-terminal history and verification checkpoints. Broader change summaries pending. |
 | 3. Coordination | Track dependencies, ownership and expected outputs in SQLite. Let Master review results, retry unfinished work and hand off only approved artifacts. Show progress, blockers and resume actions per node. | Planned |
 | 4. Recovery and isolation | Test interruption and reconnect on distinct Linux and macOS hosts. Reconcile in-flight jobs before retry. Add bounded change summaries and allow SFTP only with equivalent project confinement. | Planned |
 
 Regression scenarios include a single goal across hosts, numbered tasks after Quick Start, two GUIDs on one host, stale or malformed context, and cancellation with one worker still running. Keep the eight-worker concurrency limit until load tests justify increasing it.
 
-Run `make -C rust test-ssh-transport` after installing the web dependencies on macOS. The offline test uses OpenSSH multiplexing and a private SSH server over pipes. Four projects share one temporary home. The test checks per-project checkpoints, Unicode output, exit codes, a disconnect during a write and a new connection. It skips interactive login and uses no model. The optional local Ollama tests `quick_start_live` and `autonomous_project_live` can use the same transport with `VIBE_TEST_SSH=1`. Physical hosts, network faults and SFTP require separate verification.
+Run `make -C rust test-ssh-transport` after installing the web dependencies on macOS. The offline test uses OpenSSH multiplexing and a private SSH server over pipes. Four projects share one temporary home. The test checks centralized per-project checkpoints, Unicode output, exit codes, a disconnect during a write and a new connection. It skips interactive login and uses no model. The optional local Ollama tests `quick_start_live` and `autonomous_project_live` can use the same transport with `VIBE_TEST_SSH=1`. Physical hosts, network faults and SFTP require separate verification.
 
 1. Keep local execution safe. Test OS isolation and command approvals, then exercise interrupted and nested jobs under the same restrictions.
 2. Make long tasks reliable. Persist dependencies, deadlines and evidence. Replay interruptions at each boundary and resume only unfinished work.

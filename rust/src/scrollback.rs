@@ -3,12 +3,18 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
-pub fn init(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS scrollback(seq INTEGER PRIMARY KEY AUTOINCREMENT,stream TEXT NOT NULL,body BLOB NOT NULL);
-      CREATE INDEX IF NOT EXISTS scrollback_stream ON scrollback(stream,seq);
-      CREATE TABLE IF NOT EXISTS scrollback_epoch(version INTEGER NOT NULL);
-      INSERT INTO scrollback_epoch SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM scrollback_epoch);")?;
-    Ok(())
+// Every entry point to the account queue uses the same ordered migrations.
+pub(crate) fn open(file: &Path) -> Result<Connection> {
+    let mut db = Connection::open(file)?;
+    db.busy_timeout(std::time::Duration::from_secs(4))?;
+    let migrations = [include_str!("vibe-v1.sql"), include_str!("vibe-v2.sql")];
+    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize != migrations.len()
+    {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::store::migrate(&tx, &migrations)?;
+        tx.commit()?;
+    }
+    Ok(db)
 }
 
 #[derive(Default)]
@@ -29,9 +35,7 @@ pub struct Archive {
 impl Archive {
     pub fn new(file: &Path, id: &str) -> Result<Self> {
         crate::platform::private_dir(file.parent().unwrap())?;
-        let db = Connection::open(file)?;
-        db.busy_timeout(std::time::Duration::from_secs(4))?;
-        init(&db)?;
+        let db = open(file)?;
         Ok(Self {
             db,
             file: file.into(),

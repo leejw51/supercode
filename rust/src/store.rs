@@ -11,7 +11,7 @@ use std::{io::Write, path::PathBuf, time::SystemTime};
 
 pub struct Session {
     pub library: Library,
-    path: PathBuf,
+    path: Option<PathBuf>,
     pub id: i64,
     pub items: Vec<Value>,
 }
@@ -113,17 +113,26 @@ impl Session {
         );
         Ok(Self {
             library,
-            path: dir.join(format!("{id}.jsonl")),
+            path: Some(dir.join(format!("{id}.jsonl"))),
             id,
             items: vec![],
         })
     }
     pub fn bind_transcript(&mut self, dir: &std::path::Path, p: crate::Provider) -> Result<()> {
-        self.path = dir.join(format!("{}-{}.jsonl", p.name(), self.id));
+        self.path = Some(dir.join(format!("{}-{}.jsonl", p.name(), self.id)));
         self.export()
     }
 
     pub fn open(dir: PathBuf, cwd: &str, resume: bool) -> Result<Self> {
+        Self::open_with_transcript(dir, cwd, resume, true)
+    }
+
+    pub(crate) fn open_with_transcript(
+        dir: PathBuf,
+        cwd: &str,
+        resume: bool,
+        export: bool,
+    ) -> Result<Self> {
         let library = Library::open(&dir, cwd)?;
         let tx = &library.db;
         let id = if resume {
@@ -134,7 +143,7 @@ impl Session {
         };
         let mut s = Self {
             library,
-            path: dir.join(format!("{id}.jsonl")),
+            path: export.then(|| dir.join(format!("{id}.jsonl"))),
             id,
             items: vec![],
         };
@@ -154,7 +163,9 @@ impl Session {
             library::index(&tx, &self.library.cwd, self.id, time, item)?;
             let mut item = item.clone();
             files::images(&tx, &mut item, false)?;
-            writeln!(lines, "{}", json!({"time":time,"item":item}))?;
+            if self.path.is_some() {
+                writeln!(lines, "{}", json!({"time":time,"item":item}))?;
+            }
             let bytes = pack(time, &item)?;
             tx.execute("INSERT INTO events VALUES (?,?)", (self.id, bytes))?;
             tx.execute(
@@ -163,15 +174,22 @@ impl Session {
             )?;
         }
         tx.commit()?;
-        if start > 0 && !self.path.exists() {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if start > 0 && !path.exists() {
             return self.export();
         }
-        crate::platform::append(&self.path)?.write_all(&lines)?;
+        crate::platform::append(path)?.write_all(&lines)?;
         Ok(())
     }
 
     fn export(&mut self) -> Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
+        let mut file = self
+            .path
+            .as_ref()
+            .map(|path| tempfile::NamedTempFile::new_in(path.parent().unwrap()))
+            .transpose()?;
         let mut query = self
             .library
             .db
@@ -180,11 +198,15 @@ impl Session {
         self.items.clear();
         while let Some(row) = rows.next()? {
             let (time, mut item) = unpack(row.get_ref(0)?.as_blob()?)?;
-            writeln!(file, "{}", json!({"time":time,"item":item}))?;
+            if let Some(file) = &mut file {
+                writeln!(file, "{}", json!({"time":time,"item":item}))?;
+            }
             files::images(&self.library.db, &mut item, true)?;
             self.items.push(item);
         }
-        file.persist(&self.path)?;
+        if let (Some(file), Some(path)) = (file, &self.path) {
+            file.persist(path)?;
+        }
         Ok(())
     }
 }

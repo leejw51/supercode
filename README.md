@@ -180,9 +180,9 @@ Each account has one `vibeshell/queue.sqlite` under its workspace. The database 
 
 **History and privacy**
 
-For custom coding tasks, Supercode reads the latest project checkpoint through sandboxed SSH and checks the current tools and project markers. After a verified turn with shell activity, it attempts to append a timestamp, step count and a predefined check label (or `other`) to `.supercode/vibe-memory-v1.jsonl` inside that project. The checkpoint contains no prompts, command arguments supplied by the user, output or credentials. It is a hint for planning, never proof that the current code works. Bare launches and Quick Start skip checkpoint writes. **CLEAR** leaves this remote project file in place.
+Master stores goals, assignments, project inventory labels, verification results and terminal state in the account’s `vibeshell/queue.sqlite`. Model messages, tool results and progress are stored by terminal GUID in `vibeshell/agent-history/history.db`. The databases upgrade automatically on open. Back up the account directory before upgrading. A newer schema requires a compatible version of Supercode.
 
-Each node resumes its own coding session. The backend stores model messages, tool results and progress in the account’s `vibeshell/agent-history/` directory as unencrypted SQLite and JSONL records. **CLEAR** also removes these records.
+Workers check current project files through SSH. Stored verification results are historical hints. Supercode no longer reads or writes the old remote checkpoint file. Existing remote checkpoints stay in place and are not imported. **CLEAR** removes the local agent history and checkpoints.
 
 Master prompts, summaries and terminal output are stored locally as unencrypted text in the account database until you confirm **CLEAR**. This includes echoed commands, generated code and any secrets a program prints. Keep sensitive material out of prompts and output. Input frames, SSH authentication replies and sudo approval values are excluded. Replay restores text, not a byte-for-byte interactive screen. History grows with disk use and reload time. **CLEAR** deletes history and previous batch records across the account without removing files, folders, saved credentials or live connections. It does not clear remote shell history or backups.
 

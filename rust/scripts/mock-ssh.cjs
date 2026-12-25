@@ -1,7 +1,6 @@
 const { Server } = require('ssh2')
 const { generateKeyPairSync } = require('node:crypto')
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-const checkpoints = new Map()
 let assignedFailure = false
 const server = new Server(
   { hostKeys: [privateKey.export({ format: 'pem', type: 'pkcs1' })] },
@@ -56,18 +55,9 @@ const server = new Server(
                 stream.end()
                 return
               }
-              const terminal = body.match(/terminal='([a-f0-9]{32})'/)?.[1]
-              if (body.includes("run='umask 077") && body.includes('vibe-memory-v1.jsonl')) {
-                const records = body.match(/\{"verified_at":\d+,"steps":\d+,"check":"[^"]+"\}/g)
-                if (!terminal || !records) throw Error('Missing checkpoint')
-                checkpoints.set(terminal, records.at(-1))
-                stream.exit(0)
-                stream.end()
-                return
-              }
+              if (body.includes('vibe-memory-v1.jsonl')) throw Error('Unexpected remote agent state')
               if (body.includes("run='uname -s")) {
                 stream.write('Linux\nx86_64\ncargo\nCargo.toml\nprivate-ignored-marker\n')
-                if (checkpoints.has(terminal)) stream.write('checkpoint=' + checkpoints.get(terminal))
                 stream.exit(0)
                 stream.end()
                 return
