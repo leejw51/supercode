@@ -484,13 +484,24 @@ impl Client {
         })
     }
     pub async fn status(&self) -> Result<String> {
-        let req = self
-            .http
-            .get(format!("{}/v1/status", self.host))
-            .timeout(Duration::from_secs(5));
-        Ok(self
-            .request(req, None)
-            .await
+        let probe = || {
+            let req = self
+                .http
+                .get(format!("{}/v1/status", self.host))
+                .timeout(Duration::from_secs(5));
+            self.request(req, None)
+        };
+        // A QUIC stream can reset after the response headers arrive. Retry
+        // only the read-only startup probe, never a turn or cancellation.
+        let mut result = probe().await;
+        if let Err(err) = &result
+            && let Some(http) = err.downcast_ref::<reqwest::Error>()
+            && (http.is_body() || http.is_decode())
+            && !http.is_timeout()
+        {
+            result = probe().await;
+        }
+        Ok(result
             .with_context(|| {
                 format!(
                     "cannot connect to {} — start supercode in another terminal",
