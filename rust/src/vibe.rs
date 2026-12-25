@@ -1091,6 +1091,25 @@ mod tests {
                 .all(|r| r["state"] == "verified"),
             "Four passing Rust checks required"
         );
+        let snapshot = |t: &Target| -> Result<Vec<Vec<u8>>> {
+            let project = home.join(t.cwd.trim_start_matches('/'));
+            ensure!(
+                project.canonicalize()? == project,
+                "Unexpected project path"
+            );
+            ["main.rs", "solution.rs", "checks.rs", "Makefile"]
+                .iter()
+                .map(|name| {
+                    let path = project.join(name);
+                    ensure!(
+                        path.symlink_metadata()?.is_file(),
+                        "Expected a regular file"
+                    );
+                    Ok(std::fs::read(path)?)
+                })
+                .collect()
+        };
+        let before = targets.iter().map(snapshot).collect::<Result<Vec<_>>>()?;
         // Follow up through the regular agent loop, without the Quick Start scaffold.
         let next = Batch {
             group: "follow-up".into(),
@@ -1124,6 +1143,28 @@ mod tests {
             );
             assert_eq!(row["state"], "verified");
             assert_eq!(row["step"], 1);
+            assert_eq!(row["preview"]["exit"], 0);
+            assert!(
+                snapshot(t)? == before[t.slot as usize - 1],
+                "Project changed on run"
+            );
+            let output = row["preview"]["output"].as_str().unwrap().trim();
+            let original = result["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == t.id)
+                .unwrap();
+            assert_eq!(
+                original["preview"]["output"]
+                    .as_str()
+                    .unwrap()
+                    .trim()
+                    .lines()
+                    .last(),
+                Some(output)
+            );
+            println!("Same output and four unchanged files: {output}");
             assert!(
                 row["preview"]["output"]
                     .as_str()
