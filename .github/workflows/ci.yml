@@ -34,6 +34,8 @@ jobs:
         run: make web
       - name: Unit tests (Rust and Python)
         run: make test-unit
+      - name: Four isolated projects over private OpenSSH transport
+        run: make -C rust test-ssh-transport
       - name: Offline CLI, workspace boundaries and paid-test guards
         run: make test-ci
       - name: Integration tests (HTTP/3, remote sessions and shutdown)

@@ -1156,6 +1156,138 @@ mod tests {
         assert!(tasks.iter().any(Value::is_string));
         Ok(())
     }
+    // Exercise the production multiplexed command path without touching the user's
+    // SSH configuration or opening any network port. Interactive PTY uses browser tests.
+    struct TestTransport {
+        _master: tokio::process::Child,
+        _dir: tempfile::TempDir,
+        socket: std::path::PathBuf,
+    }
+    impl TestTransport {
+        async fn start(home: &std::path::Path) -> Result<Self> {
+            let dir = tempfile::tempdir_in("/tmp")?;
+            let socket = dir.path().join("transport.sock");
+            let mut master = tokio::process::Command::new("/usr/bin/ssh")
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").context("PATH")?)
+                .env("VIBE_FIXTURE_HOME", home)
+                .args(["-F", "/dev/null", "-MN", "-S"])
+                .arg(&socket)
+                .args([
+                    "-oBatchMode=yes",
+                    "-oIdentityAgent=none",
+                    "-oPreferredAuthentications=none",
+                    "-oGlobalKnownHostsFile=/dev/null",
+                    "-oStrictHostKeyChecking=accept-new",
+                ])
+                .arg(format!(
+                    "-oUserKnownHostsFile={}",
+                    dir.path().join("hosts").display()
+                ))
+                .args([
+                    "-oProxyCommand=node scripts/test-ssh-pipe.cjs",
+                    "fixture@vibe-session",
+                ])
+                .kill_on_drop(true)
+                .spawn()?;
+            for _ in 0..200 {
+                ensure!(master.try_wait()?.is_none(), "Test SSH disconnected");
+                if socket.exists() {
+                    return Ok(Self {
+                        _master: master,
+                        _dir: dir,
+                        socket,
+                    });
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::bail!("OpenSSH control socket unavailable")
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires OpenSSH, node ssh2 and remote sandbox"]
+    async fn isolated_ssh_transport() -> Result<()> {
+        let dir = tempfile::tempdir_in("target")?;
+        let home = dir.path().canonicalize()?;
+        let mut transport = TestTransport::start(&home).await?;
+        let mut jobs = tokio::task::JoinSet::new();
+        for slot in 1..=4 {
+            let id = format!("{slot:032x}");
+            let t = Target {
+                cwd: format!("/.supercode/user/desktop/vibeshell/{id}"),
+                id,
+                slot,
+                quick: None,
+                profile: None,
+                channel: ssh::Channel::fixture(transport.socket.clone()),
+            };
+            jobs.spawn(async move {
+                let cmd = format!("printf 'node-{slot} 한글' > marker.txt && cat marker.txt");
+                let (code, out) = execute(&t, &cmd).await?;
+                ensure!(
+                    code == 0 && out == format!("node-{slot} 한글"),
+                    "incorrect node output"
+                );
+                let record = Checkpoint {
+                    verified_at: 100,
+                    steps: slot,
+                    check: "other".into(),
+                };
+                ensure!(
+                    execute(&t, &save_command(None, &record)?).await?.0 == 0,
+                    "journal write failed"
+                );
+                Ok::<_, anyhow::Error>(t)
+            });
+        }
+        let mut targets = vec![];
+        while let Some(job) = jobs.join_next().await {
+            targets.push(job??);
+        }
+        for t in &targets {
+            assert_eq!(
+                execute(t, "cat marker.txt").await?,
+                (0, format!("node-{} 한글", t.slot))
+            );
+            let (code, out) = execute(t, "echo diagnostic >&2; exit 17").await?;
+            assert_eq!((code, out.trim()), (17, "diagnostic"));
+        }
+        let t = &targets[0];
+        let work = home.join(t.cwd.trim_start_matches('/'));
+        let active = t.clone();
+        let running =
+            tokio::spawn(
+                async move { execute(&active, "echo once >> started.txt && sleep 3").await },
+            );
+        timeout(Duration::from_secs(5), async {
+            while !work.join("started.txt").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        transport._master.kill().await?;
+        assert!(timeout(Duration::from_secs(5), running).await??.is_err());
+        assert!(execute(t, "echo unexpected > replay.txt").await.is_err());
+        assert!(
+            !home
+                .join(t.cwd.trim_start_matches('/'))
+                .join("replay.txt")
+                .exists()
+        );
+        let reconnected = TestTransport::start(&home).await?;
+        for t in &mut targets {
+            t.channel = ssh::Channel::fixture(reconnected.socket.clone());
+            assert_eq!(project_profile(t).await?["last_verified"]["steps"], t.slot);
+            assert_eq!(
+                execute(t, "cat marker.txt").await?,
+                (0, format!("node-{} 한글", t.slot))
+            );
+        }
+        assert_eq!(std::fs::read_to_string(work.join("started.txt"))?, "once\n");
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "Local Ollama with isolated shell fixture"]
     async fn autonomous_project_live() -> Result<()> {
@@ -1166,13 +1298,19 @@ mod tests {
         );
         let dir = tempfile::tempdir_in("target")?;
         let home = dir.path().canonicalize()?;
+        let transport = if std::env::var_os("VIBE_TEST_SSH").is_some() {
+            Some(TestTransport::start(&home).await?)
+        } else {
+            None
+        };
+        let fixture = transport.as_ref().map(|t| &t.socket).unwrap_or(&home);
         let file = home.join("queue.sqlite");
         let db = open(&file)?;
         let id = TEST_DIR.rsplit('/').next().unwrap().to_owned();
         let t = Target {
             cwd: TEST_DIR.into(),
             id: id.clone(),
-            channel: ssh::Channel::fixture(home.clone()),
+            channel: ssh::Channel::fixture(fixture.clone()),
             quick: None,
             profile: None,
             slot: 1,
@@ -1225,6 +1363,12 @@ mod tests {
         ensure!(std::env::var_os("CI").is_none(), "Local only");
         let dir = tempfile::tempdir_in("target")?;
         let home = dir.path().canonicalize()?;
+        let transport = if std::env::var_os("VIBE_TEST_SSH").is_some() {
+            Some(TestTransport::start(&home).await?)
+        } else {
+            None
+        };
+        let fixture = transport.as_ref().map(|t| &t.socket).unwrap_or(&home);
         let file = home.join("queue.sqlite");
         let db = open(&file)?;
         let mut targets = vec![];
@@ -1237,7 +1381,7 @@ mod tests {
             targets.push(Target {
                 cwd: format!("/.supercode/user/desktop/vibeshell/{id}"),
                 id,
-                channel: ssh::Channel::fixture(home.clone()),
+                channel: ssh::Channel::fixture(fixture.clone()),
                 quick: Some(i),
                 profile: None,
                 slot: i as u64 + 1,

@@ -99,3 +99,7 @@ test-ollama: build
 .PHONY: test-ollama-phonebook
 test-ollama-phonebook: wasm
 	SUPERCODE_AGENT_NETWORK=deny SUPERCODE_MAX_REQUESTS=32 cargo test --locked tests::ollama_rust_phonebook -- --ignored --exact --nocapture
+
+.PHONY: test-ssh-transport
+test-ssh-transport: wasm
+	cargo test --locked -- --ignored --exact vibe::tests::isolated_ssh_transport

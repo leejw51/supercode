@@ -20,6 +20,8 @@ Vibe Shell is the primary workflow. One Master prompt should coordinate up to 64
 
 Regression scenarios include a single goal across hosts, numbered tasks after Quick Start, two GUIDs on one host, stale or malformed context, and cancellation with one worker still running. Keep the eight-worker concurrency limit until load tests justify increasing it.
 
+Run `make -C rust test-ssh-transport` after installing the web dependencies on macOS. The offline test uses OpenSSH multiplexing and a private SSH server over pipes. Four projects share one temporary home. The test checks per-project checkpoints, Unicode output, exit codes, a disconnect during a write and a new connection. It skips interactive login and uses no model. The optional local Ollama tests `quick_start_live` and `autonomous_project_live` can use the same transport with `VIBE_TEST_SSH=1`. Physical hosts, network faults and SFTP require separate verification.
+
 1. Keep local execution safe. Test OS isolation and command approvals, then exercise interrupted and nested jobs under the same restrictions.
 2. Make long tasks reliable. Persist dependencies, deadlines and evidence. Replay interruptions at each boundary and resume only unfinished work.
 3. Expand interactive debugging and collaboration. Reconnect to running services, cancel individual workers and review changes before merging.
