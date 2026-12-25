@@ -153,7 +153,9 @@ Type `run` in Master or click **Run** with an empty prompt to launch each select
 
 All workers in a custom Master request share a limit of one automatic Cloud Advisor consultation. The first eligible stalled worker receives the advice. Other workers continue locally. Include `no advisor` or `로컬만` in the Master goal to opt out for that request. A bare run does not consult an advisor.
 
-Vibe Shell shares the Vibe Coding agent loop. Bash commands run through SSH in the assigned node’s project. Quick Start remains a separate four-node demo.
+Vibe Shell shares the Vibe Coding agent loop. For example, try `01: Find why the import fails, fix it and verify with the project's own checks`. The worker chooses Bash commands based on the current files, installed tools and previous results. It can inspect the entry point, edit code, debug failures and rerun relevant checks. Quick Start has its own four-node demo flow.
+
+The controller runs Bash through SSH inside the assigned project. For coding tasks the worker can use the first 4 KiB of the first eligible root guidance file in this order — `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`. Treat these files as project hints. Keep secrets out of them. Long command previews retain the beginning and end of both output streams. The agent has no direct SFTP access or SSH credentials.
 
 **Choose who works on your goal**
 

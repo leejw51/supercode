@@ -25,6 +25,12 @@ Regression scenarios include a single goal across hosts, numbered tasks after Qu
 3. Expand interactive debugging and collaboration. Reconnect to running services, cancel individual workers and review changes before merging.
 4. Prefer existing Bash commands and project-local Playwright. Keep basic MCP support. Defer a separate plugin system. Prioritize autonomous verification and recovery.
 
+### Autonomous execution and transfers
+
+- Implemented for coding tasks. Master assigns outcomes. Workers choose Bash actions using current tools, project conventions, history and fresh command results. The controller enforces project boundaries and cancellation. A worker sees its own bounded root guidance. Master receives inventory labels. A bare run remains a single launch.
+- Planned for SFTP. Let the agent request an artifact by relative path and authorized source and destination node IDs. The controller owns authentication and must verify confinement at both endpoints, including link and rename races. Disable transfers on hosts without an enforceable boundary. Never pass credentials or arbitrary SSH destinations to the model.
+- Before enabling transfers, test size limits, private staging, checksum verification, atomic publication without overwriting existing files, interruption cleanup and an audit record without file contents. Reject traversal, links, unauthorized nodes and changed destinations. Stop on ambiguous transfer state and reconcile before retry.
+
 ## VIBE SHELL — implementation in progress
 
 The first implementation extends manual SSH. A local Ollama planner assigns one goal to selected SSH sessions. The server coordinates workers over independent OpenSSH channels, without installing a model or daemon remotely. A single account-scoped SQLite queue tracks state by batch and terminal GUID. Up to 64 sessions share a grid with eight concurrent worker slots. Scheduled jobs remain deferred under C5.

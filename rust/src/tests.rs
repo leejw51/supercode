@@ -1185,7 +1185,18 @@ async fn interrupted_turn_restores_goal_progress_and_usage() -> Result<()> {
 
 #[test]
 fn make_defaults_respect_user_overrides() -> Result<()> {
-    let prompt = harness::instructions(Provider::Openai, ".")?;
+    let remote = harness::instructions(Provider::Ollama, "ssh://private", true)?;
+    assert!(remote.contains("Choose tools, commands"));
+    for unavailable in [
+        "$SUPERCODE",
+        "/service-test",
+        "/ui-probe",
+        "ssh://private",
+        "returned temporary log",
+    ] {
+        assert!(!remote.contains(unavailable), "{unavailable}");
+    }
+    let prompt = harness::instructions(Provider::Openai, ".", false)?;
     for name in [
         "make run",
         "make start",

@@ -327,16 +327,70 @@ fn script(cwd: &str, command: &str) -> Result<String> {
         include_str!("vibe-remote.sh")
     ))
 }
-async fn drain(
-    mut stream: impl tokio::io::AsyncRead + Unpin,
-    bytes: &mut Vec<u8>,
-    limit: u64,
-) -> std::io::Result<()> {
-    (&mut stream).take(limit).read_to_end(bytes).await?;
-    tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
-    Ok(())
+// Keep draining both pipes so a verbose build cannot block SSH. Only human-readable
+// command results may be abbreviated. Machine-readable probes must stay intact.
+async fn drain(mut stream: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+    let mut buf = [0; 8192];
+    let mut bytes = Vec::new();
+    loop {
+        let n = stream.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(bytes);
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        if bytes.len() > 32768 {
+            let end = bytes.len() - 16384;
+            bytes.drain(16384..end);
+        }
+    }
 }
+
+fn excerpt(text: &str, budget: usize) -> String {
+    let n = text.chars().count();
+    if n <= budget {
+        return text.to_owned();
+    }
+    let head = budget / 3;
+    let tail = budget - head - 20;
+    format!(
+        "{}\n[... clipped ...]\n{}",
+        text.chars().take(head).collect::<String>(),
+        text.chars().skip(n - tail).collect::<String>()
+    )
+}
+// Preserve the most useful last line in the terminal: program output on success,
+// diagnostics on failure. SSH delivers the streams independently.
+fn diagnostics(code: i32, stdout: &[u8], stderr: &[u8]) -> String {
+    let (first, last) = if code == 0 {
+        (stderr, stdout)
+    } else {
+        (stdout, stderr)
+    };
+    let out = String::from_utf8_lossy(first);
+    let err = String::from_utf8_lossy(last);
+    let budget = 3000 + (2999usize.saturating_sub(err.chars().count()));
+    let mut result = excerpt(&out, budget);
+    if !err.is_empty() {
+        if !result.is_empty() && !result.ends_with('\n') {
+            result.push('\n');
+        }
+        result.push_str(&excerpt(&err, 6000 - result.chars().count()));
+    }
+    result
+}
+
 async fn execute(t: &Target, command: &str) -> Result<(i32, String)> {
+    let (code, out, err) = exchange(t, command).await?;
+    Ok((code, diagnostics(code, &out, &err)))
+}
+
+async fn probe_project(t: &Target, command: &str) -> Result<(i32, String)> {
+    let (code, out, _) = exchange(t, command).await?;
+    ensure!(out.len() < 32768, "Oversized SSH probe");
+    Ok((code, String::from_utf8_lossy(&out).into_owned()))
+}
+
+async fn exchange(t: &Target, command: &str) -> Result<(i32, Vec<u8>, Vec<u8>)> {
     let body = script(&t.cwd, command)?;
     #[cfg(test)]
     let body = if let Ok(path) = std::env::var("VIBE_TEST_SYSROOT") {
@@ -354,23 +408,18 @@ async fn execute(t: &Target, command: &str) -> Result<(i32, String)> {
     let mut input = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let (mut out, mut err) = (vec![], vec![]);
-    let (_, _, _, exit) = tokio::try_join!(
+    let (_, out, err, exit) = tokio::try_join!(
         async move {
             input.write_all(body.as_bytes()).await?;
             input.shutdown().await
         },
-        drain(stdout, &mut out, 65536),
-        drain(stderr, &mut err, 16384),
+        drain(stdout),
+        drain(stderr),
         child.wait()
     )?;
     let code = exit.code().context("SSH interrupted")?;
     ensure!(code != 255 && code != 125, "SSH or isolation unavailable");
-    out.extend(err);
-    Ok((
-        code,
-        String::from_utf8_lossy(&out).chars().take(6000).collect(),
-    ))
+    Ok((code, out, err))
 }
 
 const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the natural-language goal in any language. Decide which available nodes should work. Respect explicit node numbers. Use each slot's platform, tools and project markers to match tasks to existing work and compatible machines. Treat missing metadata as unknown. Markers indicate presence only. Never assume two slots share files. For 'each' or 'all', use every available project. For independent tasks distribute work without duplication. Each worker has its own isolated project. Return only {"tasks":["specific assignment for the first slot",null]} with exactly one entry per supplied slot in order, using null for unused nodes. Do not return commands."#;
@@ -583,7 +632,11 @@ fn profile_labels(raw: &str) -> Value {
 }
 
 async fn project_profile(t: &Target) -> Result<Value> {
-    let (code, raw) = timeout(Duration::from_secs(10), execute(t, &profile_command())).await??;
+    let (code, raw) = timeout(
+        Duration::from_secs(10),
+        probe_project(t, &profile_command()),
+    )
+    .await??;
     ensure!(code == 0, "Project inventory unavailable");
     Ok(profile_labels(&raw))
 }
@@ -757,6 +810,14 @@ for f in *; do
 done
 true"#;
 
+const PROJECT_GUIDANCE: &str = r#"for f in AGENTS.override.md AGENTS.md CLAUDE.md; do
+  [ ! -L "$f" ] && [ -f "$f" ] && [ -s "$f" ] || continue
+  [ "$(find "$f" -type f -links 1 -print)" = "$f" ] || continue
+  LC_ALL=C head -c 4096 "$f"
+  exit $?
+done
+true"#;
+
 pub(crate) struct RemoteShell<'a> {
     batch: &'a Batch,
     target: &'a Target,
@@ -775,6 +836,27 @@ impl RemoteShell<'_> {
 
     pub(crate) fn launchers(&self) -> Option<&str> {
         self.launchers.as_deref()
+    }
+
+    pub(crate) async fn project_guidance(&self) -> Result<String> {
+        let Some(markers) = self.profile.as_ref().and_then(|p| p["markers"].as_array()) else {
+            return Ok(String::new());
+        };
+        if !markers.iter().any(|m| {
+            matches!(
+                m.as_str(),
+                Some("AGENTS.override.md" | "AGENTS.md" | "CLAUDE.md")
+            )
+        }) {
+            return Ok(String::new());
+        }
+        let (status, text) = timeout(
+            Duration::from_secs(10),
+            probe_project(self.target, PROJECT_GUIDANCE),
+        )
+        .await??;
+        ensure!(status == 0, "Cannot read project instructions");
+        Ok(text)
     }
 
     pub(crate) fn context(&self) -> String {
@@ -824,7 +906,7 @@ impl RemoteShell<'_> {
                 .into();
         }
         preview["exit"] = json!(code);
-        preview["output"] = json!(text.chars().take(1200).collect::<String>());
+        preview["output"] = json!(excerpt(&text, 1200));
         self.batch.preview(&t.id, preview);
         self.batch.mark(&t.id, "reviewing", self.step)?;
         Ok((code, text))
@@ -842,7 +924,8 @@ async fn worker(
     b.mark(&t.id, "thinking", 0)?;
     let launch = run_only(assignment) && !assignment.eq_ignore_ascii_case("make");
     let (profile, launchers) = if launch {
-        let (exit, choices) = timeout(Duration::from_secs(30), execute(t, LAUNCHERS)).await??;
+        let (exit, choices) =
+            timeout(Duration::from_secs(30), probe_project(t, LAUNCHERS)).await??;
         ensure!(exit == 0, "Remote project unavailable");
         ensure!(
             !choices.trim().is_empty(),
@@ -919,6 +1002,55 @@ async fn worker(
 mod tests {
     use super::*;
     const TEST_DIR: &str = "/.supercode/user/desktop/vibeshell/0123456789abcdef0123456789abcdef";
+    #[tokio::test]
+    async fn long_remote_logs_preserve_both_diagnostics() -> Result<()> {
+        let warning = "warning line\n".repeat(1200);
+        let preview = diagnostics(0, b"expected output\n", warning.as_bytes());
+        assert!(excerpt(&preview, 900).ends_with("expected output\n"));
+        let mut pipes = vec![];
+        for label in ["stdout", "stderr"] {
+            let log = format!("{label} start {} {label} 끝", "가".repeat(90000));
+            let data = drain(log.as_bytes()).await?;
+            assert!(data.len() <= 32768);
+            pipes.push(data);
+        }
+        let result = diagnostics(1, &pipes[0], &pipes[1]);
+        assert!(result.chars().count() <= 6000);
+        for label in ["stdout", "stderr"] {
+            assert!(result.contains(&format!("{label} start")));
+            assert!(result.contains(&format!("{label} 끝")));
+        }
+        assert_eq!(diagnostics(0, b"ok", b""), "ok");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_project_guidance_is_bounded_and_skips_links() -> Result<()> {
+        script(TEST_DIR, PROJECT_GUIDANCE)?;
+        let dir = tempfile::tempdir()?;
+        let read = || -> Result<Vec<u8>> {
+            let output = std::process::Command::new("/bin/bash")
+                .current_dir(dir.path())
+                .args(["-c", PROJECT_GUIDANCE])
+                .output()?;
+            assert!(output.status.success());
+            Ok(output.stdout)
+        };
+        let path = |name: &str| dir.path().join(name);
+        std::fs::write(path("CLAUDE.md"), "fallback")?;
+        std::fs::write(path("AGENTS.md"), "standard")?;
+        assert_eq!(read()?, b"standard");
+        std::fs::write(path("AGENTS.override.md"), "a".repeat(5000))?;
+        assert_eq!(read()?, vec![b'a'; 4096]);
+        std::fs::hard_link(path("AGENTS.override.md"), path("alias"))?;
+        assert_eq!(read()?, b"standard");
+        std::fs::rename(path("AGENTS.md"), path("linked"))?;
+        std::os::unix::fs::symlink("linked", path("AGENTS.md"))?;
+        assert_eq!(read()?, b"fallback");
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn remote_journal_roundtrip_and_untrusted_records() -> Result<()> {
@@ -1024,6 +1156,69 @@ mod tests {
         assert!(tasks.iter().any(Value::is_string));
         Ok(())
     }
+    #[tokio::test]
+    #[ignore = "Local Ollama with isolated shell fixture"]
+    async fn autonomous_project_live() -> Result<()> {
+        ensure!(
+            std::env::var_os("CI").is_none()
+                && std::env::var("SUPERCODE_ADVISOR").as_deref() == Ok("off"),
+            "Local only, disable advisor"
+        );
+        let dir = tempfile::tempdir_in("target")?;
+        let home = dir.path().canonicalize()?;
+        let file = home.join("queue.sqlite");
+        let db = open(&file)?;
+        let id = TEST_DIR.rsplit('/').next().unwrap().to_owned();
+        let t = Target {
+            cwd: TEST_DIR.into(),
+            id: id.clone(),
+            channel: ssh::Channel::fixture(home.clone()),
+            quick: None,
+            profile: None,
+            slot: 1,
+        };
+        db.execute(
+            "INSERT INTO jobs(batch,terminal,state) VALUES('repair',?1,'queued')",
+            [&id],
+        )?;
+        let batch = Batch {
+            file,
+            group: "repair".into(),
+            stop: Default::default(),
+            workers: Arc::new(HashMap::from([(id, CancellationToken::new())])),
+            advisor: Default::default(),
+            previews: Default::default(),
+        };
+        let project = home.join(TEST_DIR.trim_start_matches('/'));
+        std::fs::create_dir_all(&project)?;
+        std::fs::write(
+            project.join("AGENTS.md"),
+            "Use bash verify.sh for verification. Edit only sum.sh.",
+        )?;
+        std::fs::write(project.join("sum.sh"), "echo $(( $1 - $2 ))\n")?;
+        let check = "set -e\ntest \"$(bash sum.sh 7 2)\" = 9\necho PASS\n";
+        std::fs::write(project.join("verify.sh"), check)?;
+        let goal = "Fix the existing Bash addition script so it adds its two integer arguments. Follow project conventions and verify.";
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let result = worker(&batch, &client, &t, goal, goal).await;
+        let state = status(&db, &batch.file, Some(&batch))?;
+        let row = &state["rows"][0];
+        println!(
+            "repair: {} steps, last action {}",
+            row["step"], row["preview"]["command"]
+        );
+        result?;
+        assert_eq!(row["state"], "verified");
+        assert_eq!(std::fs::read_to_string(project.join("verify.sh"))?, check);
+        let (code, output) = execute(&t, "bash sum.sh -7 4 && bash sum.sh 12 9").await?;
+        assert_eq!(code, 0);
+        assert_eq!(output.trim(), "-3\n21");
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "Local Ollama and sandboxed Rust compiler"]
     async fn quick_start_live() -> Result<()> {
@@ -1472,7 +1667,7 @@ async fn quick_worker(b: &Batch, c: &reqwest::Client, t: &Target, index: usize) 
     t.channel.enter_project(&t.cwd).await?;
     // Never apply the demo scaffold over files that are already in use.
     let inspect = "for f in Makefile makefile GNUmakefile main.rs checks.rs solution.rs demo checks Cargo.toml src; do if [ -e \"$f\" ] || [ -L \"$f\" ]; then echo existing; break; fi; done";
-    let (status, files) = timeout(Duration::from_secs(30), execute(t, inspect)).await??;
+    let (status, files) = timeout(Duration::from_secs(30), probe_project(t, inspect)).await??;
     ensure!(status == 0, "Cannot inspect the remote folder");
     if files.trim() == "existing" {
         let probe = format!(
@@ -1565,7 +1760,7 @@ async fn quick_worker(b: &Batch, c: &reqwest::Client, t: &Target, index: usize) 
                     },
                     out.trim_end()
                 ));
-                b.preview(&t.id,json!({"assignment":task,"command":display,"phase":phase,"step":step,"source":true,"exit":status,"output":format!("$ {cmd}\n{}",out.chars().take(900).collect::<String>())}));
+                b.preview(&t.id,json!({"assignment":task,"command":display,"phase":phase,"step":step,"source":true,"exit":status,"output":format!("$ {cmd}\n{}",excerpt(&out,900))}));
             }
             b.mark(&t.id, "reviewing", n)?;
             if phase == "edit" {
