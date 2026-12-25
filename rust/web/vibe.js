@@ -719,24 +719,48 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     layout()
     poll()
   }
+  let optionKey
+  notice.onchange = updateMaster
   function updateMaster() {
-    const n = available().length,
+    const live = available(),
+      n = live.length,
       ko = korean()
     $('vibeHome').textContent = ko ? '기본 폴더로' : 'Default folders'
     $('vibeHome').disabled = busy || !cards.size || !$('vibeStop').hidden
     $('vibeCloseAll').textContent = ko ? 'SSH 세션 모두 닫기' : 'Close all SSH sessions'
     $('vibeExit').textContent = ko ? 'SSH 화면으로' : 'Back to SSH'
-    const label = ko ? 'SSH ' + n + '개 · 자동 배분' : n + ' SSH · Auto assign'
-    if (notice.textContent !== label) notice.textContent = label
+    const chosen = notice.value
+    const target = live.find((t) => t.id === chosen)
+    const key = JSON.stringify([ko, live, chosen])
+    if (key !== optionKey) {
+      optionKey = key
+      const options = [new Option(ko ? '자동 배분 · ' + n + '대' : 'Auto assign · ' + n, '')]
+      for (const t of live) {
+        options.push(new Option((ko ? '노드 ' : 'Node ') + String(t.slot).padStart(2, '0'), t.id))
+      }
+      if (chosen && !target) {
+        const offline = new Option(ko ? '연결 끊김' : 'Offline', chosen)
+        offline.disabled = true
+        options.push(offline)
+      }
+      notice.replaceChildren(...options)
+      notice.value = chosen
+      notice.setAttribute('aria-label', ko ? '작업을 맡길 컴퓨터' : 'Assign to')
+    }
+    notice.disabled = busy
     masterZoom.title = ko ? '마스터 확대' : 'Zoom in on Master'
-    goal.placeholder = ko
-      ? '무엇을 할까요?\n각 프로젝트를 실행하고 오류가 있으면 고쳐줘'
-      : 'What should the team do?\nRun each project and fix any errors'
+    goal.placeholder = chosen
+      ? ko
+        ? '선택한 노드에 할 일을 입력하세요'
+        : 'Describe the task for this node'
+      : ko
+        ? '목표를 입력하면 AI가 나눠서 작업해요.\n직접 지정하려면 줄마다 입력하세요.\n01: 서버 구현\n02: 화면 구현'
+        : 'Describe a goal for AI to divide, or assign by number:\n01: Build the API\n02: Build the UI'
     run.textContent = ko ? '실행 ↑' : 'Run ↑'
     run.title = ko
       ? '빈 입력 또는 run은 AI가 각 프로젝트에 맞는 실행 방법을 선택합니다'
       : 'For run or an empty prompt, AI chooses how to run each project'
-    run.disabled = !n || busy || !$('vibeStop').hidden
+    run.disabled = !n || (chosen && !target) || busy || !$('vibeStop').hidden
   }
   // Keep the textarea stationary throughout native focus, selection and IME input.
   masterZoom.onclick = () => frameNode(master)
@@ -752,21 +776,33 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       view.focus()
       return
     }
-    if (e.target === goal && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    if (
+      e.target === goal &&
+      e.key === 'Enter' &&
+      !e.shiftKey &&
+      !e.isComposing &&
+      e.keyCode !== 229
+    ) {
       e.preventDefault()
       if (!e.repeat && goal.value.trim()) run.click()
     }
   }
   run.onclick = async () => {
-    const targets = available(),
-      text = goal.value.trim() || 'run'
+    const chosen = notice.value
+    const targets = available().filter((t) => !chosen || t.id === chosen)
+    const draft = goal.value.trim() || 'run'
+    const numbered = /^\s*(?:node|노드)?\s*\d+\s*[:：]/im.test(draft)
+    const text =
+      chosen && targets.length && !numbered
+        ? String(targets[0].slot).padStart(2, '0') + ': ' + draft
+        : draft
     if (busy || !targets.length) return
     busy = true
-    run.disabled = true
+    run.disabled = notice.disabled = true
     try {
       const { selected } = await api('vibe-start', { goal: text, targets })
       selected.forEach((id, i) => effects.start(cards.get(id), 260 + (i % 8) * 90))
-      if (text === (goal.value.trim() || 'run')) {
+      if (draft === (goal.value.trim() || 'run')) {
         goal.value = ''
         frameNode()
       }

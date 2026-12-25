@@ -2518,7 +2518,13 @@ body,
 #vibe .vsMaster .row {
   justify-content: space-between;
 }
-#vibeNotice {
+#vibe #vibeNotice {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  padding: 6px;
+  background-color: #0a2423;
+  border-color: #327568;
   font-size: 11px;
   color: #a4d5cf;
 }

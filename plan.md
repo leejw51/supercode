@@ -6,6 +6,17 @@ The [feature inventory](docs/features.md) defines acceptance tests for 21 workst
 
 ## Current priorities
 
+Vibe Shell is the primary workflow. One Master prompt should coordinate up to 64 authorized terminals, including several GUIDs on the same host. Keep inference, credentials, task history and scheduling on the controller. Each remote project needs only its files, tools and a small context record. Use the same coding loop locally and over SSH.
+
+| Phase | Delivery and acceptance | State |
+| --- | --- | --- |
+| 1. Routing | Profile available tools and project markers concurrently. Accept a plain goal or numbered assignments. Give beginners an explicit single-node choice. Unaddressed nodes stay idle. | Implemented in preview |
+| 2. Continuity | Reload per-GUID project facts alongside central history. Treat remote records as untrusted hints. Fresh files and the current instruction take priority. A bare run launches once without extra checks. | Local history and remote verification checkpoints implemented. Broader change summaries pending. |
+| 3. Coordination | Track dependencies, ownership and expected outputs in SQLite. Let Master review results, retry unfinished work and hand off only approved artifacts. Show progress, blockers and resume actions per node. | Planned |
+| 4. Recovery and isolation | Test interruption and reconnect on distinct Linux and macOS hosts. Reconcile in-flight jobs before retry. Add bounded change summaries and allow SFTP only with equivalent project confinement. | Planned |
+
+Regression scenarios include a single goal across hosts, numbered tasks after Quick Start, two GUIDs on one host, stale or malformed context, and cancellation with one worker still running. Keep the eight-worker concurrency limit until load tests justify increasing it.
+
 1. Keep local execution safe. Test OS isolation and command approvals, then exercise interrupted and nested jobs under the same restrictions.
 2. Make long tasks reliable. Persist dependencies, deadlines and evidence. Replay interruptions at each boundary and resume only unfinished work.
 3. Expand interactive debugging and collaboration. Reconnect to running services, cancel individual workers and review changes before merging.

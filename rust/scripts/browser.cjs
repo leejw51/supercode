@@ -594,6 +594,7 @@ const assert = require('node:assert')
           if (cargo) {
             assert(body.instructions.includes('Master prompt:\n01: run hello world in rust'))
             assert(body.instructions.includes('Cargo.toml'))
+            assert(body.instructions.includes('last_verified'))
             assert(!body.instructions.includes('private-ignored-marker'))
           }
           let command = 'make test'
@@ -906,11 +907,14 @@ const assert = require('node:assert')
         assert.equal(await nodes.nth(i).locator('.vsReplay,.vsRain').count(), 0)
       }
       console.log('PASS Quick Start followed by 01: qsort, 02: bubble sort')
-      await p.fill('#vibeGoal', '01: run hello world in rust')
+      await p.selectOption('#vibeNotice', four[0])
+      await p.fill('#vibeGoal', 'run hello world in rust')
       await p.click('#vibeRun')
       await p.waitForSelector('#vibeStatus:text("1/1 verified")', { timeout: 16000 })
       const rustRun = await p.evaluate(() => api('vibe-status'))
+      assert.equal(rustRun.rows.length, 1)
       assert.equal(rustRun.rows[0].id, four[0])
+      await p.selectOption('#vibeNotice', '')
       assert.equal(rustRun.rows[0].preview.command, 'rustc hello.rs -o hello && ./hello')
       console.log('PASS AI selects rustc on node 01 after missing Cargo manifest')
       await p.click('#vibeHome')

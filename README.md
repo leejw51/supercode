@@ -149,9 +149,19 @@ Choose **2×2** or **3×3** and select a standard SSH session to fill a grid. Th
 
 For a demo, choose an installed local Ollama model in **Setup** on the Unix Supercode server. Click **QUICK START** with four standard nodes in positions 1–4. It connects every offline non-admin session in the visible grid and waits for SSH login before dispatching to the first four. Approve host keys and passwords when prompted. The four assignments cover Rust MPSC channels, quicksort, a sliding window and binary tree insertion and inversion. Each needs Rust, Make and the isolation tools below. Each worker moves its idle Bash or Zsh terminal to its GUID directory first. On a fresh node it creates a Makefile and a Rust demo, then tests the local model's implementation with `make test && make`. If repairs stall, Quick Start identifies and tests a bundled reference implementation. Repeating Quick Start runs the existing demo in place. Other existing projects go through the regular coding loop. Look for **4/4 verified**. Click a terminal and type `make` to run the demo again. An active shell command or unfinished input can prevent a folder change. Check the terminal transcript before retrying.
 
-Type `run` in Master or click **Run** with an empty prompt to launch each connected standard node’s project once. Use `01: run` for node 01 alone. The agent chooses one detected launch command, such as `cargo run`, `make run`, or `./demo`. The terminal keeps the program output and exit status. Supercode skips tests, edits, automatic repairs and follow-up commands for bare runs. If no launcher is recognized, specify the command. Use `01: run tests` or `01: run and fix errors` for a full coding task.
+Type `run` in Master or click **Run** with an empty prompt to launch each selected standard node’s project once. Use `01: run` for node 01 alone. The agent chooses one detected launch command, such as `cargo run`, `make run`, or `./demo`. The terminal keeps the program output and exit status. Supercode skips tests, edits, automatic repairs and follow-up commands for bare runs. If no launcher is recognized, specify the command. Use `01: run tests` or `01: run and fix errors` for a full coding task.
 
 Vibe Shell shares the Vibe Coding agent loop. Bash commands run through SSH in the assigned node’s project. Quick Start remains a separate four-node demo.
+
+**Choose who works on your goal**
+
+| Master selection | Example prompt | What happens |
+| --- | --- | --- |
+| Auto assign | Build a Rust CLI and a separate Python example | AI checks project markers and tools, then distributes independent work across eligible nodes. |
+| Node 01 | Run the project | Only the selected session receives the task. If it disconnects, reconnect it or change the selection. |
+| Auto assign with numbered lines | `01: Build a Rust CLI`<br>`02: Write a Python example` | Only nodes 01 and 02 work. |
+
+The selection stays in place for follow-up prompts. Return to **Auto assign** to use the full grid. Projects are independent. Files do not automatically move between machines.
 
 For a custom task, follow these steps.
 
@@ -165,6 +175,8 @@ Workers reuse an authenticated OpenSSH connection through independent channels. 
 Each account has one `vibeshell/queue.sqlite` under its workspace. The database tracks sessions, grid layout, zoom, folder bookmarks, batch IDs and state transitions. Closing the browser leaves live sessions on the backend. Standard Bash and Zsh sessions report folder changes through shell hooks. A server restart ends live connections. New standard SSH sessions and duplicates start in their own remote `~/.supercode/user/<account>/vibeshell/<guid>/` directory. Reconnecting restores the saved folder unless it was the remote home directory or an old demo directory. These reopen at the GUID root. After restart, unfinished batches require review and are never silently replayed.
 
 **History and privacy**
+
+For custom coding tasks, Supercode reads the latest project checkpoint through sandboxed SSH and checks the current tools and project markers. After a verified turn with shell activity, it attempts to append a timestamp, step count and a predefined check label (or `other`) to `.supercode/vibe-memory-v1.jsonl` inside that project. The checkpoint contains no prompts, command arguments supplied by the user, output or credentials. It is a hint for planning, never proof that the current code works. Bare launches and Quick Start skip checkpoint writes. **CLEAR** leaves this remote project file in place.
 
 Each node resumes its own coding session. The backend stores model messages, tool results and progress in the account’s `vibeshell/agent-history/` directory as unencrypted SQLite and JSONL records. **CLEAR** also removes these records.
 

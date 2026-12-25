@@ -750,7 +750,7 @@ fn Ssh() -> impl IntoView {
                         <div id="vibeHistory" role="log" aria-label="Master history" hidden=true></div>
                         <textarea id="vibeGoal" aria-label="Master prompt" maxlength="8192"></textarea>
                         <div class="row">
-                            <span id="vibeNotice"></span>
+                            <select id="vibeNotice" aria-label="Assign to"></select>
                             <button id="vibeRun" class="primary">"Run ↑"</button>
                         </div>
                     </div>
