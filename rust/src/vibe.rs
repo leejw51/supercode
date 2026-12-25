@@ -1,4 +1,5 @@
 // Scheduling and per-account scrollback share a private SQLite database.
+mod coordination;
 use crate::{Provider, ssh, workspace::Workspace};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -67,7 +68,7 @@ impl Batch {
         Ok(())
     }
     fn finish(&self, state: &str) -> Result<()> {
-        open(&self.file)?.execute("UPDATE jobs SET state=?1,seq=seq+1,updated=unixepoch() WHERE batch=?2 AND state IN ('queued','thinking','executing','reviewing')",params![state,self.group])?;
+        open(&self.file)?.execute("UPDATE jobs SET state=?1,seq=seq+1,updated=unixepoch() WHERE batch=?2 AND state IN ('queued','waiting','thinking','executing','reviewing')",params![state,self.group])?;
         Ok(())
     }
     fn preview(&self, id: &str, value: Value) {
@@ -85,13 +86,16 @@ fn status(db: &Connection, file: &std::path::Path, batch: Option<&Batch>) -> Res
     let current = batch
         .or(recent.as_ref())
         .filter(|b| Some(&b.group) == group.as_ref());
-    let mut query = db.prepare("SELECT terminal,state,step,seq FROM jobs WHERE batch=?1")?;
+    let mut query =
+        db.prepare("SELECT terminal,state,step,seq,slot,prerequisites FROM jobs WHERE batch=?1")?;
     let rows = query.query_map([&group], |r| {
         let id: String = r.get(0)?;
-        let state:String=r.get(1)?;
-        let state=if state=="review required" {"failed"} else {&state};
+        let state: String = r.get(1)?;
+        let state = if state == "review required" { "failed" } else { &state };
         let preview = current.and_then(|b| b.previews.lock().unwrap().get(&id).cloned());
-        Ok(json!({"id":id,"state":state,"step":r.get::<_,i64>(2)?,"seq":r.get::<_,i64>(3)?,"preview":preview}))
+        let parents: Vec<u64> = serde_json::from_str(&r.get::<_, String>(5)?)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e)))?;
+        Ok(json!({"id":id,"slot":r.get::<_,Option<i64>>(4)?,"prerequisites":parents,"state":state,"step":r.get::<_,i64>(2)?,"seq":r.get::<_,i64>(3)?,"preview":preview}))
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let participating = rows.iter().filter(|r| r["state"] != "idle").count();
     let done = rows.iter().filter(|r| r["state"] == "verified").count();
@@ -217,7 +221,7 @@ pub fn handle_with_provider(
     let mut runs = RUNS.lock().unwrap();
     let mut db = open(&file)?;
     if !runs.contains_key(&file) {
-        db.execute("UPDATE jobs SET state='interrupted',seq=seq+1 WHERE state IN ('queued','thinking','executing','reviewing')",[])?;
+        db.execute("UPDATE jobs SET state='interrupted',seq=seq+1 WHERE state IN ('queued','waiting','thinking','executing','reviewing')",[])?;
     }
     match v["action"].as_str() {
         Some("vibe-approve") => {
@@ -556,7 +560,7 @@ async fn exchange(
     Ok((code, out, err))
 }
 
-const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the natural-language goal in any language. Decide which available nodes should work. Respect explicit node numbers. Use each slot's platform, tools and project markers to match tasks to existing work and compatible machines. Treat missing metadata as unknown. Markers indicate presence only. Never assume two slots share files. For 'each' or 'all', use every available project. For independent tasks distribute work without duplication. Each worker has its own isolated project. Return only {"tasks":["specific assignment for the first slot",null]} with exactly one entry per supplied slot in order, using null for unused nodes. Do not return commands."#;
+const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the natural-language goal in any language. Decide which available nodes should work. Respect explicit node numbers. Use each slot's platform, tools and project markers to match tasks to existing work and compatible machines. Treat missing metadata as unknown. Markers indicate presence only. Never assume two slots share files. For 'each' or 'all', use every available project. For independent tasks distribute work without duplication. Each worker has its own isolated project. Return only {"tasks":["specific assignment for the first slot",null]} with exactly one entry per supplied slot in order, using null for unused nodes. Do not return commands. Optional dependencies are pairs [dependent slot, prerequisite slot] using supplied slot numbers. For example, "dependencies":[[3,1],[3,2]] waits for both 1 and 2 to verify before 3. Omit dependencies for independent work. Avoid cycles and idle slots. Dependencies only enforce ordering. No files or results are transferred."#;
 static INFERENCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 async fn local_model(client: &reqwest::Client) -> Result<(String, String)> {
@@ -585,7 +589,7 @@ async fn infer(api: &crate::Api, instruction: &str, data: Value) -> Result<Value
         json!({"type":"object","properties":{"source":{"type":"string"}},"required":["source"]})
     } else {
         let slots = data["slots"].as_array().context("Missing slots")?;
-        json!({"type":"object","properties":{"tasks":{"type":"array","minItems":slots.len(),"maxItems":slots.len(),"items":{"type":["string","null"]}}},"required":["tasks"]})
+        json!({"type":"object","properties":{"tasks":{"type":"array","minItems":slots.len(),"maxItems":slots.len(),"items":{"type":["string","null"]}},"dependencies":{"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":64}}}},"required":["tasks"]})
     };
     if api.provider != Provider::Ollama {
         let reply = api
@@ -918,6 +922,7 @@ async fn dispatch_selected(
     provider: Provider,
 ) -> Result<()> {
     let client = Arc::new(selected_api(provider).await?);
+    let mut graph = coordination::Dependencies::new();
     let assignments = if !direct.is_empty() {
         targets
             .iter()
@@ -938,14 +943,24 @@ async fn dispatch_selected(
             json!({"goal":goal,"slots":slots,"total":targets.len()}),
         )
         .await?;
-        planned_tasks(&plan, targets.len())?
+        let tasks = planned_tasks(&plan, targets.len())?;
+        let active = targets
+            .iter()
+            .zip(&tasks)
+            .filter_map(|(t, task)| task.as_ref().map(|_| t.slot))
+            .collect();
+        graph = coordination::dependencies(&plan, active)?;
+        tasks
     };
+    batch.save_plan(&targets, &assignments, &graph)?;
+    let (outcomes, _) = tokio::sync::watch::channel(HashMap::new());
     let mut workers = tokio::task::JoinSet::new();
     for (target, assignment) in targets.into_iter().zip(assignments) {
         let Some(assignment) = assignment else {
-            batch.mark(&target.id, "idle", 0)?;
             continue;
         };
+        let parents = graph.remove(&target.slot).unwrap_or_default();
+        let outcomes = outcomes.clone();
         let (b, c, g) = (batch.clone(), client.clone(), goal.clone());
         workers.spawn(async move {
             let cancel = &b.workers[&target.id];
@@ -955,21 +970,39 @@ async fn dispatch_selected(
                 }
                 worker(&b, &c, &target, &g, &assignment).await
             };
+            let gated = async {
+                if !coordination::ready(outcomes.subscribe(), &parents).await {
+                    return "blocked";
+                }
+                match run.await {
+                    Ok(()) => "verified",
+                    Err(err) => {
+                        target
+                            .channel
+                            .transcript(&format!("{:02}> {err}", target.slot));
+                        "failed"
+                    }
+                }
+            };
             let state = tokio::select! {
                 biased;
                 _=target.channel.stop.cancelled()=>"interrupted",
                 _=cancel.cancelled()=>"interrupted",
                 _=b.stop.cancelled()=>"interrupted",
-                result=run=>match result {Ok(())=>return,Err(err)=>{
-                    target.channel.transcript(&format!("{:02}> {err}",target.slot));
-                    "failed"
-                }}
+                result=gated=>result,
             };
-            let _ = b.mark(&target.id, state, 0);
+            // Successful workers have already committed their verification.
+            if state != "verified" {
+                b.mark(&target.id, state, 0)?;
+            }
+            outcomes.send_modify(|states| {
+                states.insert(target.slot, state == "verified");
+            });
+            Ok::<_, anyhow::Error>(())
         });
     }
     while let Some(result) = workers.join_next().await {
-        result?;
+        result??;
     }
     Ok(())
 }
@@ -1367,7 +1400,7 @@ mod tests {
         let db = open(&file)?;
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-            2
+            3
         );
         assert_eq!(
             db.query_row("SELECT body FROM scrollback", [], |r| r.get::<_, String>(0))?,
@@ -1493,6 +1526,28 @@ mod tests {
         assert!(dir.join("agent-history/keep.txt").exists());
         Ok(())
     }
+    #[test]
+    fn restart_interrupts_waiting_jobs_and_preserves_dependencies() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let ws = Workspace {
+            dir: root.path().into(),
+            address: "desktop".into(),
+        };
+        handle(ws.clone(), &json!({"action":"vibe-status"}))?;
+        let file = ws.dir.join("vibeshell/queue.sqlite");
+        open(&file)?.execute_batch(
+            "INSERT INTO jobs(batch,terminal,state,slot,prerequisites)
+            VALUES ('batch','first','verified',1,'[]'),('batch','next','waiting',3,'[1]')",
+        )?;
+        let report = handle(ws, &json!({"action":"vibe-status"}))?;
+        let rows = report["rows"].as_array().unwrap();
+        let waiting = rows.iter().find(|r| r["slot"] == 3).unwrap();
+        assert_eq!(waiting["state"], "interrupted");
+        assert_eq!(waiting["prerequisites"], json!([1]));
+        assert_eq!(report["summary"], "Stopped · 1/2 verified");
+        Ok(())
+    }
+
     #[test]
     fn restart_does_not_repeat_uncertain_commands() -> Result<()> {
         let root = tempfile::tempdir()?;

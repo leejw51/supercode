@@ -1085,6 +1085,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
   // Jump to a worker without taking over its keyboard or interrupting replay.
   const phaseNames = {
     queued: '대기 중',
+    waiting: '선행 노드 대기',
+    blocked: '선행 노드 미완료',
     thinking: '계획 중',
     executing: '실행 중',
     reviewing: '검증 중',
@@ -1205,14 +1207,14 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         const c = cards.get(row.id)
         if (!c) continue
         c.stop.hidden =
-          !data.running || !['queued', 'thinking', 'executing', 'reviewing'].includes(row.state)
+          !data.running || !['queued', 'waiting', 'thinking', 'executing', 'reviewing'].includes(row.state)
         if (row.preview?.assignment) {
           c.button.title = guid(row.id) + ' · ' + row.preview.assignment
           c.task = row.preview.assignment.split('.')[0]
         }
         if (
           c.t.manualBatch === data.batch ||
-          ['interrupted', 'failed', 'planning failed'].includes(row.state)
+          ['interrupted', 'failed', 'blocked', 'planning failed'].includes(row.state)
         ) {
           c.rain?.remove()
           c.preview = null
@@ -1244,6 +1246,11 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
                 : row.state) +
             ' · ' +
             (c.task || row.step)
+          if (row.state === 'waiting' || row.state === 'blocked') {
+            const parents = row.prerequisites.map(n => String(n).padStart(2, '0')).join(', ')
+            const label = row.state === 'waiting' ? 'Waiting on' : 'Blocked by'
+            c.activity.textContent = (korean() ? phaseNames[row.state] : label) + ' · ' + parents
+          }
           c.button.dataset.phase = row.state
         }
       }
