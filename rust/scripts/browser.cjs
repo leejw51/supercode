@@ -655,6 +655,10 @@ const assert = require('node:assert')
               tasks: item.slots.map((s, i) => (i < 2 ? 'Test node ' + s.slot : null)),
             }
           : { source: '// ' + item.assignment + '\nfn main() {}' }
+        if (item.goal?.startsWith('Ordered checks')) {
+          plan.tasks[2] = 'Test node 3'
+          plan.integration = 2
+        }
         decision = { message: { content: JSON.stringify(plan) } }
       }
       parallel = Math.max(++inFlight, parallel)
@@ -791,6 +795,41 @@ const assert = require('node:assert')
         await p.click('#exitSSH')
         await p.waitForSelector('#vibe:visible')
       }
+      for (const stop of [true, false]) {
+        await p.fill('#vibeGoal', 'Ordered checks on three nodes')
+        await p.click('#vibeRun')
+        await p.waitForSelector('.vsNode[data-phase="waiting"]')
+        const waiting = await p.evaluate(() => api('vibe-status'))
+        const first = waiting.rows.find(r => r.slot === 1)
+        const next = waiting.rows.find(r => r.slot === 2)
+        assert.equal(next.integration, true)
+        assert.deepEqual(next.prerequisites, [1, 3])
+        assert.equal(next.step, 0)
+        if (stop) await p.evaluate(id => api('vibe-stop', { id }), first.id)
+        const deadline = Date.now() + 16000
+        let finished
+        do {
+          await p.waitForTimeout(100)
+          finished = await p.evaluate(() => api('vibe-status'))
+          assert.equal(finished.batch, waiting.batch)
+          if (finished.rows.some(r => [1, 3].includes(r.slot) && r.state !== 'verified')) {
+            assert.equal(finished.rows.find(r => r.slot === 2).step, 0)
+          }
+        } while (finished.running && Date.now() < deadline)
+        assert.equal(finished.running, false)
+        assert.equal(finished.batch, waiting.batch)
+        const result = finished.rows.find(r => r.slot === 2)
+        assert.equal(result.state, stop ? 'blocked' : 'verified')
+        assert.equal(finished.rows.find(r => r.slot === 3).state, 'verified')
+        if (stop) {
+          assert.equal(result.step, 0)
+          await p.waitForSelector('.vsNode[data-phase="blocked"]')
+          const reason = await nodes.nth(1).locator('.vsActivity').innerText()
+          assert(reason.includes('01') && !reason.includes('03'))
+        }
+        await p.waitForSelector('#vibeRun:enabled')
+      }
+      console.log('PASS Master waits for verified prerequisites and blocks on cancellation')
       await p.fill('#vibeGoal', '01: check routing\n02: check routing')
       await p.click('#vibeRun')
       await p.waitForFunction(

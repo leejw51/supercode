@@ -340,7 +340,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           : 'Offline'
     status.textContent = inline === card ? (korean() ? '입력 중' : 'Typing') : state
     button.dataset.state = state
-    if (!card.task) card.activity.textContent = t.cwd || 'Manual SSH'
+    if (!card.task && !['waiting', 'blocked'].includes(button.dataset.phase)) card.activity.textContent = t.cwd || 'Manual SSH'
     if (!term || t.prompt || !t.ws) {
       unmount(card)
       screen.style.visibility = ''
@@ -1085,6 +1085,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
   // Jump to a worker without taking over its keyboard or interrupting replay.
   const phaseNames = {
     queued: '대기 중',
+    waiting: '선행 노드 대기',
+    blocked: '선행 노드 미완료',
     thinking: '계획 중',
     executing: '실행 중',
     reviewing: '검증 중',
@@ -1201,18 +1203,19 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           c.button.title = guid(c.t.id)
         }
       }
+      const phases = new Map(data.rows.map(row => [row.slot, row.state]))
       for (const row of data.rows) {
         const c = cards.get(row.id)
         if (!c) continue
         c.stop.hidden =
-          !data.running || !['queued', 'thinking', 'executing', 'reviewing'].includes(row.state)
+          !data.running || !['queued', 'waiting', 'thinking', 'executing', 'reviewing'].includes(row.state)
         if (row.preview?.assignment) {
           c.button.title = guid(row.id) + ' · ' + row.preview.assignment
           c.task = row.preview.assignment.split('.')[0]
         }
         if (
           c.t.manualBatch === data.batch ||
-          ['interrupted', 'failed', 'planning failed'].includes(row.state)
+          ['interrupted', 'failed', 'blocked', 'planning failed'].includes(row.state)
         ) {
           c.rain?.remove()
           c.preview = null
@@ -1243,8 +1246,20 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
                 ? phaseNames[row.state] || row.state
                 : row.state) +
             ' · ' +
-            (c.task || row.step)
+            (row.integration ? (korean() ? '통합 검증' : 'Integration') : c.task || row.step)
           c.button.dataset.phase = row.state
+        }
+        // A parent can finish without changing this worker's sequence number.
+        if (row.state === 'waiting' || row.state === 'blocked') {
+          const parents = row.prerequisites
+            .filter(n => row.state === 'waiting'
+              ? phases.get(n) !== 'verified'
+              : ['failed', 'blocked', 'interrupted'].includes(phases.get(n)))
+            .map(n => String(n).padStart(2, '0'))
+            .join(', ')
+          const label = row.state === 'waiting' ? 'Waiting on' : 'Blocked by'
+          const text = (korean() ? phaseNames[row.state] : label) + (parents ? ' · ' + parents : '')
+          if (c.activity.textContent !== text) c.activity.textContent = text
         }
       }
     } catch (e) {

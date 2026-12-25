@@ -7,7 +7,12 @@ use std::path::{Path, PathBuf};
 pub(crate) fn open(file: &Path) -> Result<Connection> {
     let mut db = Connection::open(file)?;
     db.busy_timeout(std::time::Duration::from_secs(4))?;
-    let migrations = [include_str!("vibe-v1.sql"), include_str!("vibe-v2.sql")];
+    let migrations = [
+        include_str!("vibe-v1.sql"),
+        include_str!("vibe-v2.sql"),
+        include_str!("vibe-v3.sql"),
+        include_str!("vibe-v4.sql"),
+    ];
     if db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize != migrations.len()
     {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
