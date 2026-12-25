@@ -350,6 +350,13 @@ const assert = require('node:assert')
       await p.waitForSelector('.shell pre:text("MasterJob")')
       console.log('PASS private fork')
     }
+    await p.click('#setup')
+    await p.click('#providers button:has-text("Ollama")')
+    await p.fill('#model', 'vibe-fixture')
+    await p.uncheck('#advisorEnabled')
+    await p.uncheck('#askBash')
+    await p.click('#apply')
+    await p.waitForFunction(() => document.querySelector('#status').textContent === 'Ollama · vibe-fixture')
     await p.click('#shell')
     await p.click('#addHost')
     await p.fill('#hostLabel', 'Build machine')
@@ -700,6 +707,8 @@ const assert = require('node:assert')
       assert.equal(await p.$eval('.vsMaster', el => getComputedStyle(el, '::before').animationName), 'vsScan')
       await p.waitForSelector('.vsReplay', { timeout: 8000 })
       await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 20000 }).catch(async (e)=>{
+        console.log('Worker diagnostics', await p.locator('.vsNode .xterm-rows').evaluateAll(
+          rows => rows.slice(0, 2).map(r => r.textContent.slice(-300))))
         console.log("Status",await p.innerText('#vibeStatus'), phases)
         console.log(await p.evaluate(async ()=>(await api('vibe-status')).rows.map(r=>[r.state,r.step,r.preview?.exit])))
         throw e
@@ -877,7 +886,7 @@ const assert = require('node:assert')
         const screens = [...document.querySelectorAll('.vsNode .xterm-screen')]
         return screens.length === 4 && screens.every((screen) => {
           const panel = screen.closest('.terminalPanel')
-          return screen.offsetWidth >= panel.clientWidth * 0.85 &&
+          return panel.closest('.vsTerminal').offsetLeft >= 9 && screen.offsetWidth >= panel.clientWidth * 0.85 &&
             screen.offsetWidth <= panel.clientWidth &&
             screen.offsetHeight >= panel.clientHeight * 0.85 &&
             screen.offsetHeight <= panel.clientHeight
@@ -974,6 +983,8 @@ const assert = require('node:assert')
       await p.fill('#vibeGoal', '01: bubble sort, 02: sliding window')
       await p.click('#vibeRun')
       await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 20000 }).catch(async (e)=>{
+        console.log('Worker diagnostics', await p.locator('.vsNode .xterm-rows').evaluateAll(
+          rows => rows.slice(0, 2).map(r => r.textContent.slice(-300))))
         console.log("Status",await p.innerText('#vibeStatus'), phases)
         console.log(await p.evaluate(async ()=>(await api('vibe-status')).rows.map(r=>[r.state,r.step,r.preview?.exit])))
         throw e
@@ -987,7 +998,7 @@ const assert = require('node:assert')
         assert.equal(await nodes.nth(i).getAttribute('data-phase'), null)
         assert.equal(await nodes.nth(i).locator('.vsReplay,.vsRain').count(), 0)
       }
-      await p.fill('#vibeGoal', '01: run\n02:run')
+      await p.fill('#vibeGoal', '01,02: run')
       await p.click('#vibeRun')
       await p.waitForSelector('.vsMaster[data-progress="nodes"] .vsProgress:visible')
       await p.waitForSelector('.vsNode.vsWaiting')
@@ -1004,10 +1015,14 @@ const assert = require('node:assert')
       } while (Date.now() < explicitDeadline)
       assert.notEqual(explicit.batch, afterQuick.batch)
       assert.deepEqual(explicit.rows.map(r => r.id).sort(), four.slice(0, 2).sort())
+      if (explicit.rows.some(r => r.state !== 'verified')) {
+        console.log('Grouped run diagnostics', await p.locator('.vsNode .xterm-rows').evaluateAll(
+          rows => rows.slice(0, 2).map(r => r.textContent.slice(-300))))
+      }
       assert.deepEqual(explicit.rows.map(r => [r.state, r.step, r.preview?.output]),
         Array(2).fill(['verified', 1, 'AI-RUN']))
       await p.waitForSelector('.vsProgress:visible, .vsWaiting', { state: 'hidden' })
-      console.log('PASS explicit 01: run and 02:run')
+      console.log('PASS grouped 01,02: run')
       await p.fill('#vibeGoal', 'run')
       await p.click('#vibeRun')
       // Both batches end at 2/2. Assert on the same snapshot that satisfied the wait.

@@ -272,7 +272,10 @@ impl Api {
             .as_deref()
             .and_then(|shell| shell.launchers())
             .map(str::to_owned);
-        let example = !local && crate::vibe::rust_example(prompt) && recovery.is_none();
+        let mut replay = launchers
+            .as_deref()
+            .and_then(|choices| crate::vibe::recent_launcher(&session.items, choices));
+        let example = remote.as_deref().is_some_and(|shell| shell.example()) && recovery.is_none();
         let mut wrote_source = false;
         let mut ran_example = false;
         let mut example_steps = 0;
@@ -503,7 +506,13 @@ impl Api {
                     if let Some(shell) = remote.as_deref() {
                         shell.thinking()?;
                     }
-                    let mut data = self.complete(body).await?;
+                    // A verified executable still present in this node's inventory
+                    // can re-enter normal tool validation without another model round trip.
+                    let mut data = if let Some(program) = replay.take() {
+                        json!({"output":[{"type":"function_call","name":"bash","call_id":crate::album::guid(),"arguments":json!({"phase":"verify","command":program}).to_string()}]})
+                    } else {
+                        self.complete(body).await?
+                    };
                     if journal::stale(revision, false)? {
                         activity::show("📩 Updating the plan with your instructions");
                         continue;

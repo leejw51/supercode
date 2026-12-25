@@ -192,6 +192,7 @@ async function locked() {
   document.querySelectorAll('dialog[open]').forEach((d) => d.close())
   $('desk').hidden = $('logout').hidden = true
   $('login').hidden = false
+  $('status').title = ''
   $('status').textContent = 'Private workspace'
   const { setup } = await api('challenge')
   $('pair').hidden = !setup
@@ -251,7 +252,8 @@ async function refresh(session = activeSession) {
     tab(restore, false)
     if (restore === 'shell') window.showSSH()
   }
-  $('status').textContent = names[data.provider]
+  $('status').textContent = [names[data.provider], data.model].filter(Boolean).join(' · ')
+  $('status').title = $('status').textContent
   $('cwdButton').textContent = data.cwd
   $('cwdButton').title = data.cwd
   $('modelQuick').textContent = data.model + '  ⌄'

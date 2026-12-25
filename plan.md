@@ -35,7 +35,7 @@ Run `make -C rust test-ssh-transport` after installing the web dependencies on m
 
 ## VIBE SHELL — implementation in progress
 
-The first implementation extends manual SSH. A local Ollama planner assigns one goal to selected SSH sessions. The server coordinates workers over independent OpenSSH channels, without installing a model or daemon remotely. A single account-scoped SQLite queue tracks state by batch and terminal GUID. Up to 64 sessions share a grid with eight concurrent worker slots. Scheduled jobs remain deferred under C5.
+The first implementation extends manual SSH. The planner and workers follow the active provider and model. Numbered assignments bypass planning. A grouped command such as `01,02: run` reuses each node’s verified executable when it is still present. The server coordinates workers over independent OpenSSH channels, without installing a model or daemon remotely. A single account-scoped SQLite queue tracks state by batch and terminal GUID. Up to 64 sessions share a grid with eight concurrent worker slots. Scheduled jobs remain deferred under C5.
 
 - Implemented in the preview: scaled terminal surfaces, inline SSH input, a natural-language Master node, adaptive Fit and vertical stacking, GUID copy, confirmed bulk close, standard-session duplication, pan and zoom, directional pulses, per-worker command replay, project checks, independent test and repair loops, worker and batch cancellation. Manual login and the AI channel have independent input streams.
 - Quick Start runs each Rust demo with Make and checks the interactive folder against the GUID-specific project. The grid retains Master and terminal text in the account database until CLEAR. Verify every sudo approval against its originating session.

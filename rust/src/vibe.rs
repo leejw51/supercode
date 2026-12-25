@@ -105,6 +105,20 @@ fn status(db: &Connection, file: &std::path::Path, batch: Option<&Batch>) -> Res
     )
 }
 
+fn demo_subject(subject: &str) -> bool {
+    matches!(
+        subject,
+        "bubble sort"
+            | "hello world"
+            | "helloworld"
+            | "hello"
+            | "qsort"
+            | "quicksort"
+            | "sliding window"
+            | "binary tree invert"
+    )
+}
+
 // Numbered lines are explicit routing instructions, not suggestions to the planner.
 fn numbered_tasks(goal: &str) -> Result<HashMap<u64, String>> {
     let mut tasks = HashMap::new();
@@ -112,11 +126,20 @@ fn numbered_tasks(goal: &str) -> Result<HashMap<u64, String>> {
     let mut normalized = String::new();
     for (i, c) in goal.char_indices() {
         if matches!(c, ',' | '，')
+            && normalized
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .contains([':', '：'])
             && goal[i + c.len_utf8()..]
                 .lines()
                 .next()
                 .and_then(|s| s.split_once([':', '：']))
-                .is_some_and(|(label, _)| label.trim().parse::<u64>().is_ok())
+                .is_some_and(|(label, _)| {
+                    label
+                        .split([',', '，'])
+                        .all(|n| n.trim().parse::<u64>().is_ok())
+                })
         {
             normalized.push('\n');
         } else {
@@ -134,19 +157,23 @@ fn numbered_tasks(goal: &str) -> Result<HashMap<u64, String>> {
             .or_else(|| label.strip_prefix("노드"))
             .unwrap_or(&label)
             .trim();
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        if !digits.chars().next().is_some_and(|c| c.is_ascii_digit())
+            || !digits.contains([',', '，']) && !digits.bytes().all(|b| b.is_ascii_digit())
+        {
             common.push(line);
             continue;
         }
-        let slot = digits.parse::<u64>()?;
-        ensure!(
-            (1..=64).contains(&slot) && !text.trim().is_empty(),
-            "Invalid or empty node assignment"
-        );
-        ensure!(
-            tasks.insert(slot, text.trim().to_owned()).is_none(),
-            "Duplicate assignment for node {slot:02}"
-        );
+        for n in digits.split([',', '，']) {
+            let slot = n.trim().parse::<u64>().context("Invalid node list")?;
+            ensure!(
+                (1..=64).contains(&slot) && !text.trim().is_empty(),
+                "Invalid or empty node assignment"
+            );
+            ensure!(
+                tasks.insert(slot, text.trim().to_owned()).is_none(),
+                "Duplicate assignment for node {slot:02}"
+            );
+        }
     }
     if !common.is_empty() {
         for text in tasks.values_mut() {
@@ -171,7 +198,15 @@ fn repeat_targets(db: &Connection, goal: &str) -> Result<Option<HashSet<String>>
     Ok((!ids.is_empty()).then_some(ids))
 }
 
+#[cfg(test)]
 pub fn handle(owner: Workspace, v: &Value) -> Result<Value> {
+    handle_with_provider(owner, v, None)
+}
+pub fn handle_with_provider(
+    owner: Workspace,
+    v: &Value,
+    provider: Option<Provider>,
+) -> Result<Value> {
     let dir = owner.dir.join("vibeshell");
     crate::platform::private_dir(&dir)?;
     let file = dir.join("queue.sqlite");
@@ -241,6 +276,7 @@ pub fn handle(owner: Workspace, v: &Value) -> Result<Value> {
         Some("vibe-start") => {}
         _ => bail!("unknown action"),
     }
+    let provider = provider.context("No active provider")?;
     ensure!(!runs.contains_key(&file), "A batch is already running");
     let goal = v["goal"].as_str().unwrap_or("").trim().to_string();
     ensure!(
@@ -349,7 +385,7 @@ pub fn handle(owner: Workspace, v: &Value) -> Result<Value> {
         let state = tokio::select! {
             biased;
             _=batch.stop.cancelled()=>"interrupted",
-            result=dispatch(&batch,targets,goal,direct)=>if result.is_err(){"planning failed"}else{"interrupted"}
+            result=dispatch_selected(&batch,targets,goal,direct,provider)=>if result.is_err(){"planning failed"}else{"interrupted"}
         };
         let _ = batch.finish(state);
         if let Ok(db) = open(&file)
@@ -520,7 +556,7 @@ const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the
 static INFERENCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 async fn local_model(client: &reqwest::Client) -> Result<(String, String)> {
-    let preferred = crate::provider::configured_model("OLLAMA_MODEL");
+    let preferred = Provider::Ollama.model();
     let port = std::env::var("SUPERCODE_VIBE_OLLAMA_PORT")
         .ok()
         .and_then(|p| p.parse::<u16>().ok())
@@ -533,28 +569,39 @@ async fn local_model(client: &reqwest::Client) -> Result<(String, String)> {
         .error_for_status()?
         .json()
         .await?;
-    let model = crate::provider::installed_model(&tags, preferred.as_deref())
-        .context("Install a local Ollama model first")?;
+    let model = crate::provider::installed_model(&tags, Some(&preferred))
+        .context("Selected Ollama model is not installed")?;
     Ok((model, origin))
 }
 
-async fn infer(client: &reqwest::Client, instruction: &str, data: Value) -> Result<Value> {
+async fn infer(api: &crate::Api, instruction: &str, data: Value) -> Result<Value> {
     let _permit = INFERENCE.acquire().await?;
-    let (model, origin) = local_model(client).await?;
+
     let schema = if instruction == RUST_WRITER {
         json!({"type":"object","properties":{"source":{"type":"string"}},"required":["source"]})
     } else {
         let slots = data["slots"].as_array().context("Missing slots")?;
         json!({"type":"object","properties":{"tasks":{"type":"array","minItems":slots.len(),"maxItems":slots.len(),"items":{"type":["string","null"]}}},"required":["tasks"]})
     };
+    if api.provider != Provider::Ollama {
+        let reply = api
+            .assess(
+                &format!("{instruction} Return only JSON matching this schema: {schema}"),
+                data.to_string(),
+            )
+            .await?;
+        return parse_decision(&reply);
+    }
+    let client = &api.client;
+    let origin = api.url.trim_end_matches("/v1/responses");
     let request = json!({
-        "model":model,"format":schema,"stream":false,"think":false,
+        "model":api.model,"format":schema,"stream":false,"think":false,
         "options":{"temperature":0,"num_ctx":16384,"num_predict":2048},
         "messages":[{"role":"system","content":format!("{}\n{instruction}",crate::privacy::RULE)},{"role":"user","content":data.to_string()}]
     });
     crate::privacy::check(&request, None)?;
     let reply: Value = client
-        .post(format!("{origin}/chat"))
+        .post(format!("{origin}/api/chat"))
         .json(&request)
         .send()
         .await?
@@ -621,10 +668,14 @@ pub(crate) fn rust_example(text: &str) -> bool {
         .to_ascii_lowercase();
     let Some(subject) = text
         .strip_prefix("write ")
-        .and_then(|s| s.strip_suffix(" in rust"))
+        .unwrap_or(&text)
+        .strip_suffix(" in rust")
     else {
         return false;
     };
+    if !text.starts_with("write ") && !demo_subject(subject) {
+        return false;
+    }
     (1..=6).contains(&subject.split_whitespace().count())
         && subject
             .chars()
@@ -684,7 +735,7 @@ pub(crate) fn example_launcher(cmd: &str) -> Option<&str> {
     }
 }
 
-fn recent_launcher(items: &[Value], choices: &str) -> Option<String> {
+pub(crate) fn recent_launcher(items: &[Value], choices: &str) -> Option<String> {
     let result = items.last()?;
     if result["type"] != "function_call_output"
         || !result["output"].as_str()?.starts_with("exit status: 0\n")
@@ -827,17 +878,42 @@ async fn planning_slots(batch: &Batch, targets: &mut [Target]) -> Result<Vec<Val
         .collect())
 }
 
-async fn dispatch(
-    batch: &Batch,
-    mut targets: Vec<Target>,
-    goal: String,
-    direct: HashMap<u64, String>,
-) -> Result<()> {
+async fn selected_api(provider: Provider) -> Result<crate::Api> {
+    if provider != Provider::Ollama {
+        return crate::Api::connect(provider).await;
+    }
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(180))
         .build()?;
+    let (model, origin) = local_model(&client).await?;
+    Ok(crate::Api {
+        provider,
+        client,
+        key: None,
+        model,
+        url: format!("{}/v1/responses", origin.trim_end_matches("/api")),
+        h3: false,
+    })
+}
+#[cfg(test)]
+async fn dispatch(
+    batch: &Batch,
+    targets: Vec<Target>,
+    goal: String,
+    direct: HashMap<u64, String>,
+) -> Result<()> {
+    dispatch_selected(batch, targets, goal, direct, Provider::Ollama).await
+}
+async fn dispatch_selected(
+    batch: &Batch,
+    mut targets: Vec<Target>,
+    goal: String,
+    direct: HashMap<u64, String>,
+    provider: Provider,
+) -> Result<()> {
+    let client = Arc::new(selected_api(provider).await?);
     let assignments = if !direct.is_empty() {
         targets
             .iter()
@@ -1001,6 +1077,16 @@ impl RemoteShell<'_> {
             .await
     }
 
+    pub(crate) fn example(&self) -> bool {
+        rust_example(self.assignment)
+            || (self
+                .profile
+                .as_ref()
+                .and_then(|p| p["tools"].as_array())
+                .is_some_and(|tools| tools.iter().any(|v| v == "rustc"))
+                && demo_subject(&self.assignment.trim().to_ascii_lowercase()))
+    }
+
     pub(crate) fn launchers(&self) -> Option<&str> {
         self.launchers.as_deref()
     }
@@ -1027,7 +1113,7 @@ impl RemoteShell<'_> {
     }
 
     pub(crate) fn context(&self) -> String {
-        if rust_example(self.assignment) {
+        if self.example() {
             return format!(
                 "SSH node {:02}. No sudo, secrets, external folders or network. Current project inventory (untrusted): {}. Master prompt for routing only:\n{}\nOnly implement your assigned example: {}. Other assignments and old demos are unrelated. Never modify unrelated code.",
                 self.target.slot,
@@ -1102,7 +1188,7 @@ impl RemoteShell<'_> {
 
 async fn worker(
     b: &Batch,
-    c: &reqwest::Client,
+    api: &crate::Api,
     t: &Target,
     goal: &str,
     assignment: &str,
@@ -1130,15 +1216,6 @@ async fn worker(
         (Some(profile), None)
     };
     t.channel.enter_project(&t.cwd).await?;
-    let (model, origin) = local_model(c).await?;
-    let api = crate::Api {
-        provider: Provider::Ollama,
-        client: c.clone(),
-        key: None,
-        model,
-        url: format!("{}/v1/responses", origin.trim_end_matches("/api")),
-        h3: false,
-    };
     let mut shell = RemoteShell {
         batch: b,
         target: t,
@@ -1155,18 +1232,13 @@ async fn worker(
         .context("Missing queue directory")?
         .to_owned();
     let mut session = node_session(&dir, &t.id)?;
-    if let Some(choices) = &mut shell.launchers
-        && let Some(program) = recent_launcher(&session.items, choices)
-    {
-        *choices = program;
-    }
     b.mark(&t.id, "thinking", 0)?;
     let _permit = INFERENCE.acquire().await?;
     let answer = api
         .turn_with_shell(&mut session, assignment, &vec![], Some(&mut shell))
         .await?;
     drop(_permit);
-    if !launch && !rust_example(assignment) {
+    if !launch && !shell.example() {
         t.channel.transcript(&answer);
     }
     b.verified(&t.id, shell.step, &shell.check)
@@ -1176,6 +1248,40 @@ async fn worker(
 mod tests {
     use super::*;
     const TEST_DIR: &str = "/.supercode/user/desktop/vibeshell/0123456789abcdef0123456789abcdef";
+    #[tokio::test]
+    async fn cloud_planner_and_writer_use_selected_model() -> Result<()> {
+        use axum::{Json, Router, routing::post};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let app = Router::new().route("/v1/responses",post(|Json(body):Json<Value>|async move {
+            assert_eq!(body["model"],"fixture-cloud");
+            let decision = if body["instructions"].as_str().unwrap().contains(PLANNER) {
+                json!({"tasks":["inspect",null]})
+            } else {
+                assert!(body["instructions"].as_str().unwrap().contains(RUST_WRITER));
+                json!({"source":"fn main() {}"})
+            };
+            Json(json!({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":decision.to_string()}]}]}))
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let api = crate::Api {
+            provider: Provider::Openai,
+            client: reqwest::Client::builder().no_proxy().build()?,
+            url: format!("http://{addr}/v1/responses"),
+            key: None,
+            h3: false,
+            model: "fixture-cloud".into(),
+        };
+        let plan = infer(&api, PLANNER, json!({"slots":[1,2]})).await?;
+        assert_eq!(plan["tasks"], json!(["inspect", null]));
+        assert_eq!(
+            infer(&api, RUST_WRITER, json!({})).await?["source"],
+            "fn main() {}"
+        );
+        server.abort();
+        Ok(())
+    }
+
     #[tokio::test]
     async fn long_remote_logs_preserve_both_diagnostics() -> Result<()> {
         let warning = "warning line\n".repeat(1200);
@@ -1357,10 +1463,7 @@ mod tests {
     #[ignore = "explicit local Ollama smoke test"]
     async fn vibe_local_model() -> Result<()> {
         ensure!(std::env::var_os("CI").is_none(), "Local only");
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let client = selected_api(Provider::Ollama).await?;
         let goal = "Create a Rust phonebook. Project A implements search, project B writes tests.";
         let plan=infer(&client,PLANNER,json!({"goal":goal,"slots":[{"slot":0,"project":"A"},{"slot":1,"project":"B"}],"total":2})).await?;
         let tasks = plan["tasks"].as_array().context("Missing tasks")?;
@@ -1600,10 +1703,7 @@ mod tests {
         let check = "set -e\ntest \"$(bash sum.sh 7 2)\" = 9\necho PASS\n";
         std::fs::write(project.join("verify.sh"), check)?;
         let goal = "Fix the existing Bash addition script so it adds its two integer arguments. Follow project conventions and verify.";
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let client = selected_api(Provider::Ollama).await?;
         let result = worker(&batch, &client, &t, goal, goal).await;
         let state = status(&db, &batch.file, Some(&batch))?;
         let row = &state["rows"][0];
@@ -1625,7 +1725,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "Requires local Ollama, OpenSSH and a sandboxed compiler"]
     async fn numbered_run_live() -> Result<()> {
-        numbered_pair("01: run\n02:run", false).await
+        numbered_pair("01: run\n02:run", None).await
     }
 
     #[tokio::test]
@@ -1633,12 +1733,22 @@ mod tests {
     async fn numbered_rust_examples_live() -> Result<()> {
         numbered_pair(
             "01: write qsort in rust\n02: write binary tree invert in rust",
-            true,
+            Some("run"),
         )
         .await
     }
 
-    async fn numbered_pair(goal: &str, examples: bool) -> Result<()> {
+    #[tokio::test]
+    #[ignore = "Requires local Ollama, OpenSSH and a sandboxed compiler"]
+    async fn grouped_rust_live() -> Result<()> {
+        numbered_pair(
+            "01: bubble sort in rust\n02: hello world in rust",
+            Some("01,02: run"),
+        )
+        .await
+    }
+
+    async fn numbered_pair(goal: &str, rerun_goal: Option<&str>) -> Result<()> {
         ensure!(
             std::env::var_os("CI").is_none()
                 && std::env::var("SUPERCODE_ADVISOR").as_deref() == Ok("off"),
@@ -1687,7 +1797,9 @@ mod tests {
             previews: Default::default(),
             approvals: crate::activity::Activity::web(false),
         };
+        let started = std::time::Instant::now();
         dispatch(&b, targets.clone(), goal.into(), direct).await?;
+        println!("First batch took {:?}", started.elapsed());
         let report = status(&db, &b.file, Some(&b))?;
         let rows = report["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
@@ -1695,7 +1807,7 @@ mod tests {
             let output = row["preview"]["output"].as_str().unwrap_or_default();
             println!("{} {} {}", row["state"], row["preview"]["command"], output);
             assert_eq!(row["state"], "verified");
-            if examples {
+            if rerun_goal.is_some() {
                 assert!(!output.trim().is_empty() && !output.contains("test result:"));
                 assert!(
                     !output.contains("MPSC:") && !output.contains("Quicksort: [-1, 0, 3, 5, 5]")
@@ -1711,7 +1823,7 @@ mod tests {
                 })
             );
         }
-        if examples {
+        if let Some(again) = rerun_goal {
             let replay = Batch {
                 group: "rerun".into(),
                 previews: Default::default(),
@@ -1723,7 +1835,14 @@ mod tests {
                     [&t.id],
                 )?;
             }
-            dispatch(&replay, targets, "run".into(), HashMap::new()).await?;
+            let direct = numbered_tasks(again)?;
+            if again != "run" {
+                assert_eq!(direct.len(), 2);
+                assert!(direct.values().all(|task| task == "run"));
+            }
+            let started = std::time::Instant::now();
+            dispatch(&replay, targets, again.into(), direct).await?;
+            println!("Replay took {:?}", started.elapsed());
             let last = status(&db, &replay.file, Some(&replay))?;
             for row in rows {
                 let rerun = last["rows"]
@@ -1732,8 +1851,18 @@ mod tests {
                     .iter()
                     .find(|r| r["id"] == row["id"])
                     .unwrap();
+                println!(
+                    "Replay {} {} {}",
+                    rerun["id"], rerun["preview"]["command"], rerun["preview"]["output"]
+                );
                 assert_eq!(rerun["state"], "verified");
                 assert_eq!(rerun["step"], 1);
+                if let Some(executable) =
+                    example_launcher(row["preview"]["command"].as_str().unwrap())
+                    && executable.starts_with("./")
+                {
+                    assert_eq!(rerun["preview"]["command"], executable);
+                }
                 assert_eq!(rerun["preview"]["output"], row["preview"]["output"]);
             }
         }
@@ -2037,6 +2166,10 @@ mod tests {
     #[test]
     fn numbered_master_only_routes_named_nodes() -> Result<()> {
         let runs = numbered_tasks("01: run\n02:run")?;
+        assert_eq!(numbered_tasks("01,02: run")?, runs);
+        assert_eq!(numbered_tasks("01， 02：run")?, runs);
+        assert!(numbered_tasks("01,01: run").is_err());
+        assert!(numbered_tasks("01,65: run").is_err());
         assert_eq!(runs.len(), 2);
         assert!(run_only(&runs[&1]) && run_only(&runs[&2]));
         let all = (1..=64)
@@ -2303,7 +2436,7 @@ fn quick_files(index: usize, source: &str) -> String {
     .collect::<Vec<_>>()
     .join(" && ")
 }
-async fn quick_worker(b: &Batch, c: &reqwest::Client, t: &Target, index: usize) -> Result<()> {
+async fn quick_worker(b: &Batch, c: &crate::Api, t: &Target, index: usize) -> Result<()> {
     let task = EXAMPLES[index].0;
     b.assign(&t.id, task)?;
     let mut feedback = String::new();
@@ -2360,7 +2493,8 @@ async fn quick_worker(b: &Batch, c: &reqwest::Client, t: &Target, index: usize) 
                     let code=raw.strip_prefix("```rust").unwrap_or(raw).trim_end_matches("```").trim();
                     if !code.is_empty() && code.len()<12000 && !code.contains('\0') {source=code.to_owned();}
                 }
-                Err(err)=>t.channel.transcript(&format!("Local model failed: {err}")),
+                Err(err) if c.provider != Provider::Ollama => return Err(err),
+                Err(err)=>t.channel.transcript(&format!("Model failed: {err}")),
             }
             if source.is_empty() || crate::safety::check(&quick_files(index, &source)).is_err() {
                 feedback = "Return valid, safe Rust source".into();

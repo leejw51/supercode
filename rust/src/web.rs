@@ -365,7 +365,14 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
         "vibe-approve" | "vibe-status" | "vibe-start" | "vibe-stop" | "vibe-clear"
     ) {
         let owner = app.auth.lock().unwrap().workspace();
-        return respond(owner.and_then(|w| crate::vibe::handle(w.context("no owner")?, &v)));
+        let provider = if action == "vibe-start" {
+            Some(app.agent.lock().await.provider)
+        } else {
+            None
+        };
+        return respond(owner.and_then(|w| {
+            crate::vibe::handle_with_provider(w.context("no owner")?, &v, provider)
+        }));
     }
     if action == "disconnect" {
         if let Some(id) = v["id"].as_str() {

@@ -740,6 +740,12 @@ header {
   font: 800 17px/1 var(--ui, system-ui);
   letter-spacing: 0.095em;
 }
+#status {
+  max-width: 36vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .pill {
   padding: 4px 11px;
   border: 1px solid #28403d;
@@ -1294,8 +1300,22 @@ nav .active,
     width: 29px;
     height: 32px;
   }
-  header .pill {
-    display: none;
+  header {
+    position: relative;
+  }
+  header .brand {
+    margin-bottom: 14px;
+  }
+  header #status {
+    display: block;
+    position: absolute;
+    bottom: 3px;
+    left: 10px;
+    max-width: 39vw;
+    font-size: 9px;
+    padding: 0;
+    background: none;
+    border: none;
   }
   .brand {
     font-size: 13px;
@@ -2807,12 +2827,14 @@ body,
   background: #090f16;
 }
 #vibe .vsDisplay .vsScreen {
+  padding-left: 10px;
   position: absolute;
   inset: 0;
   height: 100%;
 }
 .vsDisplay .vsTerminal {
-  inset: 5px;
+  inset: 5px 5px 5px 10px;
+  overflow: visible;
 }
 #vibeHistory {
   flex: 1.7;

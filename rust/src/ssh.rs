@@ -426,6 +426,12 @@ async fn run(
                     let _=job.reply.send(false);
                     continue;
                 }
+                // An idle prompt already in this GUID folder needs no PTY input.
+                // Echoing another long cd can scroll the actual run result away.
+                if let Some(home) = &folders.prompt_home && last_folder == format!("{home}{suffix}") {
+                    let _=job.reply.send(true);
+                    continue;
+                }
                 folders.prompt_home=None;
                 let command=format!("builtin cd -P -- \"$HOME{}\"\r",job.path);
                 input.try_send(bytes::Bytes::from(command))?;

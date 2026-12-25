@@ -896,7 +896,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     const chosen = notice.value
     const targets = available().filter((t) => !chosen || t.id === chosen)
     const draft = goal.value.trim() || 'run'
-    const numbered = /^\s*(?:node|노드)?\s*\d+\s*[:：]/im.test(draft)
+    const numbered = /^\s*(?:node|노드)?\s*\d+(?:\s*[,，]\s*\d+)*\s*[:：]/im.test(draft)
     const text =
       chosen && targets.length && !numbered
         ? String(targets[0].slot).padStart(2, '0') + ': ' + draft
