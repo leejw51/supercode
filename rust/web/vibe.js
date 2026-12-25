@@ -340,7 +340,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           : 'Offline'
     status.textContent = inline === card ? (korean() ? '입력 중' : 'Typing') : state
     button.dataset.state = state
-    if (!card.task) card.activity.textContent = t.cwd || 'Manual SSH'
+    if (!card.task && !['waiting', 'blocked'].includes(button.dataset.phase)) card.activity.textContent = t.cwd || 'Manual SSH'
     if (!term || t.prompt || !t.ws) {
       unmount(card)
       screen.style.visibility = ''
@@ -1203,6 +1203,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           c.button.title = guid(c.t.id)
         }
       }
+      const phases = new Map(data.rows.map(row => [row.slot, row.state]))
       for (const row of data.rows) {
         const c = cards.get(row.id)
         if (!c) continue
@@ -1246,12 +1247,19 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
                 : row.state) +
             ' · ' +
             (c.task || row.step)
-          if (row.state === 'waiting' || row.state === 'blocked') {
-            const parents = row.prerequisites.map(n => String(n).padStart(2, '0')).join(', ')
-            const label = row.state === 'waiting' ? 'Waiting on' : 'Blocked by'
-            c.activity.textContent = (korean() ? phaseNames[row.state] : label) + ' · ' + parents
-          }
           c.button.dataset.phase = row.state
+        }
+        // A parent can finish without changing this worker's sequence number.
+        if (row.state === 'waiting' || row.state === 'blocked') {
+          const parents = row.prerequisites
+            .filter(n => row.state === 'waiting'
+              ? phases.get(n) !== 'verified'
+              : ['failed', 'blocked', 'interrupted'].includes(phases.get(n)))
+            .map(n => String(n).padStart(2, '0'))
+            .join(', ')
+          const label = row.state === 'waiting' ? 'Waiting on' : 'Blocked by'
+          const text = (korean() ? phaseNames[row.state] : label) + (parents ? ' · ' + parents : '')
+          if (c.activity.textContent !== text) c.activity.textContent = text
         }
       }
     } catch (e) {
