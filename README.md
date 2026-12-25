@@ -182,7 +182,7 @@ Each account has one `vibeshell/queue.sqlite` under its workspace. The database 
 
 In Setup, additional folder access requires confirmation by default. An agent can request one Bash invocation with read/write access to one extra project directory. Check the folder, command and node before allowing it. If you turn off confirmation, only a folder explicitly named in the request can be approved automatically. Regular sandboxed commands do not gain persistent access.
 
-System instructions prohibit disclosing secrets. Before submitting text to Ollama or a cloud model, Supercode checks for common credentials, key formats and recovery phrases locally. A match blocks the request. This check can miss disguised secrets or text inside images and can also flag ordinary hashes. Keep secrets out of task inputs, logs and screenshots.
+System instructions prohibit disclosing secrets. Before submitting text to Ollama or a cloud model, Supercode checks for configured credential values and possible recovery phrases locally. A match blocks the request. Generic credential pattern checks are disabled for model inputs. Unconfigured keys, passwords, disguised secrets and text in images may reach the model. Keep secrets out of task inputs, logs and screenshots.
 
 **History and privacy**
 

@@ -11,7 +11,7 @@ static WORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         .collect()
 });
 
-fn suspicious(text: &str) -> bool {
+fn suspicious_command(text: &str) -> bool {
     if text.len() < 8 {
         return false;
     }
@@ -93,6 +93,11 @@ fn suspicious(text: &str) -> bool {
             }
         }
     }
+    false
+}
+
+fn recovery_phrase(text: &str) -> bool {
+    let lower = text.to_lowercase();
     // No checksum requirement: incomplete or mistyped recovery phrases are sensitive too.
     let cleaned = lower
         .replace("\\n", " ")
@@ -122,6 +127,14 @@ fn suspicious(text: &str) -> bool {
 }
 
 pub fn check(body: &Value, key: Option<&str>) -> Result<()> {
+    check_values(body, key, false)
+}
+
+pub fn check_command(body: &Value) -> Result<()> {
+    check_values(body, None, true)
+}
+
+fn check_values(body: &Value, key: Option<&str>, command: bool) -> Result<()> {
     let settings = crate::settings::read().unwrap_or_default();
     let mut credentials = Vec::new();
     for name in crate::provider::ALL
@@ -153,7 +166,7 @@ pub fn check(body: &Value, key: Option<&str>) -> Result<()> {
                         .collect::<Vec<_>>()
                         .join(" ");
                     ensure!(
-                        !suspicious(&joined),
+                        !recovery_phrase(&joined),
                         "AI request blocked locally: possible recovery phrase"
                     );
                 }
@@ -162,8 +175,16 @@ pub fn check(body: &Value, key: Option<&str>) -> Result<()> {
             Value::Object(obj) => stack.extend(obj.values()),
             Value::String(text) => {
                 ensure!(
-                    !credentials.iter().any(|k| text.contains(k)) && !suspicious(text),
-                    "AI request blocked locally: possible sensitive credentials. Remove sensitive material or start a clean session."
+                    !credentials.iter().any(|k| text.contains(k)),
+                    "AI request blocked locally: configured credential in input"
+                );
+                ensure!(
+                    !recovery_phrase(text),
+                    "AI request blocked locally: possible recovery phrase"
+                );
+                ensure!(
+                    !command || !suspicious_command(text),
+                    "Sensitive material in folder access request"
                 );
             }
             _ => {}
@@ -181,20 +202,15 @@ mod tests {
         for lang in bip39::Language::ALL {
             assert!(check(&json!(&lang.word_list()[..12]), None).is_err());
             let words = lang.word_list()[..12].join(" ");
-            assert!(suspicious(&words), "{lang:?}");
+            assert!(check(&json!(words), None).is_err(), "{lang:?}");
         }
         for sample in [
             "a".repeat(64),
             format!("sk-{}", "z".repeat(30)),
             format!("-----BEGIN {}-----", "OPENSSH PRIVATE KEY"),
             format!("API_KEY={}", "x".repeat(16)),
-            "example-test-value".into(),
         ] {
-            let err = check(
-                &json!({"messages":[{"content":sample}]}),
-                Some("example-test-value"),
-            )
-            .unwrap_err();
+            let err = check_command(&json!({"messages":[{"content":sample}]})).unwrap_err();
             assert!(!err.to_string().contains(&sample));
         }
         assert!(
@@ -205,6 +221,15 @@ mod tests {
             .is_ok()
         );
     }
+    #[test]
+    fn ordinary_hashes_and_code_are_allowed_in_model_context() {
+        for size in [64, 128] {
+            let body = json!({"output":format!("checksum {}\nlet password = read_input();", "f".repeat(size))});
+            assert!(check(&body, None).is_ok());
+            assert!(check_command(&body).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn blocks_before_dispatch() {
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -212,13 +237,13 @@ mod tests {
         for provider in [crate::Provider::Ollama, crate::Provider::Openai] {
             let api = crate::Api {
                 client: reqwest::Client::new(),
-                key: None,
+                key: Some("example-test-value".into()),
                 provider,
                 model: "mock".into(),
                 url: format!("http://{}", socket.local_addr().unwrap()),
                 h3: false,
             };
-            let body = json!({"instructions":"task","input":[{"role":"user","content":"verify"},{"type":"function_call_output","output":"f".repeat(64)}]});
+            let body = json!({"instructions":"task","input":[{"role":"user","content":"verify"},{"type":"function_call_output","output":"example-test-value"}]});
             assert!(
                 api.complete(body)
                     .await

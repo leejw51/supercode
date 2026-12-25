@@ -53,7 +53,7 @@ pub(crate) fn parse(command: &str) -> Result<Option<Request>> {
         "Invalid scoped command"
     );
     crate::safety::check(&req.command)?;
-    crate::privacy::check(&serde_json::json!([path, req.command]), None)?;
+    crate::privacy::check_command(&serde_json::json!([path, req.command]))?;
     Ok(Some(req))
 }
 
