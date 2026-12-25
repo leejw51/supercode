@@ -1048,9 +1048,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       )
       if (group.length !== 4)
         throw Error('Quick Start needs four SSH sessions. Use Test 2×2 for one server.')
-      const checked = await Promise.all(group.map((t) => defaultFolder(t, true)))
-      if (!current() || checked.includes(false))
-        throw Error('Check SSH folders before Quick Start.')
+      if (!current()) return
       await startBatch({ goal, quick: true, targets: group.map((t) => ({ id: t.id })) })
       group.forEach(launch)
       await poll()
@@ -1092,7 +1090,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     reviewing: '검증 중',
     verified: '검증 완료',
     interrupted: '중단됨',
-    'review required': '검토 필요',
+    failed: '실행 실패',
     'planning failed': '계획 실패',
   }
   const strip = $('workerStrip')
@@ -1214,7 +1212,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         }
         if (
           c.t.manualBatch === data.batch ||
-          ['interrupted', 'review required', 'planning failed'].includes(row.state)
+          ['interrupted', 'failed', 'planning failed'].includes(row.state)
         ) {
           c.rain?.remove()
           c.preview = null

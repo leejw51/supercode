@@ -2611,7 +2611,7 @@ body,
 #vibe .vsNode[data-phase='executing'] {
   border-color: #87b4ff;
 }
-#vibe .vsNode:is([data-phase='interrupted'], [data-phase='review required']) {
+#vibe .vsNode:is([data-phase='interrupted'], [data-phase='failed']) {
   border-color: #ff9076;
 }
 #vibe .vibeBar {
@@ -3108,7 +3108,7 @@ body,
   #workerStrip
   .workerChip:is(
     [data-phase='interrupted'],
-    [data-phase='review required'],
+    [data-phase='failed'],
     [data-phase='planning failed']
   ) {
   color: #ffbeaa;
@@ -3137,7 +3137,7 @@ body,
 }
 .workerChip:is(
     [data-phase='interrupted'],
-    [data-phase='review required'],
+    [data-phase='failed'],
     [data-phase='planning failed']
   )::before {
   content: '! ';

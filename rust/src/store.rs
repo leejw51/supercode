@@ -155,7 +155,12 @@ impl Session {
 
     pub fn save(&mut self, start: usize) -> Result<()> {
         let mut lines = Vec::new();
-        let tx = self.library.db.transaction()?;
+        // Indexing an event can read before writing. Reserve the writer now
+        // so concurrent SSH sessions wait instead of upgrading read locks.
+        let tx = self
+            .library
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for item in &self.items[start..] {
             let time = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)?

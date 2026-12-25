@@ -142,12 +142,8 @@ struct Screen {
     archive: crate::scrollback::Archive,
     prompt: Option<Message>,
 }
-struct Project {
-    path: String,
-    reply: tokio::sync::oneshot::Sender<bool>,
-}
 struct Room {
-    project: mpsc::Sender<Project>,
+    project: mpsc::Sender<()>,
     input: mpsc::Sender<Message>,
     output: broadcast::Sender<Message>,
     screen: Mutex<Screen>,
@@ -332,7 +328,7 @@ async fn run(
     dest: Value,
     room: &Room,
     mut incoming: mpsc::Receiver<Message>,
-    mut projects: mpsc::Receiver<Project>,
+    mut projects: mpsc::Receiver<()>,
     owner: crate::workspace::Workspace,
 ) -> Result<()> {
     #[cfg(unix)]
@@ -375,7 +371,6 @@ async fn run(
         )?);
     }
     let mut folders = FolderSignals::default();
-    let mut entering: Option<Project> = None;
     let mut home_request: Option<u64> = None;
     let suffix = format!(
         "/.supercode/user/{}/vibeshell/{}",
@@ -418,24 +413,18 @@ async fn run(
         tokio::select! {
             _=crate::STOP.cancelled()=>break,
             _=room.stop.cancelled()=>break,
-            Some(job)=projects.recv()=>{
-                if job.reply.is_closed() {continue}
-                if dest["admin"]==true || pending.is_some() || admin_pending.is_some() || home_request.is_some()
-                    || folders.prompt_home.is_none() || !crate::vibe::approved(&job.path)
-                    || job.path != suffix {
-                    let _=job.reply.send(false);
-                    continue;
+            Some(())=projects.recv()=>{
+                // Mirror the worker's folder only at an idle, authenticated prompt.
+                // Worker execution never waits for or writes to an active input line.
+                if let Some(home) = &folders.prompt_home
+                    && dest["admin"] != true && pending.is_none() && admin_pending.is_none()
+                    && home_request.is_none() && crate::vibe::approved(&suffix)
+                    && last_folder != format!("{home}{suffix}") {
+                    let command=format!("builtin cd -P -- \"$HOME{suffix}\"\r");
+                    if input.try_send(bytes::Bytes::from(command)).is_ok() {
+                        folders.prompt_home=None;
+                    }
                 }
-                // An idle prompt already in this GUID folder needs no PTY input.
-                // Echoing another long cd can scroll the actual run result away.
-                if let Some(home) = &folders.prompt_home && last_folder == format!("{home}{suffix}") {
-                    let _=job.reply.send(true);
-                    continue;
-                }
-                folders.prompt_home=None;
-                let command=format!("builtin cd -P -- \"$HOME{}\"\r",job.path);
-                input.try_send(bytes::Bytes::from(command))?;
-                entering=Some(job);
             },
             _=expiry.tick(),if deadline.is_some()=>{
                 if deadline.is_some_and(|at|tokio::time::Instant::now()>=at){
@@ -468,9 +457,6 @@ async fn run(
                         let id=dest["id"].as_str().context("session id")?;
                         if owner.set_ssh_folder(id,&path).is_ok(){last_folder=path;}
                     }
-                }
-                if let Some(home) = &folders.prompt_home && let Some(job) = entering.take() {
-                    let _=job.reply.send(last_folder == format!("{home}{}",job.path));
                 }
                 if let Some(home) = &folders.prompt_home && let Some(request) = home_request.take() {
                     room.home_result(request, last_folder == format!("{home}{suffix}"));
@@ -605,24 +591,10 @@ impl Channel {
             ));
         }
     }
-    pub async fn enter_project(&self, path: &str) -> Result<()> {
-        #[cfg(test)]
-        if self.path.is_dir() || self.path.ends_with("transport.sock") {
-            return Ok(());
+    pub fn sync_idle_folder(&self) {
+        if let Some(room) = self.room.upgrade() {
+            let _ = room.project.try_send(());
         }
-        let room = self.room.upgrade().context("Terminal disconnected")?;
-        let (reply, rx) = tokio::sync::oneshot::channel();
-        room.project
-            .try_send(Project {
-                path: path.to_owned(),
-                reply,
-            })
-            .map_err(|_| anyhow::anyhow!("Terminal busy"))?;
-        ensure!(
-            timeout(Duration::from_secs(10), rx).await??,
-            "Return to an idle shell to change folder"
-        );
-        Ok(())
     }
 
     #[cfg(test)]

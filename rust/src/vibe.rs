@@ -88,8 +88,10 @@ fn status(db: &Connection, file: &std::path::Path, batch: Option<&Batch>) -> Res
     let mut query = db.prepare("SELECT terminal,state,step,seq FROM jobs WHERE batch=?1")?;
     let rows = query.query_map([&group], |r| {
         let id: String = r.get(0)?;
+        let state:String=r.get(1)?;
+        let state=if state=="review required" {"failed"} else {&state};
         let preview = current.and_then(|b| b.previews.lock().unwrap().get(&id).cloned());
-        Ok(json!({"id":id,"state":r.get::<_,String>(1)?,"step":r.get::<_,i64>(2)?,"seq":r.get::<_,i64>(3)?,"preview":preview}))
+        Ok(json!({"id":id,"state":state,"step":r.get::<_,i64>(2)?,"seq":r.get::<_,i64>(3)?,"preview":preview}))
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let participating = rows.iter().filter(|r| r["state"] != "idle").count();
     let done = rows.iter().filter(|r| r["state"] == "verified").count();
@@ -97,8 +99,10 @@ fn status(db: &Connection, file: &std::path::Path, batch: Option<&Batch>) -> Res
         "Working"
     } else if done == participating && participating > 0 {
         "Complete"
+    } else if rows.iter().any(|r| r["state"] == "interrupted") {
+        "Stopped"
     } else {
-        "Review required"
+        "Failed"
     };
     Ok(
         json!({"batch":group,"running":batch.is_some(),"summary":format!("{action} · {done}/{} verified",participating),"rows":rows}),
@@ -957,8 +961,8 @@ async fn dispatch_selected(
                 _=cancel.cancelled()=>"interrupted",
                 _=b.stop.cancelled()=>"interrupted",
                 result=run=>match result {Ok(())=>return,Err(err)=>{
-                    target.channel.transcript(&format!("Review required · {err}\nProject: ~{}",target.cwd));
-                    "review required"
+                    target.channel.transcript(&format!("{:02}> {err}",target.slot));
+                    "failed"
                 }}
             };
             let _ = b.mark(&target.id, state, 0);
@@ -1215,7 +1219,7 @@ async fn worker(
         };
         (Some(profile), None)
     };
-    t.channel.enter_project(&t.cwd).await?;
+    t.channel.sync_idle_folder();
     let mut shell = RemoteShell {
         batch: b,
         target: t,
@@ -1413,6 +1417,57 @@ mod tests {
             "existing"
         );
         assert!(db.prepare("SELECT * FROM jobs").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_node_history_and_verification() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("queue.sqlite");
+        let db = open(&file)?;
+        let batch = Batch {
+            file,
+            group: "parallel".into(),
+            workers: Default::default(),
+            stop: Default::default(),
+            advisor: Default::default(),
+            previews: Default::default(),
+            approvals: crate::activity::Activity::web(false),
+        };
+        let gate = Arc::new(std::sync::Barrier::new(8));
+        let mut threads = vec![];
+        for n in 1..=8 {
+            let id = format!("{n:032x}");
+            db.execute(
+                "INSERT INTO jobs(batch,terminal,state) VALUES('parallel',?,'queued')",
+                [&id],
+            )?;
+            let b = batch.clone();
+            let gate = gate.clone();
+            threads.push(std::thread::spawn(move || -> Result<()> {
+                gate.wait();
+                let mut archive = crate::scrollback::Archive::new(&b.file, &id)?;
+                b.assign(&id, "run")?;
+                let mut session = node_session(b.file.parent().unwrap(), &id)?;
+                let (journal, _) = crate::journal::Journal::open(&session, false)?;
+                for step in 0..6 {
+                    b.mark(&id, "executing", step)?;
+                    session.items.push(json!({"role":"user","content":"run"}));
+                    session.save(step as usize).context("save node history")?;
+                    journal.append("result", json!({"step":step}))?;
+                    archive.append(b"exit 0\n")?;
+                }
+                journal.finish("done")?;
+                b.verified(&id, 6, "other")
+            }));
+        }
+        for t in threads {
+            t.join().unwrap()?;
+        }
+        assert_eq!(
+            status(&db, &batch.file, None)?["summary"],
+            "Complete · 8/8 verified"
+        );
         Ok(())
     }
 
@@ -2443,7 +2498,7 @@ async fn quick_worker(b: &Batch, c: &crate::Api, t: &Target, index: usize) -> Re
     let mut previous = String::new();
     let scaffold = quick_files(index, REFERENCE[index]);
     b.mark(&t.id, "executing", 0)?;
-    t.channel.enter_project(&t.cwd).await?;
+    t.channel.sync_idle_folder();
     // Never apply the demo scaffold over files that are already in use.
     let inspect = "for f in Makefile makefile GNUmakefile main.rs checks.rs solution.rs demo checks Cargo.toml src; do if [ -e \"$f\" ] || [ -L \"$f\" ]; then echo existing; break; fi; done";
     let (status, files) = timeout(Duration::from_secs(30), probe_project(t, inspect)).await??;

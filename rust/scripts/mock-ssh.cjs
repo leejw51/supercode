@@ -148,6 +148,11 @@ const server = new Server(
             channel.setEncoding('utf8')
             channel.on('data', (text) => {
               input += text
+              if (input.endsWith('ffffff')) channel.write('pending-input')
+              if (input.endsWith('ffffff-kept\r')) {
+                channel.write('input-preserved\r\n\x1b]1337;SupercodePrompt=/mock-root\x07')
+                input = ''
+              }
               const project = input.match(
                 /"\$HOME(\/\.supercode\/user\/[^/]+\/vibeshell\/([a-f0-9]{32}))"\r$/,
               )
