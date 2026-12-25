@@ -74,7 +74,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
   function save() {
     clearTimeout(saveTimer)
     if (page.hidden && !focusId) return pending
-    const c = page.hidden ? camera : { width, height, scale, pan }
+    // Fit is a mode, not a fixed camera. Recompute it after login or a resize.
+    const c = page.hidden ? camera : autoFit ? null : { width, height, scale, pan }
     const layout = {
       order: visibleOrder(),
       group,
@@ -99,6 +100,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     group = s.group
     restored = tabs.get(s.selected)
     focusId = s.focused || null
+    camera = null
     if (s.camera) {
       const [w, h, z, x, y] = s.camera
       camera = { width: w, height: h, scale: z, pan: new Vector2(x, y) }
@@ -130,7 +132,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     const m = matrix.elements
     world.style.transform = 'matrix(' + [m[0], m[1], m[3], m[4], m[6], m[7]].join(',') + ')'
     $('vibeScale').textContent = Math.round(z * 100) + '%'
-    view.style.backgroundPosition = x + 'px ' + y + 'px'
+    view.style.backgroundPosition = x + 'px ' + y + 'px, center'
     if (!page.hidden) schedule()
   }
   let autoFit = true
@@ -641,6 +643,16 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     updateMaster()
     for (const c of cards.values()) paint(c)
   }
+  function restoreCamera() {
+    if (!view.clientWidth || !view.clientHeight) return
+    if (camera && camera.width === width && camera.height === height) {
+      autoFit = false
+      scale = camera.scale
+      pan.copy(camera.pan)
+      draw()
+    }
+    camera = null
+  }
   function show(t) {
     const focused = tabs.get(focusId)
     focusId = null
@@ -651,12 +663,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     page.hidden = false
     visibleTabs().forEach(autoConnect)
     layout()
-    if (camera && camera.width === width && camera.height === height) {
-      autoFit = false
-      scale = camera.scale
-      pan.copy(camera.pan)
-      draw()
-    }
+    // Navigation can mount the SSH page before Leptos reveals its parent.
+    restoreCamera()
     size = view.clientWidth + 'x' + view.clientHeight
     view.focus()
     clearInterval(timer)
@@ -672,7 +680,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     frameNode()
     release()
     if (!page.hidden) {
-      camera = { width, height, scale, pan: pan.clone() }
+      camera = autoFit ? null : { width, height, scale, pan: pan.clone() }
       if (saveTimer) save()
     }
     epoch++
@@ -682,6 +690,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     points.clear()
     for (const card of cards.values()) unmount(card)
     cards.clear()
+    updateStrip([])
     world.replaceChildren()
 
     pick.close()
@@ -696,6 +705,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         layout()
         poll()
       } else fit()
+      restoreCamera()
     }
     if (!page.hidden) size = next
   }).observe(view)
@@ -756,6 +766,10 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       : ko
         ? '목표를 입력하면 AI가 나눠서 작업해요.\n직접 지정하려면 줄마다 입력하세요.\n01: 서버 구현\n02: 화면 구현'
         : 'Describe a goal for AI to divide, or assign by number:\n01: Build the API\n02: Build the UI'
+    if (!n && !chosen)
+      goal.placeholder = ko
+        ? '먼저 세션 추가를 눌러 SSH에 연결하세요.\n그다음 여기에 목표를 입력하세요.'
+        : 'Add an SSH session to connect a computer. Then describe your goal here.'
     run.textContent = ko ? '실행 ↑' : 'Run ↑'
     run.title = ko
       ? '빈 입력 또는 run은 AI가 각 프로젝트에 맞는 실행 방법을 선택합니다'
@@ -765,7 +779,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
   // Keep the textarea stationary throughout native focus, selection and IME input.
   masterZoom.onclick = () => frameNode(master)
   document.addEventListener('click', (e) => {
-    if (master.contains(e.target)) return
+    if (master.contains(e.target) || $('workerStrip').contains(e.target)) return
     if (framed && !framed.contains(e.target) && !inline?.host.contains(e.target)) frameNode()
   })
   master.onkeydown = (e) => {
@@ -979,6 +993,49 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     }
   }
   $('vibeStop').onclick = () => api('vibe-stop').then(poll).catch(warn)
+  // Jump to a worker without taking over its keyboard or interrupting replay.
+  const phaseNames = {
+    queued: '대기 중',
+    thinking: '계획 중',
+    executing: '실행 중',
+    reviewing: '검증 중',
+    verified: '검증 완료',
+    interrupted: '중단됨',
+    'review required': '검토 필요',
+    'planning failed': '계획 실패',
+  }
+  const strip = $('workerStrip')
+  function updateStrip(rows) {
+    const states = new Map(rows.filter((r) => r.state !== 'idle').map((r) => [r.id, r.state]))
+    let index = 0,
+      slot = 0
+    for (const [id, card] of cards) {
+      slot++
+      const state = states.get(id)
+      if (!state) continue
+      let chip = strip.children[index++]
+      if (!chip) {
+        chip = node('button', 'workerChip')
+        strip.append(chip)
+        if (states.size <= 8) window.slideIn?.(chip)
+      }
+      const number = String(slot).padStart(2, '0')
+      if (chip.textContent !== number) chip.textContent = number
+      if (chip.dataset.phase !== state) chip.dataset.phase = state
+      const label =
+        (korean() ? '노드 ' : 'Node ') +
+        number +
+        ' · ' +
+        (korean() ? phaseNames[state] || state : state)
+      if (chip.title !== label) {
+        chip.title = label
+        chip.setAttribute('aria-label', label)
+      }
+      chip.onclick = () => frameNode(framed === card.button ? null : card.button)
+    }
+    while (strip.children.length > index) strip.lastChild.remove()
+    strip.hidden = !index
+  }
   async function poll() {
     clearTimeout(frame)
     const ticket = ++epoch
@@ -997,6 +1054,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         }
         $('vibeStatus').textContent = korean() ? '기록을 지웠습니다' : 'History cleared'
       }
+      updateStrip(data.rows)
       $('vibeClear').disabled = busy || data.running
       if (data.history?.length) {
         const follow = history.scrollHeight - history.clientHeight - history.scrollTop < 10
@@ -1060,7 +1118,10 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         if (row.seq !== c.seq) {
           c.seq = row.seq
           c.activity.textContent =
-            (row.state === 'verified' ? '✓ ' : '') + row.state + ' · ' + (c.task || row.step)
+            (row.state === 'verified' ? '✓ ' : '') +
+            (korean() ? phaseNames[row.state] || row.state : row.state) +
+            ' · ' +
+            (c.task || row.step)
           c.button.dataset.phase = row.state
         }
       }

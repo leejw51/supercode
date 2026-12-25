@@ -141,6 +141,12 @@ pub fn handle(owner: Workspace, v: &Value) -> Result<Value> {
     match v["action"].as_str() {
         Some("vibe-status") => {
             let mut result = status(&db, &file, runs.get(&file))?;
+            if v["summaryOnly"] == true {
+                return Ok(
+                    json!({"running": result["running"], "summary": result["summary"],
+                    "hasBatch": !result["batch"].is_null()}),
+                );
+            }
             if let Some(offset) = v["since"].as_i64() {
                 let version: i64 =
                     db.query_row("SELECT version FROM scrollback_epoch", [], |row| row.get(0))?;

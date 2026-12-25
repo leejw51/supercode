@@ -92,6 +92,32 @@ function watchUsage() {
   const version = ++usageVersion
   const count = (n) => (n == null ? '—' : n.toLocaleString())
   const render = (id, u, fallback) => {
+    if (document.documentElement.lang === 'ko') {
+      $(id + 'Tokens').textContent = !u
+        ? {
+            'Loading token usage…': '사용량을 불러오는 중…',
+            'No token usage reported': '기록된 사용량 없음',
+            'Token usage unavailable': '사용량을 불러올 수 없습니다',
+          }[fallback]
+        : u.partial && !u.tokens
+          ? '토큰 수 확인 불가'
+          : count(u.tokens) + (u.partial ? ' 토큰 (일부 집계)' : ' 토큰')
+      $(id + 'Breakdown').textContent = u
+        ? '입력 ' +
+          count(u.input) +
+          ' · 출력 ' +
+          count(u.output) +
+          ' · API 호출 ' +
+          count(u.calls) +
+          '회'
+        : ''
+      $(id + 'Cost').textContent = !u
+        ? ''
+        : u.cost
+          ? (u.partialCost ? '일부 추정 비용 · ' : '추정 비용 · ') + u.cost
+          : '비용 확인 불가'
+      return
+    }
     $(id + 'Tokens').textContent = !u
       ? fallback
       : u.partial && !u.tokens
@@ -112,17 +138,37 @@ function watchUsage() {
         : 'Cost unavailable'
   }
   const show = (data, fallback) => {
+    const total = data?.local?.tokens + data?.cloud?.tokens
+    for (const id of ['local', 'cloud']) {
+      const ring = $(id + 'Share')
+      ring.hidden = !total || !!data.local.partial || !!data.cloud.partial
+      if (ring.hidden) continue
+      const fraction = data[id].tokens / total
+      ring.style.setProperty('--share', fraction * 360 + 'deg')
+      const local = Math.round((data.local.tokens * 100) / total)
+      ring.textContent = (id === 'local' ? local : 100 - local) + '%'
+      ring.title =
+        document.documentElement.lang === 'ko'
+          ? '분류된 폴더 토큰 중 비율'
+          : 'Share of classified tokens in this folder'
+      ring.setAttribute('aria-label', ring.title + ' · ' + ring.textContent)
+    }
     for (const id of ['local', 'cloud', 'task']) render(id, data?.[id], fallback)
     const old = data?.unknown
     $('usageUnknown').textContent = old?.calls
-      ? 'Unclassified history · ' +
-        count(old.calls) +
-        ' calls · ' +
-        count(old.tokens) +
-        ' reported tokens'
+      ? document.documentElement.lang === 'ko'
+        ? '미분류 기록 · ' + count(old.calls) + '회 · ' + count(old.tokens) + ' 토큰'
+        : 'Unclassified history · ' +
+          count(old.calls) +
+          ' calls · ' +
+          count(old.tokens) +
+          ' reported tokens'
       : ''
   }
   show(null, 'Loading token usage…')
+  const summary = $('batchSummary')
+  summary.hidden = true
+  let pending = false
   const update = async () => {
     if (version !== usageVersion || $('dashboard').hidden || $('desk').hidden) return
     const session = activeSession
@@ -130,6 +176,22 @@ function watchUsage() {
     const current = () =>
       version === usageVersion && session === activeSession && provider === activeProvider
     try {
+      if (!pending && !document.hidden) {
+        pending = true
+        api('vibe-status', { summaryOnly: true })
+          .then((batch) => {
+            if (!current()) return
+            summary.hidden = !batch.hasBatch
+            summary.textContent = batch.summary
+            summary.dataset.running = String(batch.running)
+          })
+          .catch(() => {
+            if (current()) summary.hidden = true
+          })
+          .finally(() => {
+            pending = false
+          })
+      }
       const u = await api('task-usage', { session, provider })
       if (!current()) return
       show(u, 'No token usage reported')
@@ -262,6 +324,7 @@ async function inspect(id, provider) {
   }
   $('inspect').showModal()
 }
+bind('dashboardShell', () => $('vibeShell').click())
 bind('overview', dashboard)
 bind('reloadStats', dashboard)
 bind('records', () => browse())

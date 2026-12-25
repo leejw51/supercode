@@ -306,27 +306,26 @@ fn Dashboard() -> impl IntoView {
     view! {
         <section id="dashboard" class="page" hidden=move || !selected("overview")>
             <div class="skyline">
-                <div class="eyebrow">
-                    "PROJECT ACTIVITY"
-                </div>
+                <canvas id="flux" aria-hidden="true"></canvas>
+                <div class="eyebrow">"PROJECT ACTIVITY"</div>
+                <h1>"Dashboard"</h1>
                 <div class="row">
-                    <h1>
-                        "Dashboard"
-                    </h1>
-                    <button id="reloadStats">
-                        "Refresh"
-                    </button>
+                    <button id="dashboardShell">"Vibe Shell ↗"</button>
+                    <button id="reloadStats">"Refresh"</button>
+                    <span id="batchSummary" hidden=true></span>
                 </div>
             </div>
             <div class="aiUsage">
                 <section class="panel">
                     <div class="eyebrow">"Local AI · Current folder"</div>
+                    <span class="usageRing" id="localShare" hidden=true></span>
                     <strong id="localTokens">"…"</strong>
                     <div id="localBreakdown"></div>
                     <div id="localCost"></div>
                 </section>
                 <section class="panel">
                     <div class="eyebrow">"Cloud AI · Current folder"</div>
+                    <span class="usageRing" id="cloudShare" hidden=true></span>
                     <strong id="cloudTokens">"…"</strong>
                     <div id="cloudBreakdown"></div>
                     <div id="cloudCost"></div>
@@ -757,6 +756,7 @@ fn Ssh() -> impl IntoView {
                 </div>
                 <div class="vibeBar">
                     <span id="vibeStatus" role="status"></span>
+                    <div id="workerStrip" hidden=true></div>
                     <button id="vibeMinus" aria-label="Zoom out">"−"</button>
                     <output id="vibeScale"></output>
                     <button id="vibePlus" aria-label="Zoom in">"＋"</button>

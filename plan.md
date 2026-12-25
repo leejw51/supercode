@@ -37,6 +37,10 @@ The first implementation extends manual SSH. A local Ollama planner assigns one 
 
 ### Core experience — watch the work unfold
 
+The dashboard combines current-folder usage, the selected task and a summary of the latest Vibe Shell batch. Keep terminal content out of the dashboard status response. Show proportions only when both classified token counts are complete. Link back to the SSH grid, where numbered controls frame individual workers without taking keyboard control.
+
+Keep GPU rendering optional. Use the local artwork when WebGL is unavailable, stop drawing idle scenes and honor reduced motion. Check compact screens, keyboard navigation, both themes and long translated labels before release.
+
 One prompt starts a live coding and debugging session. Each worker takes a step, reads the actual result and chooses its next action. Keep the session open across edits, tests and fixes. Avoid bundling an entire task into a single opaque shell script.
 
 - Show the active file and line alongside the terminal. Follow the cursor to the relevant code, highlight a selection, show edits in readable chunks and mark the save when the remote write succeeds.

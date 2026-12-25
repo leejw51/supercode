@@ -96,6 +96,9 @@ Ask about this screen|화면에 대해 질문하기|画面について質問|詢
 Master|마스터|マスター|主控|主控|Hlavní|Principal
 Running|실행 중|実行中|執行中|运行中|Běží|En ejecución
 Open|열기|開く|開啟|打开|Otevřít|Abrir
+Local AI · Current folder|로컬 AI · 현재 폴더|ローカル AI · 現在のフォルダ|本機 AI · 目前資料夾|本地 AI · 当前文件夹|Místní AI · Aktuální složka|IA local · Carpeta actual
+Cloud AI · Current folder|클라우드 AI · 현재 폴더|クラウド AI · 現在のフォルダ|雲端 AI · 目前資料夾|云端 AI · 当前文件夹|Cloudová AI · Aktuální složka|IA en la nube · Carpeta actual
+LATEST TASK · SELECTED SESSION|최근 작업 · 선택한 세션|最新のタスク · 選択したセッション|最近工作 · 已選工作階段|最近任务 · 已选会话|Poslední úloha · Vybraná relace|Última tarea · Sesión seleccionada
 Dashboard|대시보드|ダッシュボード|總覽|仪表板|Přehled|Panel
 Library|라이브러리|ライブラリ|資料庫|知识库|Knihovna|Biblioteca
 Notes|노트|ノート|筆記|笔记|Poznámky|Notas

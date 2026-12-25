@@ -1,5 +1,10 @@
 import {
   WebGLRenderer,
+  PlaneGeometry,
+  Points,
+  ShaderMaterial,
+  AdditiveBlending,
+  MathUtils,
   OrthographicCamera,
   Scene,
   InstancedMesh,
@@ -61,4 +66,84 @@ window.burst = (rect) => {
     frame = requestAnimationFrame(step)
   }
   frame = requestAnimationFrame(step)
+}
+
+// A single draw call for a shallow 3D field. Settle to a static frame when idle.
+let wakeFlux
+window.fluxScene = (canvas, reduced) => {
+  if (wakeFlux) return wakeFlux()
+  const context = canvas.getContext('webgl2', { alpha: true, antialias: false })
+  if (!context) return
+  const gpu = new WebGLRenderer({ canvas, context, alpha: true })
+  const field = new Scene()
+  const lens = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
+  lens.position.z = 3
+  const uniforms = { time: { value: 0 }, tilt: { value: 0 }, ratio: { value: 1 } }
+  const material = new ShaderMaterial({
+    uniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    vertexShader: `
+      uniform float time, tilt, ratio;
+      varying float intensity;
+      void main() {
+        float x = position.x + .09 * position.y;
+        float z = position.y;
+        float t = time * .45;
+        float y = .25 * sin(x*4.0 + z*1.6 + t) + .14 * sin(7.*x - z - t)
+                   + z*.34 + tilt*(.12 + z*.14);
+        intensity = smoothstep(-.36, .48, x) * (.24 + .17 * sin(x*8.-t*3.+z*3.))
+          * (1. - smoothstep(.48, 1., abs(z)));
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(x,y,z,1.);
+        gl_PointSize = ratio * (1.7 + z*.65);
+      }`,
+    fragmentShader: `
+      varying float intensity;
+      void main() {
+        float a = 1. - smoothstep(.15,.5,length(gl_PointCoord - .5));
+        gl_FragColor = vec4(.28,.92,1.,intensity*a);
+      }`,
+  })
+  field.add(new Points(new PlaneGeometry(2.24, 2, 206, 19), material))
+  let raf = 0,
+    previous = 0,
+    until = 0,
+    target = 0,
+    visible = false
+  function paint(now) {
+    raf = 0
+    if (!visible || reduced.matches || document.hidden || !canvas.clientWidth) return
+    const dt = Math.min(0.05, (now - previous) / 1000)
+    previous = now
+    const amount = Math.min(1, Math.max(0, (until - now) / 1000))
+    uniforms.time.value += dt * amount
+    uniforms.tilt.value = MathUtils.damp(uniforms.tilt.value, target, 5, dt)
+    gpu.render(field, lens)
+    if (amount) raf = requestAnimationFrame(paint)
+  }
+  wakeFlux = () => {
+    until = performance.now() + 3000
+    if (!raf && visible && !reduced.matches) raf = requestAnimationFrame(paint)
+  }
+  const banner = canvas.parentElement
+  banner.addEventListener('pointermove', (e) => {
+    target = (2 * (e.clientY - banner.getBoundingClientRect().top)) / banner.clientHeight - 1
+    wakeFlux()
+  })
+  banner.addEventListener('pointerleave', () => {
+    target = 0
+    wakeFlux()
+  })
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting
+    if (visible) wakeFlux()
+  }).observe(canvas)
+  new ResizeObserver(() => {
+    if (!canvas.clientWidth) return
+    uniforms.ratio.value = Math.min(devicePixelRatio, 1.5)
+    gpu.setPixelRatio(uniforms.ratio.value)
+    gpu.setSize(canvas.clientWidth, canvas.clientHeight, false)
+    wakeFlux()
+  }).observe(canvas)
 }

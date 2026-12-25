@@ -126,6 +126,18 @@ pub fn router(
             ),
         )
         .route(
+            "/flux.png",
+            get(|| async {
+                (
+                    [
+                        ("content-type", "image/png"),
+                        ("cache-control", "private, max-age=86400"),
+                    ],
+                    include_bytes!("../web/flux.png").as_slice(),
+                )
+            }),
+        )
+        .route(
             "/style.css",
             get(|| async {
                 (

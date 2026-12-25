@@ -204,16 +204,20 @@ window.transitionPage = (page, button) => {
 }
 get('chat').setAttribute('aria-current', 'page')
 window.revealMetrics = () => {
+  showFlux()
   if (!reduce.matches)
-    animate('.metric', { opacity: [0, 1], y: [10, 0] }, { delay: stagger(0.035), duration: 0.26 })
+    animate(
+      '#dashboard .aiUsage .panel, #taskUsage, #dashboard .metric',
+      { opacity: [0, 1], y: [10, 0] },
+      { delay: stagger(0.035), duration: 0.26 },
+    )
 }
 document.addEventListener('pointerdown', (e) => {
   const b = e.target.closest('button')
   if (b && !reduce.matches) animate(b, { scale: [1, 0.955, 1] }, { duration: 0.25 })
 })
 let effects
-window.celebrate = async (target) => {
-  if (reduce.matches || !target.offsetWidth) return
+function loadEffects() {
   effects ??= new Promise((resolve) => {
     const script = document.createElement('script')
     script.onload = () => resolve(window.burst)
@@ -221,7 +225,17 @@ window.celebrate = async (target) => {
     script.src = '/sparks.js'
     document.head.append(script)
   })
-  const play = await effects
+  return effects
+}
+async function showFlux() {
+  const banner = get('dashboard').querySelector('.skyline')
+  if (reduce.matches || navigator.connection?.saveData) return
+  await loadEffects()
+  if (!reduce.matches && banner.offsetWidth) window.fluxScene?.(get('flux'), reduce)
+}
+window.celebrate = async (target) => {
+  if (reduce.matches || !target.offsetWidth) return
+  const play = await loadEffects()
   play?.(target.getBoundingClientRect())
 }
 document.addEventListener('click', (e) => {
