@@ -695,6 +695,8 @@ const assert = require('node:assert')
       assert(Math.abs(master.width - master.height) < 1)
       await p.fill('#vibeGoal', '두 노드를 골라 프로젝트를 검사하고 오류가 있으면 고쳐줘')
       await p.press('#vibeGoal', 'Enter')
+      await p.waitForSelector('.vsMaster[data-progress="ai"] .vsProgress:visible')
+      assert.equal(await p.locator('.vsNode.vsWaiting').count(), 0)
       await p.waitForSelector('.vsReplay', { timeout: 8000 })
       await p.waitForSelector('#vibeStatus:text("2/2 verified")', { timeout: 20000 }).catch(async (e)=>{
         console.log("Status",await p.innerText('#vibeStatus'), phases)
@@ -792,6 +794,7 @@ const assert = require('node:assert')
       const routed = await p.evaluate(() => api('vibe-status'))
       assert.deepEqual(routed.rows.map((r) => r.id).sort(), four.slice(0, 2).sort())
       assert.equal(await p.locator('.vsNode[data-phase]').count(), 2)
+      await p.waitForSelector('.vsProgress:visible, .vsWaiting', { state: 'hidden' })
       console.log('PASS explicit routing without idle workers')
       await p.evaluate(async (ids) => {
         for (const id of ids) await api('disconnect', { id })
@@ -955,6 +958,12 @@ const assert = require('node:assert')
       }
       await p.fill('#vibeGoal', '01: run\n02:run')
       await p.click('#vibeRun')
+      await p.waitForSelector('.vsMaster[data-progress="nodes"] .vsProgress:visible')
+      await p.waitForSelector('.vsNode.vsWaiting')
+      assert.equal(await p.$eval('.vsMaster', el => getComputedStyle(el, '::before').animationName), 'none')
+      assert.equal(await p.$eval('.vsNode.vsWaiting', el => getComputedStyle(el, '::before').animationName), 'vsScan')
+      assert.equal(await nodes.nth(2).evaluate(el => el.classList.contains('vsWaiting')), false)
+      assert.equal(await nodes.nth(3).evaluate(el => el.classList.contains('vsWaiting')), false)
       const explicitDeadline = Date.now() + 20000
       let explicit
       do {
@@ -966,6 +975,7 @@ const assert = require('node:assert')
       assert.deepEqual(explicit.rows.map(r => r.id).sort(), four.slice(0, 2).sort())
       assert.deepEqual(explicit.rows.map(r => [r.state, r.step, r.preview?.output]),
         Array(2).fill(['verified', 1, 'AI-RUN']))
+      await p.waitForSelector('.vsProgress:visible, .vsWaiting', { state: 'hidden' })
       console.log('PASS explicit 01: run and 02:run')
       await p.fill('#vibeGoal', 'run')
       await p.click('#vibeRun')

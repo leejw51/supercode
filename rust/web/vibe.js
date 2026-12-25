@@ -706,6 +706,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     }
   }
   function hide() {
+    showProgress()
     frameNode()
     release()
     if (!page.hidden) {
@@ -830,6 +831,55 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       if (!e.repeat && goal.value.trim()) run.click()
     }
   }
+  const progress = node('span', 'vsProgress')
+  const label = node('span', '')
+  const elapsed = node('span', '')
+  label.setAttribute('role', 'status')
+  elapsed.setAttribute('aria-hidden', 'true')
+  progress.append(label, elapsed)
+  master.append(progress)
+  let submitting = false,
+    clock,
+    started
+  function showProgress(mode = '', slots = []) {
+    if (mode === 'nodes') {
+      const ids = slots.slice(0, 2).join('·') + (slots.length > 2 ? '+' + (slots.length - 2) : '')
+      const message = ids + (korean() ? ' AI 대기' : ' AI wait')
+      if (label.textContent !== message) label.textContent = message
+    }
+    if (master.dataset.progress === mode) return
+    master.dataset.progress = mode
+    clearInterval(clock)
+    progress.hidden = !mode
+    if (mode !== 'nodes')
+      label.textContent =
+        {
+          ai: korean() ? 'AI 작업 배분 중' : 'AI planning',
+          ssh: korean() ? 'SSH 실행 중' : 'SSH running',
+          approval: korean() ? '승인 대기 중' : 'Approval',
+        }[mode] || ''
+    if (!mode) return
+    started = performance.now()
+    const tick = () => {
+      elapsed.textContent =
+        Math.floor((performance.now() - started) / 1000) + (korean() ? '초' : 's')
+    }
+    tick()
+    clock = setInterval(tick, 1000)
+  }
+  showProgress()
+  async function startBatch(request) {
+    submitting = true
+    showProgress('ai')
+    try {
+      return await api('vibe-start', request)
+    } catch (e) {
+      showProgress()
+      throw e
+    } finally {
+      submitting = false
+    }
+  }
   run.onclick = async () => {
     const chosen = notice.value
     const targets = available().filter((t) => !chosen || t.id === chosen)
@@ -843,7 +893,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     busy = true
     run.disabled = notice.disabled = true
     try {
-      const { selected } = await api('vibe-start', { goal: text, targets })
+      const { selected } = await startBatch({ goal: text, targets })
       selected.forEach((id, i) => effects.start(cards.get(id), 260 + (i % 8) * 90))
       if (draft === (goal.value.trim() || 'run')) {
         goal.value = ''
@@ -989,7 +1039,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       const checked = await Promise.all(group.map((t) => defaultFolder(t, true)))
       if (!current() || checked.includes(false))
         throw Error('Check SSH folders before Quick Start.')
-      await api('vibe-start', { goal, quick: true, targets: group.map((t) => ({ id: t.id })) })
+      await startBatch({ goal, quick: true, targets: group.map((t) => ({ id: t.id })) })
       group.forEach(launch)
       await poll()
     } catch (e) {
@@ -1072,6 +1122,29 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     try {
       const data = await api('vibe-status', { since: history.childElementCount, version })
       if (page.hidden || ticket !== epoch) return
+      if (!submitting) {
+        const active = data.running && !data.approval ? data.rows : []
+        const waiting = new Set(active.filter((r) => r.state === 'thinking').map((r) => r.id))
+        const slots = []
+        for (const [id, c] of cards) {
+          const pending = waiting.has(id)
+          c.button.classList.toggle('vsWaiting', pending)
+          if (pending) slots.push(c.button.querySelector('.vsNumber').textContent)
+        }
+        const planning = active.some((r) => r.state === 'queued')
+        showProgress(
+          data.approval
+            ? 'approval'
+            : slots.length
+              ? 'nodes'
+              : planning
+                ? 'ai'
+                : data.running
+                  ? 'ssh'
+                  : '',
+          slots,
+        )
+      }
       if (data.approval) {
         const allow = window.confirm(data.approval.command)
         await api('vibe-approve', { batch: data.batch, approval: data.approval.id, allow })
@@ -1152,13 +1225,24 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           c.seq = row.seq
           c.activity.textContent =
             (row.state === 'verified' ? '✓ ' : '') +
-            (korean() ? phaseNames[row.state] || row.state : row.state) +
+            (row.state === 'thinking'
+              ? korean()
+                ? 'AI 응답 대기 중'
+                : 'Waiting for AI'
+              : korean()
+                ? phaseNames[row.state] || row.state
+                : row.state) +
             ' · ' +
             (c.task || row.step)
           c.button.dataset.phase = row.state
         }
       }
     } catch (e) {
+      if (ticket !== epoch) return
+      if (!submitting) {
+        showProgress()
+        for (const c of cards.values()) c.button.classList.remove('vsWaiting')
+      }
       $('vibeStatus').textContent = e.message
     }
     if (!page.hidden && ticket === epoch)

@@ -3120,3 +3120,61 @@ body,
   )::before {
   content: '! ';
 }
+
+/* Keep the header and terminal hit areas intact while the agent is working. */
+.vsProgress {
+  position: absolute;
+  top: 12px;
+  right: 13px;
+  pointer-events: none;
+  color: #9effe2;
+  font: 600 11px/20px var(--mono);
+}
+.vsProgress span:last-child {
+  margin-left: 6px;
+  background: #031d24aa;
+  border-radius: 6px;
+  padding: 3px 5px;
+  font-variant-numeric: tabular-nums;
+}
+[data-progress='ssh'] .vsProgress {
+  color: #9ddaff;
+}
+[data-progress='approval'] .vsProgress {
+  color: #ffcb78;
+}
+.vsMaster[data-progress='ai']::before,
+.vsNode.vsWaiting::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+  inset: 39px 14px auto;
+  height: 2px;
+  border-radius: 2px;
+  color: var(--beam, #68ffcf);
+  background:
+    linear-gradient(90deg, transparent 15%, currentColor 44%, white 49%, transparent 52%) 0 0 / 260%
+      100%,
+    #95ddd526;
+  filter: drop-shadow(0 0 4px currentColor);
+  animation: vsScan 1.65s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+.vsNode.vsWaiting::before {
+  inset: 30px 10px auto;
+}
+@keyframes vsScan {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vsMaster[data-progress='ai']::before,
+  .vsNode.vsWaiting::before {
+    animation: none;
+    background-position: center;
+  }
+}

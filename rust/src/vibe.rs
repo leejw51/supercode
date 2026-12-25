@@ -1006,7 +1006,8 @@ async fn worker(
 ) -> Result<()> {
     b.assign(&t.id, assignment)?;
     b.preview(&t.id, json!({"assignment":assignment}));
-    b.mark(&t.id, "thinking", 0)?;
+    // Project discovery runs over SSH before the worker queues for inference.
+    b.mark(&t.id, "executing", 0)?;
     let launch = run_only(assignment) && !assignment.eq_ignore_ascii_case("make");
     let (profile, launchers) = if launch {
         let (exit, choices) =
@@ -1051,6 +1052,7 @@ async fn worker(
         .context("Missing queue directory")?
         .to_owned();
     let mut session = node_session(&dir, &t.id)?;
+    b.mark(&t.id, "thinking", 0)?;
     let _permit = INFERENCE.acquire().await?;
     let answer = api
         .turn_with_shell(&mut session, assignment, &vec![], Some(&mut shell))
