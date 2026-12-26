@@ -58,3 +58,15 @@ jobs:
           fi
           grep -Fxq 'Browser, SSH and credential exclusion passed' "$RUNNER_TEMP/browser.log"
           grep -E '^PASS [a-zA-Z, ]+$' "$RUNNER_TEMP/browser.log" || true
+      - name: WebKit wallet, SSH and Vibe Shell end to end
+        working-directory: rust
+        env:
+          BROWSER_CHANNEL: webkit
+        run: |
+          if ! bash scripts/test-browser.sh > "$RUNNER_TEMP/webkit.log" 2>&1; then
+            grep -E '^PASS [a-zA-Z, ]+$' "$RUNNER_TEMP/webkit.log" || true
+            echo "::error::WebKit failed. Run BROWSER_CHANNEL=webkit make test-browser."
+            exit 1
+          fi
+          grep -Fxq 'Browser, SSH and credential exclusion passed' "$RUNNER_TEMP/webkit.log"
+          grep -E '^PASS [a-zA-Z, ]+$' "$RUNNER_TEMP/webkit.log" || true

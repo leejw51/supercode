@@ -228,7 +228,7 @@ Run `make web` after changing bundled JavaScript or CSS. Run `make test-browser`
 
 ## CI and release builds
 
-Run `make test` from the repository root to run both `make test-unit` and `make test-integration`. [GitHub Actions](.github/workflows/ci.yml) reports these steps separately for pull requests and pushes to every branch. CI also checks the committed web bundles, four isolated OpenSSH projects, CLI permissions, desktop startup, Korean IME input, and a full Chrome session against disposable SSH and AI fixtures. The session covers Quick Start, grouped reruns, cancellation, reconnects, layout restoration, prompt editing and history deletion.
+Run `make test` from the repository root to run both `make test-unit` and `make test-integration`. [GitHub Actions](.github/workflows/ci.yml) reports these steps separately for pull requests and pushes to every branch. CI also checks the committed web bundles, four isolated OpenSSH projects, CLI permissions, desktop startup, Korean IME input, and Chrome and WebKit sessions against disposable SSH and AI fixtures. The session covers Quick Start, grouped reruns, cancellation, reconnects, layout restoration, prompt editing and history deletion.
 
 Run `make test-vibe-ui` with Chrome and Playwright WebKit installed to check all three AI mode indicators, Advisor activity, drag, alignment and reduced motion. CI runs these checks without provider keys. Live model tests and real cloud billing are excluded.
 

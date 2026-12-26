@@ -2,6 +2,12 @@
 set -euo pipefail
 bin="$PWD/target/debug/supercode"
 root=$(mktemp -d)
+# WebKit needs its normal browser installation and OS storage services.
+# Only the Playwright browser uses this path. The server keeps a disposable HOME.
+if [[ ${BROWSER_CHANNEL:-} == webkit ]]; then
+  export PLAYWRIGHT_HOME="$HOME"
+  export PLAYWRIGHT_BROWSERS_PATH="$(node -p "require('path').dirname(require('path').dirname(require('playwright').webkit.executablePath()))")"
+fi
 export HOME="$root" SUPERCODE_VIBE_OLLAMA_PORT=18850 OLLAMA_MODEL=vibe-fixture
 export SUPERCODE_ADVISOR=off
 unset SUPERCODE_ORIGIN SUPERCODE_TLS OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY XAI_API_KEY

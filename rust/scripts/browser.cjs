@@ -4,7 +4,9 @@ const assert = require('node:assert')
 ;(async () => {
   const browser =
     process.env.BROWSER_CHANNEL === 'webkit'
-      ? await require('playwright').webkit.launch()
+      ? await require('playwright').webkit.launch({
+          env: { ...process.env, HOME: process.env.PLAYWRIGHT_HOME || process.env.HOME },
+        })
       : await chromium.launch({
           channel: process.env.BROWSER_CHANNEL || 'chrome',
           headless: true,
@@ -542,6 +544,10 @@ const assert = require('node:assert')
         ?.textContent.includes('Verified input'),
     )
     console.log('PASS fullscreen, AI preview and fixed sidebar on wide screens')
+    // The three rapid page switches queue writes. Reload only after SQLite
+    // has acknowledged the visible page, or navigation can abort the last save.
+    await q.evaluate(() => window.flushSSHView())
+    assert.equal(await q.evaluate(async () => (await api('tabs')).page), 'shell')
     await q.reload()
     await q.waitForSelector('#desk')
     await q.waitForSelector('#ssh:visible')
