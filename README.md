@@ -228,7 +228,9 @@ Run `make web` after changing bundled JavaScript or CSS. Run `make test-browser`
 
 ## CI and release builds
 
-Run `make test` from the repository root to run both `make test-unit` and `make test-integration`. [GitHub Actions](.github/workflows/ci.yml) reports these steps separately for pull requests and pushes to `main`. It also tests WebKit desktop startup, Chrome, IME input and a disposable SSH server. Tests use temporary homes and require no provider keys.
+Run `make test` from the repository root to run both `make test-unit` and `make test-integration`. [GitHub Actions](.github/workflows/ci.yml) reports these steps separately for pull requests and pushes to every branch. CI also checks the committed web bundles, four isolated OpenSSH projects, CLI permissions, desktop startup, Korean IME input, and a full Chrome session against disposable SSH and AI fixtures. The session covers Quick Start, grouped reruns, cancellation, reconnects, layout restoration, prompt editing and history deletion.
+
+Run `make test-vibe-ui` with Chrome and Playwright WebKit installed to check all three AI mode indicators, Advisor activity, drag, alignment and reduced motion. CI runs these checks without provider keys. Live model tests and real cloud billing are excluded.
 
 Run `make package` to build the Tauri desktop app and standalone CLI for the host system in `rust/dist/`. Install the Rust, Trunk, Node.js and Cap’n Proto tools listed above and run `npm ci --prefix rust` first. Windows builds use GNU Make in Git Bash with the MSVC toolchain. Linux builds require the WebKitGTK development packages listed in the [Windows and Linux workflow](.github/workflows/release-platforms.yml). Local macOS builds also require the Tauri CLI.
 

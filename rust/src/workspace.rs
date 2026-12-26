@@ -98,7 +98,8 @@ impl Workspace {
         Ok(())
     }
     fn save_view(&self, v: &Value) -> Result<Value> {
-        let db = self.terminal_db()?;
+        let mut connection = self.terminal_db()?;
+        let db = connection.transaction()?;
         if let Some(open) = v["open"].as_bool() {
             let page = if !open {
                 ""
@@ -115,6 +116,12 @@ impl Workspace {
             ensure!(
                 state.order.len() <= 64
                     && state.order.iter().all(valid)
+                    && state
+                        .order
+                        .iter()
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        == state.order.len()
                     && state.positions.len() <= 65
                     && state.positions.iter().all(|(id, xy)| {
                         (id == "master" || (valid(id) && state.order.contains(id)))
@@ -145,6 +152,7 @@ impl Workspace {
                 [serde_json::to_string(&state)?],
             )?;
         }
+        db.commit()?;
         Ok(json!({}))
     }
 
@@ -823,5 +831,44 @@ fn ssh_grid_reuses_ids_and_rejects_partial_allocations() -> Result<()> {
             .len(),
         62
     );
+    Ok(())
+}
+
+#[test]
+fn grid_layout_round_trips_and_rejects_partial_updates() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace {
+        address: "test".into(),
+        dir: dir.path().into(),
+    };
+    let ids: Vec<_> = (0..64).map(|_| session_id()).collect();
+    let mut positions = json!({"master":[-30000,30000]});
+    for (i, id) in ids.iter().enumerate() {
+        positions[id] = json!([i, -123]);
+    }
+    let layout =
+        json!({"order":ids,"positions":positions,"camera":[1080,1920,1.25,-10,12],"vertical":true});
+    ws.ssh(&json!({"action":"ssh-view","open":true,"vibe":true,"layout":layout}))?;
+    let tabs = || ws.ssh(&json!({"action":"tabs"}));
+    let saved = tabs()?;
+    assert_eq!(saved["page"], "vibeShell");
+    assert_eq!(saved["layout"]["order"], layout["order"]);
+    assert_eq!(saved["layout"]["positions"].as_object().unwrap().len(), 65);
+    assert_eq!(saved["layout"]["positions"][&ids[63]][0], 63.0);
+    for bad in [
+        json!({"order":[ids[0],ids[0]]}),
+        json!({"order":[ids[0]],"positions":{(ids[1].clone()):[0,0]}}),
+        json!({"positions":{"master":[30001,0]}}),
+        json!({"camera":[100,100,0,0,0]}),
+        json!({"order":(0..65).map(|_|session_id()).collect::<Vec<_>>()}),
+    ] {
+        assert!(
+            ws.ssh(&json!({"action":"ssh-view","open":false,"layout":bad}))
+                .is_err()
+        );
+        assert_eq!(tabs()?, saved);
+    }
+    ws.ssh(&json!({"action":"ssh-view","layout":{"order":ids}}))?;
+    assert_eq!(tabs()?["layout"]["positions"], json!({}));
     Ok(())
 }

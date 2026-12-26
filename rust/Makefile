@@ -43,6 +43,9 @@ test-ci: build
 	python3 scripts/test-ci.py
 test-remote: build
 	bash scripts/test-remote.sh
+.PHONY: test-vibe-ui
+test-vibe-ui:
+	node scripts/test-vibe-ui.cjs
 test-browser: build
 	node scripts/test-ime.mjs
 	bash scripts/test-browser.sh
@@ -102,4 +105,6 @@ test-ollama-phonebook: wasm
 
 .PHONY: test-ssh-transport
 test-ssh-transport: wasm
-	cargo test --locked -- --ignored --exact vibe::tests::isolated_ssh_transport
+	cargo test --locked -- --ignored --exact vibe::tests::isolated_ssh_transport >target/ssh-transport.log || { cat target/ssh-transport.log; exit 1; }
+	cat target/ssh-transport.log
+	grep -Fq 'test result: ok. 1 passed;' target/ssh-transport.log

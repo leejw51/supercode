@@ -1,7 +1,7 @@
 name: Tests
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -32,6 +32,8 @@ jobs:
           npx --no-install playwright install webkit
       - name: Build Leptos and browser integrations
         run: make web
+      - name: Verify committed browser bundles match the sources
+        run: git diff --exit-code --stat -- 'rust/web/*.bundle.*'
       - name: Unit tests (Rust and Python)
         run: make test-unit
       - name: Four isolated projects over private OpenSSH transport
@@ -42,6 +44,8 @@ jobs:
         run: make test-integration
       - name: Login-free desktop console in WebKit
         run: make -C rust test-desktop
+      - name: Vibe Shell modes, advisor activity, drag and motion in Chrome and WebKit
+        run: make test-vibe-ui
       - name: Chrome, IME and disposable SSH server
         env:
           TEST_WEBKIT: "1"
@@ -52,3 +56,5 @@ jobs:
             echo "::error::Browser tests failed. Reproduce with make test-browser."
             exit 1
           fi
+          grep -Fxq 'Browser, SSH and credential exclusion passed' "$RUNNER_TEMP/browser.log"
+          grep -E '^PASS [a-zA-Z, ]+$' "$RUNNER_TEMP/browser.log" || true
