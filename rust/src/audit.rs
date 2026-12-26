@@ -63,6 +63,8 @@ pub fn action(name: &str) -> &'static str {
         "vibe-stop",
         "vibe-approve",
         "vibe-clear",
+        "vibe-clear-node",
+        "vibe-clear-master",
         "grid-tabs",
         "duplicate-tab",
         "open-tab",

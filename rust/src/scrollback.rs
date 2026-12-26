@@ -139,8 +139,36 @@ fn pages_replay_more_than_four_megabytes_and_clear_only_one_account() -> Result<
         size += page.len();
     }
     assert_eq!(size, 66 * line.len());
+    let db = &first.db;
+    db.execute_batch(
+        "INSERT INTO ssh_terminals(id,config) VALUES('one','{}');
+        INSERT INTO scrollback(stream,body) VALUES('two','peer'),('master','prompt');
+        INSERT INTO master_goals VALUES('batch','prompt');",
+    )?;
+    let clear = |action: &str, id: &str| {
+        crate::vibe::handle(
+            account.clone(),
+            &serde_json::json!({"action":action,"id":id}),
+        )
+    };
+    assert!(clear("vibe-clear-node", "master").is_err());
+    assert!(clear("vibe-clear-node", "unknown").is_err());
+    clear("vibe-clear-node", "one")?;
+    assert_eq!(first.last()?, 0);
+    let count = |table: &str| {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+            r.get::<_, i64>(0)
+        })
+    };
+    assert_eq!(count("scrollback")?, 2);
+    assert_eq!(count("master_goals")?, 1);
+    clear("vibe-clear-master", "")?;
+    assert_eq!(count("master_goals")?, 0);
+    assert_eq!(count("scrollback")?, 1);
+    assert_eq!(count("ssh_terminals")?, 1);
     crate::vibe::handle(account, &serde_json::json!({"action":"vibe-clear"}))?;
     assert_eq!(first.last()?, 0);
+    assert_eq!(count("scrollback")?, 0);
     assert!(other.last()? > 0);
     Ok(())
 }

@@ -194,6 +194,10 @@ Master stores goals, assignments, project inventory labels, verification results
 
 Workers check current project files through SSH. Stored verification results are historical hints. Supercode no longer reads or writes the old remote checkpoint file. Existing remote checkpoints stay in place and are not imported. **CLEAR** removes the local agent history and checkpoints.
 
+Drag a terminal header or the Master title to move it. **Fit** frames the current layout. **Arrange** returns visible nodes to number order. The controller saves positions with the SSH view. Use the AI badge to compare local, hybrid and cloud processing. It indicates AI routing only. Bash and SSH can still use the network.
+
+Use the pencil beside a previous prompt to edit a copy in the input field, then choose **Run**. The terminal trash button clears that terminal’s saved output. The Master trash button clears prompts and summaries. Both keep AI memory. Use the top **CLEAR** button to erase all Vibe Shell history and AI memory, including hidden nodes.
+
 Master prompts, summaries and terminal output are stored locally as unencrypted text in the account database until you confirm **CLEAR**. This includes echoed commands, generated code and any secrets a program prints. Keep sensitive material out of prompts and output. Input frames, SSH authentication replies and sudo approval values are excluded. Replay restores text, not a byte-for-byte interactive screen. History grows with disk use and reload time. **CLEAR** deletes history and previous batch records across the account without removing files, folders, saved credentials or live connections. It does not clear remote shell history or backups.
 
 For supported interactive sudo requests, check the node and command in the approval dialog. Saving a password in the encrypted wallet vault allows one-click entry. Every request requires a separate approval, including simultaneous requests on the same host.

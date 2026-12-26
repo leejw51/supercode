@@ -181,8 +181,11 @@ impl Room {
             .send(Message::Text(r#"{"kind":"answered"}"#.into()));
     }
 }
-pub fn clear_screens(file: &std::path::Path) {
-    for room in ROOMS.lock().unwrap().values() {
+pub fn clear_screens(file: &std::path::Path, terminal: Option<&str>) {
+    for (id, room) in ROOMS.lock().unwrap().iter() {
+        if terminal.is_some_and(|target| target != id) {
+            continue;
+        }
         if room.screen.lock().unwrap().archive.file == file {
             let _ = room
                 .output

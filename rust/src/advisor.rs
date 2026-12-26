@@ -93,7 +93,23 @@ fn brief(request: &str, reason: &'static str) -> Option<String> {
 // A single Master goal can fan out to 64 workers. Reserve its one attempt
 // before awaiting I/O so a timeout or cancellation cannot cause another charge.
 #[derive(Default)]
-pub(crate) struct BatchAdvice(std::sync::atomic::AtomicBool);
+pub(crate) struct BatchAdvice {
+    used: std::sync::atomic::AtomicBool,
+    active: std::sync::atomic::AtomicBool,
+}
+impl BatchAdvice {
+    pub(crate) fn active(&self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+struct AdvisorFlight<'a>(&'a BatchAdvice);
+impl Drop for AdvisorFlight<'_> {
+    fn drop(&mut self) {
+        self.0
+            .active
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
 
 fn automatic_brief(
     request: &str,
@@ -103,7 +119,7 @@ fn automatic_brief(
     let text = brief(request, reason)?;
     if let Some((budget, master)) = remote {
         brief(master, reason)?;
-        if budget.0.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        if budget.used.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return None;
         }
     }
@@ -121,7 +137,9 @@ pub async fn automatic(
     let Some(text) = automatic_brief(request, reason, remote) else {
         return Ok(None);
     };
-    consult(&text, true).await.map(Some)
+    consult_inner(&text, true, remote.map(|r| r.0))
+        .await
+        .map(Some)
 }
 
 pub fn validate(v: &Value) -> Result<Option<(Provider, String)>> {
@@ -163,17 +181,31 @@ pub fn save(v: &Value, fields: &mut Value) -> Result<()> {
     Ok(())
 }
 
+fn allowed() -> bool {
+    !cfg!(test)
+        && std::env::var_os("CI").is_none()
+        && std::env::var_os("GITHUB_ACTIONS").is_none()
+        && !matches!(
+            std::env::var("SUPERCODE_ADVISOR").as_deref(),
+            Ok("off" | "0" | "false")
+        )
+}
+
+pub(crate) fn mode(provider: Provider) -> &'static str {
+    if provider != Provider::Ollama {
+        return "cloud";
+    }
+    if !allowed() || config()["enabled"] != true {
+        return "local";
+    }
+    "hybrid"
+}
+
 pub async fn consult(prompt: &str, auto: bool) -> Result<String> {
-    ensure!(
-        !cfg!(test)
-            && std::env::var_os("CI").is_none()
-            && std::env::var_os("GITHUB_ACTIONS").is_none()
-            && !matches!(
-                std::env::var("SUPERCODE_ADVISOR").as_deref(),
-                Ok("off" | "0" | "false")
-            ),
-        "Advisor unavailable in this environment"
-    );
+    consult_inner(prompt, auto, None).await
+}
+async fn consult_inner(prompt: &str, auto: bool, batch: Option<&BatchAdvice>) -> Result<String> {
+    ensure!(allowed(), "Advisor unavailable in this environment");
     let data = settings::read()?;
     let cfg = decode(&data);
     ensure!(cfg["enabled"] == true, "Advisor disabled in Setup");
@@ -204,10 +236,10 @@ pub async fn consult(prompt: &str, auto: bool) -> Result<String> {
             .timeout(std::time::Duration::from_secs(90))
             .build()?,
     };
-    ask(&api, prompt).await
+    ask(&api, prompt, batch).await
 }
 
-async fn ask(api: &Api, prompt: &str) -> Result<String> {
+async fn ask(api: &Api, prompt: &str, batch: Option<&BatchAdvice>) -> Result<String> {
     ensure!(
         journal::claim_advisor(json!({"provider":api.provider.name(),"model":api.model}))?,
         "Already consulted for this goal"
@@ -216,6 +248,12 @@ async fn ask(api: &Api, prompt: &str) -> Result<String> {
         "💡 Consulting {} · one paid request",
         api.provider.name()
     ));
+    let _flight = batch.map(|budget| {
+        budget
+            .active
+            .store(true, std::sync::atomic::Ordering::Release);
+        AdvisorFlight(budget)
+    });
     let response=api.complete_inner(json!({
         "model":api.model,"store":false,
         "instructions":"Advise a local coding agent about this task. Give a compact implementation strategy, pitfalls and acceptance tests. Do not claim to have inspected files or run commands. No tool use. Reply in the user's language.",
@@ -272,7 +310,7 @@ mod tests {
                 "E0308",
                 Some((&budget, "private master goal")),
             ) {
-                return ask(&api, &text).await.map(Some);
+                return ask(&api, &text, Some(&budget)).await.map(Some);
             }
             Ok(None)
         };
@@ -281,6 +319,7 @@ mod tests {
             [a?, b?, c?, d?].into_iter().flatten().collect::<Vec<_>>(),
             ["Check types"]
         );
+        assert!(!budget.active());
         let calls = server.join().unwrap()?;
         assert_eq!(calls.len(), 1);
         let input = calls[0]["input"].to_string();
@@ -300,7 +339,10 @@ mod tests {
         let (mut api, worker) =
             crate::tests::scripted_model(vec![crate::tests::reply("Check boundaries")])?;
         api.provider = Provider::Openai;
-        assert_eq!(ask(&api, "Write a counter").await?, "Check boundaries");
+        assert_eq!(
+            ask(&api, "Write a counter", None).await?,
+            "Check boundaries"
+        );
         let req = worker.join().unwrap()?;
         assert_eq!(req.len(), 1);
         assert_eq!(

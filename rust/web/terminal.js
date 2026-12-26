@@ -592,6 +592,7 @@ function connect(t, resume = false, background = false) {
     if (typeof e.data === 'string') {
       const request = JSON.parse(e.data)
       if (request.kind === 'clear') {
+        vibe.forgetOutput(t)
         terminal.write('', () => terminal.reset())
         return
       }

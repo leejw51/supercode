@@ -3214,3 +3214,292 @@ body,
     background: currentColor;
   }
 }
+
+/* Verified work across the current batch. Keep the bar outside the zoomed grid. */
+#vibe .vibeBar:last-child {
+  position: relative;
+}
+.vsMeter {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: #243642;
+  overflow: hidden;
+  pointer-events: none;
+}
+.vsMeter > div {
+  height: 100%;
+  background: linear-gradient(90deg, #419ddd, #62f6ce);
+  transform-origin: left;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vsMeter > div {
+    transition: transform 300ms ease-out;
+  }
+}
+#vibeStatus[data-result='complete'] {
+  color: #89f8d3;
+}
+#vibe .vibeBar .vsJump {
+  color: #ffcbaf;
+  border-color: #8a5146;
+  background: #352327;
+  font-variant-numeric: tabular-nums;
+}
+#vibe #workerStrip .workerChip[data-phase='waiting'] {
+  color: #ffd699;
+  background: #332b1b;
+  border-color: #816437;
+}
+.workerChip[data-phase='waiting']::before {
+  content: '◷ ';
+}
+.workerChip[data-phase='thinking']::before {
+  content: 'AI ';
+}
+.workerChip[data-phase='executing']::before {
+  content: '▶ ';
+}
+#vibe .vsWorld .vsAbort {
+  width: 54px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  font: 600 10px/1 var(--mono);
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.vsNode:is(
+    [data-phase='queued'],
+    [data-phase='waiting'],
+    [data-phase='thinking'],
+    [data-phase='executing'],
+    [data-phase='reviewing']
+  )
+  .vsActivity {
+  padding-right: 61px;
+}
+@media (max-width: 530px) {
+  #vibe .vibeBar:last-child #vibeStatus {
+    flex-basis: 60%;
+  }
+}
+#vibe .vsHead {
+  padding-right: 82px;
+  cursor: grab;
+}
+#vibe #vibeMasterZoom {
+  cursor: grab;
+}
+#vibe .vsMoving,
+#vibe .vsMoving .vsHead,
+#vibe .vsMoving #vibeMasterZoom {
+  cursor: grabbing;
+  border-color: #9affdf;
+  box-shadow: 0 0 26px #53ffd343;
+}
+#vibe .vsErase {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #a4b8c9;
+}
+#vibe .vsErase svg {
+  position: static;
+  fill: none;
+  stroke: currentColor;
+}
+#vibe .vsErase:hover {
+  color: #ffc1ad;
+  background: #573138;
+}
+#vibe #vibeMasterClear {
+  top: 8px;
+  right: 8px;
+}
+#vibe .vsMaster:has(#vibeMasterClear:not([hidden])) .vsProgress {
+  right: 37px;
+  font-size: 10px;
+}
+#vibe .vsRecall {
+  float: right;
+  min-height: 0;
+  width: 23px;
+  height: 22px;
+  margin-left: 4px;
+  padding: 0;
+  border: 1px solid #3e796f;
+  background: #153b39;
+  color: #9affdf;
+  font-size: 15px;
+  border-radius: 6px;
+}
+#vibe .vsRecall:hover {
+  background: #265653;
+}
+.vsPrevious {
+  display: flow-root;
+}
+#vibeConfirm,
+#vibeModeInfo {
+  width: min(420px, calc(100vw - 32px));
+  margin: auto;
+  padding: 24px;
+  background: linear-gradient(145deg, #182936, #0c151f 75%);
+  color: #eef7ff;
+  border: 1px solid #415768;
+  border-radius: 20px;
+  box-shadow: 0 24px 90px #0009;
+}
+#vibeConfirm::backdrop,
+#vibeModeInfo::backdrop {
+  background: #02080fb8;
+  backdrop-filter: blur(6px);
+}
+#vibeConfirm .vsScope {
+  font: 700 12px var(--mono);
+  color: #ffad98;
+  letter-spacing: 1.5px;
+}
+#vibeConfirm h2 {
+  font-size: 22px;
+  margin: 16px 0 8px;
+  color: inherit;
+}
+#vibeConfirm p {
+  font-size: 15px;
+  line-height: 1.65;
+  color: #c1d1de;
+  margin: 0;
+}
+.vsKept {
+  font-size: 13px;
+  padding: 12px;
+  margin-top: 20px;
+  border-radius: 9px;
+  background: #133735;
+  color: #8df0d3;
+}
+.vsActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+  flex-wrap: wrap;
+}
+#vibeCancelClear {
+  background: #172532;
+  color: #e1edf6;
+  border: 1px solid #415768;
+}
+#vibeConfirmClear {
+  background: #ffab99;
+  color: #3a1410;
+  font-weight: 700;
+  border-color: transparent;
+}
+#vibeConfirmClear:hover {
+  background: #ffbeae;
+}
+#vibe .vibeBar #vibeMode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #0a141f;
+  border-radius: 20px;
+  border-color: currentColor;
+}
+[data-mode='local'] {
+  --ai: #73f1c6;
+}
+[data-mode='hybrid'] {
+  --ai: #d2afff;
+}
+[data-mode='cloud'] {
+  --ai: #85ccff;
+}
+#vibe .vibeBar #vibeMode {
+  color: var(--ai);
+}
+#vibeModeInfo {
+  font-size: 13px;
+  color: #a7bacc;
+  line-height: 1.55;
+}
+#vibeModeInfo section {
+  padding-bottom: 15px;
+  color: #d5e1eb;
+}
+#vibeModeInfo strong {
+  display: block;
+  color: var(--ai);
+  font-size: 15px;
+  margin-bottom: 4px;
+}
+.vsSignal {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+}
+.vsSignal::before {
+  content: '▣';
+  font: 18px/1 var(--mono);
+}
+[data-signal='cloud'] .vsSignal::before {
+  content: '☁︎';
+}
+[data-mode='hybrid'] .vsSignal::after {
+  content: '☁︎';
+  font: 10px/1 var(--mono);
+  position: absolute;
+  top: -2px;
+  right: -4px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vsProcessing .vsSignal::before {
+    animation: vsCompute 1.1s ease-in-out infinite alternate;
+  }
+  .vsProcessing[data-signal='cloud'] .vsSignal::before {
+    animation: vsUpload 1.35s ease-in-out infinite;
+  }
+}
+@keyframes vsCompute {
+  from {
+    transform: scale(0.85);
+  }
+  to {
+    transform: scale(1.18);
+    text-shadow: 0 0 9px currentColor;
+  }
+}
+@keyframes vsUpload {
+  0%,
+  100% {
+    transform: translateY(2px);
+  }
+  50% {
+    transform: translateY(-2px);
+    text-shadow: 0 3px 7px currentColor;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #vibe .vsArranging > svg path {
+    stroke-dasharray: 4 7 24 7;
+    stroke-linecap: round;
+    animation: vsRoute 420ms linear 2;
+    opacity: 0.95 !important;
+  }
+  @keyframes vsRoute {
+    to {
+      stroke-dashoffset: -84;
+    }
+  }
+}

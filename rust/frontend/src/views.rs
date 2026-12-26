@@ -730,6 +730,11 @@ fn Ssh() -> impl IntoView {
                 <div class="vibeBar">
                     <strong>"⚡ VIBE SHELL"</strong>
                     <span id="vibeCount"></span>
+                    <button id="vibeMode" type="button" popovertarget="vibeModeInfo">
+                        <span class="vsSignal" aria-hidden="true"></span>
+                        <span id="vibeModeLabel"></span>
+                    </button>
+                    <div id="vibeModeInfo" popover="auto"></div>
                     <button id="vibeAll" hidden=true>"All"</button>
                     <button id="vibeQuick" title="Run MPSC, quicksort, sliding window and binary tree insertion and inversion in Rust on nodes 1–4">"⚡ QUICK START"</button>
                     <button id="vibeHome">"Default folders"</button>
@@ -741,6 +746,7 @@ fn Ssh() -> impl IntoView {
                     </div>
                     <button id="vibeStop" hidden=true>"Stop all"</button>
                     <button id="vibeDirection" aria-pressed="false">"↔ Horizontal"</button>
+                    <button id="vibeArrange">"Arrange"</button>
                     <button id="vibeClear" title="Erase Master and terminal history">"CLEAR"</button>
                     <button id="vibeCloseAll">"Close all SSH sessions"</button>
                     <button id="vibeExit">"Back to SSH"</button>
@@ -748,6 +754,7 @@ fn Ssh() -> impl IntoView {
                 <div id="vibeView" tabindex="0" aria-label="SSH sessions">
                     <div class="vsMaster">
                         <button id="vibeMasterZoom" type="button">"⚡ MASTER"</button>
+                        <button id="vibeMasterClear" class="vsErase" type="button"></button>
                         <div id="vibeHistory" role="log" aria-label="Master history" hidden=true></div>
                         <textarea id="vibeGoal" aria-label="Master prompt" maxlength="8192"></textarea>
                         <div class="row">
@@ -765,6 +772,16 @@ fn Ssh() -> impl IntoView {
                     <button id="vibeFit">"Fit"</button>
                 </div>
             </section>
+            <dialog id="vibeConfirm" aria-labelledby="vibeConfirmTitle" aria-describedby="vibeConfirmText">
+                <div class="vsScope"></div>
+                <h2 id="vibeConfirmTitle"></h2>
+                <p id="vibeConfirmText"></p>
+                <div class="vsKept"></div>
+                <div class="vsActions">
+                    <button id="vibeCancelClear" type="button"></button>
+                    <button id="vibeConfirmClear" type="button"></button>
+                </div>
+            </dialog>
             <dialog id="vibePick" class="sheet" aria-labelledby="vibePickTitle">
                 <h2 id="vibePickTitle">"Choose an SSH session"</h2>
                 <p id="vibePickInfo" role="status"></p>

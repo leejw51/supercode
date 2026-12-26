@@ -254,6 +254,7 @@ async function refresh(session = activeSession) {
   }
   $('status').textContent = [names[data.provider], data.model].filter(Boolean).join(' · ')
   $('status').title = $('status').textContent
+  $('status').dataset.aiMode = data.aiMode || ''
   $('cwdButton').textContent = data.cwd
   $('cwdButton').title = data.cwd
   $('modelQuick').textContent = data.model + '  ⌄'

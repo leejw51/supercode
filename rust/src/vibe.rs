@@ -24,6 +24,7 @@ struct Batch {
     stop: CancellationToken,
     workers: Arc<HashMap<String, CancellationToken>>,
     advisor: Arc<crate::advisor::BatchAdvice>,
+    mode: &'static str,
     previews: Arc<Mutex<HashMap<String, Value>>>,
     approvals: crate::activity::Run,
 }
@@ -110,7 +111,7 @@ fn status(db: &Connection, file: &std::path::Path, batch: Option<&Batch>) -> Res
         "Failed"
     };
     Ok(
-        json!({"batch":group,"running":batch.is_some(),"summary":format!("{action} · {done}/{} verified",participating),"rows":rows}),
+        json!({"batch":group,"mode":batch.map(|b|b.mode),"advising":batch.is_some_and(|b|b.advisor.active()),"running":batch.is_some(),"summary":format!("{action} · {done}/{} verified",participating),"rows":rows}),
     )
 }
 
@@ -258,18 +259,46 @@ pub fn handle_with_provider(
             }
             return Ok(result);
         }
-        Some("vibe-clear") => {
+        Some(action @ ("vibe-clear" | "vibe-clear-master" | "vibe-clear-node")) => {
             ensure!(
                 !runs.contains_key(&file),
                 "Stop the running batch before clearing history"
             );
-            clear_agent_history(&dir)?;
             db.pragma_update(None, "secure_delete", true)?;
+            if action == "vibe-clear-node" {
+                let id = v["id"].as_str().context("Missing terminal")?;
+                ensure!(
+                    id != "master"
+                        && db.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM ssh_terminals WHERE id=?1)",
+                            [id],
+                            |r| r.get::<_, bool>(0)
+                        )?,
+                    "Unknown terminal"
+                );
+                db.execute("DELETE FROM scrollback WHERE stream=?1", [id])?;
+                if let Some(last) = LAST.lock().unwrap().get(&file) {
+                    last.previews.lock().unwrap().remove(id);
+                }
+                ssh::clear_screens(&file, Some(id));
+                return Ok(json!({}));
+            }
+            if action == "vibe-clear-master" {
+                let tx = db.transaction()?;
+                tx.execute_batch(
+                    "DELETE FROM scrollback WHERE stream='master';
+                    DELETE FROM master_goals;
+                    UPDATE scrollback_epoch SET version=version+1;",
+                )?;
+                tx.commit()?;
+                return Ok(json!({}));
+            }
+            clear_agent_history(&dir)?;
             let tx = db.transaction()?;
             tx.execute_batch("DELETE FROM scrollback; DELETE FROM events; DELETE FROM node_context; DELETE FROM master_goals; DELETE FROM jobs; UPDATE scrollback_epoch SET version=version+1;")?;
             tx.commit()?;
             LAST.lock().unwrap().remove(&file);
-            ssh::clear_screens(&file);
+            ssh::clear_screens(&file, None);
             return Ok(json!({}));
         }
         Some("vibe-stop") => {
@@ -369,6 +398,7 @@ pub fn handle_with_provider(
                 .collect(),
         ),
         advisor: Default::default(),
+        mode: crate::advisor::mode(provider),
         previews: Default::default(),
         approvals: crate::activity::Activity::web(false),
     };
@@ -1419,6 +1449,7 @@ mod tests {
             workers: Default::default(),
             stop: Default::default(),
             advisor: Default::default(),
+            mode: "local",
             previews: Default::default(),
             approvals: crate::activity::Activity::web(false),
         };
@@ -1492,6 +1523,7 @@ mod tests {
             workers: Default::default(),
             stop: Default::default(),
             advisor: Default::default(),
+            mode: "local",
             previews: Default::default(),
             approvals: crate::activity::Activity::web(false),
         };
@@ -1672,6 +1704,7 @@ mod tests {
             workers: Default::default(),
             stop: Default::default(),
             advisor: Default::default(),
+            mode: "local",
             previews: Default::default(),
             approvals: crate::activity::Activity::web(false),
         };
@@ -1828,6 +1861,7 @@ mod tests {
             stop: Default::default(),
             workers: Arc::new(HashMap::from([(id, CancellationToken::new())])),
             advisor: Default::default(),
+            mode: "local",
             previews: Default::default(),
             approvals: crate::activity::Activity::web(false),
         };
@@ -1932,6 +1966,7 @@ mod tests {
                     .collect(),
             ),
             advisor: Default::default(),
+            mode: "local",
             previews: Default::default(),
             approvals: crate::activity::Activity::web(false),
         };
@@ -1964,6 +1999,7 @@ mod tests {
         if let Some(again) = rerun_goal {
             let replay = Batch {
                 group: "rerun".into(),
+                mode: "local",
                 previews: Default::default(),
                 ..b
             };
@@ -2048,6 +2084,7 @@ mod tests {
                     .collect(),
             ),
             advisor: Default::default(),
+            mode: "local",
             previews: Default::default(),
             approvals: crate::activity::Activity::web(false),
         };
@@ -2103,6 +2140,7 @@ mod tests {
         // Follow up through the regular agent loop, without the Quick Start scaffold.
         let next = Batch {
             group: "follow-up".into(),
+            mode: "local",
             previews: Default::default(),
             approvals: crate::activity::Activity::web(false),
             advisor: Default::default(),
@@ -2173,6 +2211,7 @@ mod tests {
             assert_eq!(selected.len(), 2);
             let custom = Batch {
                 group: "custom".into(),
+                mode: "local",
                 previews: Default::default(),
                 approvals: crate::activity::Activity::web(false),
                 ..next.clone()
@@ -2200,6 +2239,7 @@ mod tests {
             assert_eq!(selected.len(), 2);
             let replay = Batch {
                 group: "replay".into(),
+                mode: "local",
                 previews: Default::default(),
                 approvals: crate::activity::Activity::web(false),
                 ..custom
@@ -2289,6 +2329,7 @@ mod tests {
             stop: Default::default(),
             workers: Default::default(),
             advisor: Default::default(),
+            mode: "local",
             previews: Default::default(),
             approvals: crate::activity::Activity::web(false),
         };

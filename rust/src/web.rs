@@ -362,7 +362,13 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
     }
     if matches!(
         action,
-        "vibe-approve" | "vibe-status" | "vibe-start" | "vibe-stop" | "vibe-clear"
+        "vibe-approve"
+            | "vibe-status"
+            | "vibe-start"
+            | "vibe-stop"
+            | "vibe-clear"
+            | "vibe-clear-node"
+            | "vibe-clear-master"
     ) {
         let owner = app.auth.lock().unwrap().workspace();
         let provider = if action == "vibe-start" {

@@ -25,6 +25,7 @@ struct GridView {
     selected: Option<String>,
     focused: Option<String>,
     camera: Option<[f64; 5]>,
+    positions: HashMap<String, [f64; 2]>,
     vertical: bool,
 }
 
@@ -114,6 +115,11 @@ impl Workspace {
             ensure!(
                 state.order.len() <= 64
                     && state.order.iter().all(valid)
+                    && state.positions.len() <= 65
+                    && state.positions.iter().all(|(id, xy)| {
+                        (id == "master" || (valid(id) && state.order.contains(id)))
+                            && xy.iter().all(|v| v.abs() <= 30000.)
+                    })
                     && state
                         .group
                         .as_ref()
@@ -502,7 +508,7 @@ impl Hub {
     }
     pub fn snapshot(&self) -> Result<Value> {
         Ok(
-            json!({"active":self.active,"sessions":self.list()?,"wallet":self.owner()?.address,"provider":self.provider.name(),"cwd":self.base(self.active)?,"model":self.provider.model()}),
+            json!({"active":self.active,"sessions":self.list()?,"wallet":self.owner()?.address,"provider":self.provider.name(),"aiMode":crate::advisor::mode(self.provider),"cwd":self.base(self.active)?,"model":self.provider.model()}),
         )
     }
     pub fn current(&self) -> Result<Live> {
