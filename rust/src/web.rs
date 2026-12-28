@@ -564,6 +564,14 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             };
             return hub.choose(id, v["title"].as_str(), v["base"].as_str());
         }
+        if action == "server-status" {
+            anyhow::ensure!(v["provider"]==hub.provider.name(),"Provider changed");
+            let live=hub.get(v["session"].as_i64().context("session id")?)?;
+            drop(hub);
+            let Ok(mut agent)=live.try_lock_owned() else {return Ok(json!({"busy":true}))};
+            let session=&mut agent.session;
+            return Ok(json!({"server":session.server.snapshot(&session.library.cwd)?}));
+        }
         if action == "session-usage" {
             let id = v["session"].as_i64().context("session id")?;
             hub.base(id)?;
@@ -644,7 +652,9 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
         drop(hub);
         match action {
             "state" => {
-                if let Ok(agent) = guard {
+                if let Ok(mut agent) = guard {
+                    let session=&mut agent.session;
+                    state["server"]=json!(session.server.snapshot(&session.library.cwd)?);
                     state["rows"] = agent.history()["rows"].take();
                     state["notes"] = json!(agent.session.library.notes()?);
                     state["noteTags"] = json!(agent.session.library.note_tags()?);
@@ -665,7 +675,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                 if images.is_empty() && let Some(result)=crate::activity::CURRENT.sync_scope(run.clone(), ||crate::checkpoint::local_for(&agent.session,&input,&agent.provider.model())) {
                     return Ok(json!({"ok":true,"output":result?,"local":true,"timeline":run.timeline.lock().unwrap().snapshot()}));
                 }
-                let local=images.is_empty() && crate::mcp::matches(&input);
+                let local=images.is_empty() && (crate::mcp::matches(&input) || crate::pty::Server::matches(&input));
                 // Accepted work survives a browser disconnect.
                 let activity = run.clone();
                 let owner = app.auth.lock().unwrap().workspace()?;

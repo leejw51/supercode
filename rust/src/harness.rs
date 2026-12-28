@@ -39,7 +39,16 @@ for long projects. Do not store credentials. Check results before claiming compl
     let helpers = if remote {
         "Use project-local diagnostics and bounded noninteractive checks. The controller receives a bounded text preview of stdout and stderr. Filter long diagnostics in Bash. Never claim a graphical or network check ran if it was unavailable."
     } else {
-        r##"For temporary development services you can use a Bash tool command of the exact form
+        r##"When asked to run a persistent web server, return control promptly and leave the service running.
+Prefer an existing verified nonblocking project launcher (e.g. make start). Otherwise set
+background_port to the server port in phase verify with the plain foreground command, e.g.
+make run on 3000. This is equivalent to /server start 3000 make run. Use only one form.
+Use the actual port and a foreground command inside that wrapper. Bind to loopback by default.
+Never wait for a server to exit in ordinary Bash. Use /server status, /server logs or /server stop
+as separate Bash calls for this session's managed server. Never start a duplicate. If still starting,
+report that honestly and return without polling. For a listening HTTP server check once with a
+bounded request, then report URL and stop command. Only stop user-requested services on request.
+For temporary development services you can use a Bash tool command of the exact form
 /service-test {"start":"exec ...","ready":"...","check":"..."}. Run the server in the foreground.
 For a project with Playwright and Chromium installed use /ui-probe {"url":"http://127.0.0.1:PORT","steps":[{"action":"click","selector":"button"},{"action":"expect","selector":"main","value":"expected visible text"}]}. For frames add frame to a step. Use role and name instead of selector to test accessibility. Form actions include select, check, value and visible. For a confirm dialog add dialog: {type:"confirm",message:"...",accept:true} to the click step. Set trace:true for per-step timing. When the user wants a demo or PR walkthrough, set video:true to record an MP4 (requires FFmpeg with libx264) in the workspace. Set browserCache:true for one-time read-only access to installed Playwright browsers if needed. These options require interactive approval. Use isolated test data, report the recording filename and test results, and leave PR merge decisions to the user. Never publish recordings without permission. Optional start and ready scripts manage its server. Keep all work inside the project.
 For screenshots, inspect the visible symptom and relevant code, reproduce it, and verify the fix.
@@ -128,7 +137,7 @@ For games, exercise controls, collisions, objectives, progression, win/loss and 
 applicable. Check art, legibility, feedback and gameplay. Run the target runtime in a bounded
 smoke test. For web work use project-local Playwright or make test-browser. Run existing tests first.
 Reproduce the reported interaction, assert its visible result, and replay it after the fix.
-Inspect console errors and screenshots. Clean up processes you start. Fix issues and retest.
+Inspect console errors and screenshots. Clean up temporary test processes only. Fix issues and retest.
 Before finishing, compare the result to the request. Report how to run it, actual checks and
 remaining limitations. Do not defer in-scope work to an optional follow-up. Respect requests
 for examples, discussion only, no changes or stopping. Do not expand the user's scope.
@@ -192,7 +201,21 @@ pub fn run_approved(
     command: &str,
     browser: Option<crate::probe::BrowserGrant>,
 ) -> Result<(ExitStatus, String)> {
-    let (status, text) = if input.trim() == "/ui-test" || crate::probe::matches(input) {
+    #[cfg(target_os = "macos")]
+    let managed = if input.starts_with('!') && crate::pty::Server::launcher(command) {
+        use std::os::unix::process::ExitStatusExt;
+        let (code, text) = session
+            .server
+            .foreground(&session.library.cwd, command, 600)?;
+        Some((ExitStatus::from_raw(code << 8), text))
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "macos"))]
+    let managed = None;
+    let (status, text) = if let Some(result) = managed {
+        result
+    } else if input.trim() == "/ui-test" || crate::probe::matches(input) {
         crate::activity::show("🌐 Running project browser tests");
         execute_granted(
             command,

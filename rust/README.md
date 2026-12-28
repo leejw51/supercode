@@ -803,6 +803,39 @@ for unfamiliar tasks and keep independent backups.
   merge. Review new files carefully, particularly generated build artifacts.
   A successful merge gets its own undo checkpoint.
 
+### Background project server
+
+In Vibe Coding or the interactive CLI, ask to start the project server in
+the background. For a foreground command such as `make run` on port 3000,
+you can also type these commands directly without an AI call.
+
+```text
+/server start 3000 make run
+/server status
+/server logs
+/server stop
+```
+
+On macOS, Supercode also watches common foreground launchers such as
+`make run`, `cargo run` and `npm run dev` in the project sandbox, including
+explicit `!` runs. Once their process group opens a local IPv4 listening
+port, the session takes over the process and returns control. Builds without
+a listener still wait for completion. Use the explicit wrapper above for
+custom launchers or to return while the project is still compiling.
+
+In Vibe Coding, the AI can also supply `background_port` with a foreground Bash command
+in its verification step. In the web console, the session shows the port,
+a log viewer and a stop button. If the process exits, its exit code and recent
+output remain available until you dismiss it or start another server.
+
+The start command checks the server machine’s loopback port for up to two
+seconds. "Starting" means the process is still running but the port is not
+ready. "Listening" confirms a TCP connection, not application health.
+The session keeps the last 64 KiB of output. Each session owns one managed
+server until stopped, unloaded or Supercode exits. This does not expose
+a new remote URL. For an existing detached launcher use `!make start`
+and its own stop command instead.
+
 ### Project terminal
 
 Use a foreground command in the interactive CLI or a server session.

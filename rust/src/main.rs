@@ -391,6 +391,10 @@ async fn run(mode: Mode, choice: Option<Provider>) -> Result<()> {
     let mut api = None;
     let mut terminals = pty::Terminals::default();
     while let Some((input, images)) = term.read()? {
+        if images.is_empty() && pty::Server::matches(&input) {
+            term.answer(session.server.handle(&session.library.cwd, &input).await)?;
+            continue;
+        }
         if pty::matches(&input) {
             term.answer(terminals.handle(session.id, &session.library.cwd, &input))?;
             continue;

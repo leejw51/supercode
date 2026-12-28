@@ -101,6 +101,15 @@ impl Agent {
             !input.is_empty() && input.len() <= 32768,
             "invalid prompt length"
         );
+        if images.is_empty() && crate::pty::Server::matches(input) {
+            return Ok((
+                true,
+                self.session
+                    .server
+                    .handle(&self.session.library.cwd, input)
+                    .await?,
+            ));
+        }
         if images.is_empty()
             && let Some(result) = self.session.library.slash(input)
         {

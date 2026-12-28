@@ -14,6 +14,7 @@ pub struct Session {
     path: Option<PathBuf>,
     pub id: i64,
     pub items: Vec<Value>,
+    pub server: crate::pty::Server,
 }
 
 fn unpack(data: &[u8]) -> Result<(u64, Value)> {
@@ -120,6 +121,7 @@ impl Session {
             path: Some(dir.join(format!("{id}.jsonl"))),
             id,
             items: vec![],
+            server: Default::default(),
         })
     }
     pub fn bind_transcript(&mut self, dir: &std::path::Path, p: crate::Provider) -> Result<()> {
@@ -150,6 +152,7 @@ impl Session {
             path: export.then(|| dir.join(format!("{id}.jsonl"))),
             id,
             items: vec![],
+            server: Default::default(),
         };
         if resume {
             s.export()?;

@@ -234,6 +234,38 @@ assert.deepEqual(JSON.parse(archived.output), [{ id: second, title: 'Parallel wo
 await post('run', { session: first, input: '/unarchive ' + second })
 assert(JSON.stringify((await post('state', { session: second })).rows).includes('session-two'))
 console.log('PASS archive, busy rejection and session restoration')
+// A foreground HTTP server must survive the request without occupying the session.
+{
+  const { createServer } = await import('node:net')
+  const reservation = createServer()
+  await new Promise((resolve) => reservation.listen(0, '127.0.0.1', resolve))
+  const port = reservation.address().port
+  await new Promise((resolve) => reservation.close(resolve))
+  const control = (input) => post('run', { session: second, input })
+  const command = `/server start ${port} exec node -e "require('http').createServer((q,r)=>r.end('ready')).listen(${port},'127.0.0.1',()=>console.log('server online'))"`
+  const result = await control(command)
+  assert(result.local && result.ok)
+  assert.match(result.output, /Listening/)
+  const status = () => post('server-status', { provider: initial.provider, session: second })
+  assert.equal((await status()).server.port, port)
+  assert.equal((await control('!echo next')).output.trim(), 'next')
+  assert.equal(await (await fetch('http://127.0.0.1:' + port)).text(), 'ready')
+  assert.match((await control('/server logs')).output, /server online/)
+  await post('run', { session: first, input: '/server stop' }, 400)
+  await post('run', { session: second, input: command }, 400)
+  assert.match((await control('/server status')).output, /Listening/)
+  assert.match((await control('/server stop')).output, /stopped/)
+  assert.equal((await status()).server, null)
+  await assert.rejects(fetch('http://127.0.0.1:' + port))
+  if (process.platform === 'darwin') {
+    const foreground = await control('!python3 -m http.server ' + port + ' --bind 127.0.0.1')
+    assert.match(foreground.output, /Listening/)
+    assert.equal((await control('!echo still-responsive')).output.trim(), 'still-responsive')
+    assert.equal((await fetch('http://127.0.0.1:' + port)).status, 200)
+    assert.match((await control('/server stop')).output, /stopped/)
+  }
+  console.log('PASS background web server, next command, session isolation and stop')
+}
 await post('run', { session: second, input: '/pty start read value; echo received-$value' })
 await post('run', { session: first, input: '/pty read' }, 400)
 await post('run', { session: first, input: '/archive ' + second }, 400)

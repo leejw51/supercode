@@ -4239,3 +4239,27 @@ body,
     max-width: calc(100vw - 244px);
   }
 }
+
+#projectServer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin: 12px 0;
+  border: 1px solid color-mix(in srgb, var(--mint) 30%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--mint) 6%, transparent);
+}
+#projectServer strong {
+  margin-right: auto;
+  color: var(--mint);
+  font: 13px var(--mono);
+}
+#projectServer pre {
+  flex: 0 0 100%;
+  max-height: 24vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -478,6 +478,74 @@ function edit(name = '') {
   $('noteTags').value = Object.hasOwn(noteTags, name) ? noteTags[name] : ''
   $('remove').hidden = !Object.hasOwn(notes, name)
 }
+let serverTimer
+function showServer(server) {
+  clearTimeout(serverTimer)
+  $('projectServer')?.remove()
+  if (!server) return
+  const target = { session: activeSession, provider: activeProvider }
+  const ko = document.documentElement.lang === 'ko'
+  const panel = document.createElement('div')
+  panel.id = 'projectServer'
+  const label = document.createElement('strong')
+  const logs = document.createElement('button')
+  const stop = document.createElement('button')
+  const output = document.createElement('pre')
+  output.hidden = true
+  logs.textContent = ko ? '로그' : 'Logs'
+  stop.textContent = ko ? '중지' : 'Stop'
+  panel.append(label, logs, stop, output)
+  const log = $('log')
+  log.append(panel)
+  log.scrollTop = log.scrollHeight
+  const current = () =>
+    panel.isConnected && target.session === activeSession && target.provider === activeProvider
+  function update(info) {
+    if (!info) return panel.remove()
+    const running = info.exit == null
+    label.textContent =
+      (running ? '● ' : '○ ') +
+      (ko ? '서버' : 'Server') +
+      ' · ' +
+      info.port +
+      (running ? '' : (ko ? ' · 종료 ' : ' · Exit ') + info.exit)
+    if (!running) stop.textContent = ko ? '닫기' : 'Dismiss'
+    if (running)
+      serverTimer = setTimeout(async () => {
+        if (!current()) return
+        try {
+          const data = await api('server-status', target)
+          if (current()) update(data.busy ? info : data.server)
+        } catch (e) {
+          if (current()) warn(e)
+        }
+      }, 4000)
+  }
+  update(server)
+  logs.onclick = async () => {
+    if (!output.hidden) return (output.hidden = true)
+    try {
+      const data = await api('run', { ...target, input: '/server logs' })
+      if (!current()) return
+      output.textContent = data.output
+      output.hidden = false
+      output.scrollTop = output.scrollHeight
+      log.scrollTop = log.scrollHeight
+    } catch (e) {
+      warn(e)
+    }
+  }
+  stop.onclick = async () => {
+    stop.disabled = true
+    try {
+      await api('run', { ...target, input: '/server stop' })
+      if (current()) panel.remove()
+    } catch (e) {
+      stop.disabled = false
+      warn(e)
+    }
+  }
+}
 async function refresh(session = activeSession) {
   const ticket = ++refreshId
   clearTimeout(poll)
@@ -523,6 +591,7 @@ async function refresh(session = activeSession) {
     else if (!data.rows.length) window.welcomePanel()
     for (const entry of data.rows) row(...entry)
   }
+  showServer(data.server)
   notes = data.notes
   noteTags = data.noteTags || {}
   renderNotes()

@@ -2574,3 +2574,68 @@ pub(crate) fn new_cli_steps() -> Vec<Value> {
         reply("DONE"),
     ]
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn plain_make_run_returns_with_live_http_server() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("work");
+    std::fs::create_dir(&root)?;
+    let cwd = root.to_str().unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    std::fs::write(
+        root.join("Makefile"),
+        format!("run:\n\t@exec python3 -m http.server {port} --bind 127.0.0.1\n"),
+    )?;
+    let mut s = store::Session::open(dir.path().join("history"), cwd, false)?;
+    let mut launch = step("launch", "verify", "make run");
+    let mut args: Value = serde_json::from_str(launch["arguments"].as_str().unwrap())?;
+    args["timeout_seconds"] = json!(4);
+    launch["arguments"] = json!(args.to_string());
+    let (api, worker) = scripted_model(vec![launch])?;
+    let answer = api.turn(&mut s, "run", &vec![]).await?;
+    assert!(answer.contains(&format!("127.0.0.1:{port}")), "{answer}");
+    assert_eq!(worker.join().unwrap()?.len(), 1);
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/"))
+            .await?
+            .status()
+            .is_success()
+    );
+    s.server.handle(cwd, "/server stop").await?;
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn custom_server_tool_background_port() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let mut s = store::Session::open(dir.path().join("history"), cwd, false)?;
+    let mut launch = step(
+        "custom",
+        "verify",
+        &format!("exec python3 -m http.server {port} --bind 127.0.0.1"),
+    );
+    let mut args: Value = serde_json::from_str(launch["arguments"].as_str().unwrap())?;
+    args["background_port"] = json!(port);
+    launch["arguments"] = json!(args.to_string());
+    let (api, worker) = scripted_model(vec![launch])?;
+    let answer = api.turn(&mut s, "서버 실행해줘", &vec![]).await?;
+    assert!(answer.contains("Listening"), "{answer}");
+    let requests = worker.join().unwrap()?;
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]["tools"][0]
+            .to_string()
+            .contains("background_port")
+    );
+    assert_eq!(s.server.snapshot(cwd)?.unwrap()["port"], port);
+    s.server.handle(cwd, "/server stop").await?;
+    assert!(s.server.snapshot(cwd)?.is_none());
+    Ok(())
+}

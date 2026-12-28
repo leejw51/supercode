@@ -827,7 +827,7 @@ pub(crate) fn recent_launcher(items: &[Value], choices: &str) -> Option<String> 
 }
 
 // Route bare run requests to every selected node. Each agent picks its own launcher.
-fn run_only(text: &str) -> bool {
+pub(crate) fn run_only(text: &str) -> bool {
     matches!(
         text.trim().to_ascii_lowercase().as_str(),
         "run"

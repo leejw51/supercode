@@ -80,13 +80,14 @@ fn advance_request(session: &mut store::Session, messages: Vec<Value>) -> Result
 
 async fn run_tool(
     call: &PendingCall,
-    cwd: &str,
+    session: &mut store::Session,
     task: &mut task::Task,
     screenshots: &mut images::Images,
     scratch: &tempfile::TempDir,
     hooks: &crate::hooks::Hooks,
     remote: Option<&mut crate::vibe::RemoteShell<'_>>,
 ) -> Result<String> {
+    let cwd = session.library.cwd.as_str();
     if let Some(error) = call.error {
         return Ok(error.into());
     }
@@ -148,9 +149,37 @@ async fn run_tool(
         .is_none()
         .then(|| crate::code_preview::begin(phase, command))
         .flatten();
-    let (status, description, mut text) = if let Some(shell) = remote {
+    #[cfg(target_os = "macos")]
+    let launch =
+        if remote.is_none() && extra.is_none() && !edit && crate::pty::Server::launcher(command) {
+            Some(session.server.foreground(cwd, command, seconds))
+        } else {
+            None
+        };
+    #[cfg(not(target_os = "macos"))]
+    let launch: Option<Result<(i32, String)>> = None;
+    let (status, description, mut text) = if let Some(result) = launch {
+        match result {
+            Ok((code, text)) => (
+                Some(code),
+                if session.server.active() {
+                    "Server control".into()
+                } else {
+                    format!("exit status: {code}")
+                },
+                text,
+            ),
+            Err(err) => (Some(1), "Launch failed".into(), err.to_string()),
+        }
+    } else if let Some(shell) = remote {
         let (code, text) = shell.run(phase, command, seconds, extra).await?;
         (Some(code), format!("exit status: {code}"), text)
+    } else if crate::pty::Server::matches(command) {
+        ensure!(extra.is_none(), "Server must stay in the project");
+        match session.server.handle(cwd, command).await {
+            Ok(text) => (Some(0), "Server control".to_owned(), text),
+            Err(err) => (Some(1), "Server control failed".to_owned(), err.to_string()),
+        }
     } else {
         if edit
             && let Some(cmd) = &hooks.before
@@ -527,7 +556,14 @@ impl Api {
                         "tools":[{"type":"function","name":"bash","description":"Execute a noninteractive Bash script. Returns status and a 32 KiB preview. Use the returned log path for more detail within this turn.",
                         "strict":true,"parameters":{"type":"object","properties":{"timeout_seconds":{"type":["integer","null"],"description":"Use null for 120s default. Inspect always takes at most 10s. Other commands may request up to 600s."},"command":{"type":"string"},"summary":{"type":"string","description":"Brief action shown to the user in their language. No commands, paths or secrets."},"remaining":{"type":"array","items":{"type":"string"},"description":"Optional planning notes for remaining requested work. Use [] when unnecessary."},"phase":{"type":"string","enum":["inspect","edit","artwork","debug","verify","playtest"],"description":"Separate changes from tests. artwork creates or integrates visual assets. verify runs tests. playtest executes a game and exercises controls."}},"required":["command","phase","summary","remaining","timeout_seconds"],"additionalProperties":false}}]
                     });
-                    if !local {
+                    if local {
+                        let params = &mut body["tools"][0]["parameters"];
+                        params["properties"]["background_port"] = json!({"type":["integer","null"],"description":"For a user-requested persistent server, specify its loopback port (1-65535) and provide the foreground command. Returns control without waiting for exit. Use null for builds, tests, one-shot or already detached commands."});
+                        params["required"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("background_port"));
+                    } else {
                         body["tools"][0]["description"] = json!(
                             "Execute Bash in this SSH project. Each call starts at the project root. Output is a bounded text preview. Use available project tools directly."
                         );
@@ -623,8 +659,29 @@ impl Api {
                         .as_array_mut()
                         .map(std::mem::take)
                         .context("missing output")?;
-                    let calls =
+                    let mut calls =
                         pending_calls(&mut response, mode.is_none() && !drafting, offer_question)?;
+                    // Expand before command approval and journaling so the user sees the actual launch.
+                    for call in &mut calls {
+                        let port = &call.input["background_port"];
+                        if !port.is_null()
+                            && let Some(cmd) = call.input["command"].as_str()
+                        {
+                            if local
+                                && let Some(n @ 1..=65535) = port.as_u64()
+                                && !cmd.trim().is_empty()
+                                && !cmd.trim_start().starts_with('/')
+                                && call.input["phase"] == "verify"
+                            {
+                                call.input["command"] = json!(format!("/server start {n} {cmd}"));
+                            } else {
+                                call.error = Some(
+                                    "Use a port from 1 to 65535 with a local foreground command in phase verify, or null for ordinary commands.",
+                                );
+                                call.input["command"] = Value::Null;
+                            }
+                        }
+                    }
                     if response.iter().any(|item| {
                         item["type"] == "function_call"
                             && item["name"] == "ask_user"
@@ -719,6 +776,7 @@ impl Api {
                     } else {
                         None
                     };
+                    let mut started = None;
                     for call in &step.calls {
                         if journal::stale(revision, false)? {
                             results.push("Skipped due to newer user instructions.".into());
@@ -798,7 +856,7 @@ impl Api {
                         }
                         let result = run_tool(
                             call,
-                            &cwd,
+                            session,
                             &mut task,
                             &mut screenshots,
                             &scratch,
@@ -812,6 +870,35 @@ impl Api {
                             repo.save(session, before)?;
                         }
                         results.push(result?);
+                        if local
+                            && objective.is_none()
+                            && recovery.is_none()
+                            && revision == 0
+                            && session.server.active()
+                            && (crate::vibe::run_only(prompt)
+                                || matches!(
+                                    prompt.trim().to_ascii_lowercase().as_str(),
+                                    "make run"
+                                        | "cargo run"
+                                        | "run server"
+                                        | "start server"
+                                        | "run the server"
+                                        | "run project"
+                                        | "서버 실행"
+                                        | "서버 실행해줘"
+                                        | "프로젝트 실행"
+                                        | "프로젝트 실행해줘"
+                                ))
+                            && let Some(output) = results
+                                .last()
+                                .and_then(|s| s.strip_prefix("Server control\n"))
+                            && (output.starts_with("Listening ·")
+                                || output.starts_with("Starting ·"))
+                        {
+                            started = Some(output.to_owned());
+                            results.resize(step.calls.len(), "Skipped after server launch.".into());
+                            break;
+                        }
                         if matches!(call.input["phase"].as_str(), Some("edit" | "artwork"))
                             && let Ok(Err(_)) =
                                 crate::checkpoint::DRAFT.try_with(crate::checkpoint::Draft::save)
@@ -855,7 +942,17 @@ impl Api {
                     journal::record("saved", json!(session.items.len()))?;
                     // A run request ends with the program exit status. Do not ask
                     // the model to run tests, review or repair the project afterward.
-                    phase = if (launchers.is_some() && task.used_bash()) || ran_example {
+                    phase = if let Some(answer) = started
+                        && !journal::stale(revision, true)?
+                    {
+                        advance_request(
+                            session,
+                            vec![
+                                json!({"role":"assistant","type":"message","content":[{"type":"output_text","text":answer}]}),
+                            ],
+                        )?;
+                        LoopPhase::Done(answer)
+                    } else if (launchers.is_some() && task.used_bash()) || ran_example {
                         LoopPhase::Done("Program execution finished. See terminal output.".into())
                     } else {
                         LoopPhase::StartStep
@@ -1009,6 +1106,60 @@ mod hook_tests {
     use super::*;
 
     #[tokio::test]
+    async fn server_tool_returns_before_exit_and_reports_launch_errors() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let cwd = tmp.path().to_str().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let mut s = store::Session::open(tmp.path().join("data"), cwd, false)?;
+        let hooks = crate::hooks::load(&s)?;
+        let log = journal::Journal::open(&s, false)?.0;
+        journal::CURRENT
+            .scope(log, async {
+                let mut task = task::Task::new("run server", &[]);
+                let scratch = tempfile::tempdir()?;
+                let mut images = vec![];
+                for (id, command, expected) in [
+                    (
+                        "fail",
+                        format!("/server start {port} exit 2"),
+                        "Server control failed",
+                    ),
+                    (
+                        "start",
+                        format!("/server start {port} exec sleep 30"),
+                        "Starting · port not ready",
+                    ),
+                    ("next", "printf next-command".into(), "next-command"),
+                    ("stop", "/server stop".into(), "Server stopped"),
+                ] {
+                    let call = PendingCall {
+                        id: id.into(),
+                        input: json!({"phase":"verify","command":command}),
+                        error: None,
+                    };
+                    let result = tokio::time::timeout(
+                        std::time::Duration::from_secs(6),
+                        run_tool(
+                            &call,
+                            &mut s,
+                            &mut task,
+                            &mut images,
+                            &scratch,
+                            &hooks,
+                            None,
+                        ),
+                    )
+                    .await??;
+                    assert!(result.contains(expected), "{result}");
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
     async fn only_scoped_hooks_run_around_claimed_edits() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let work = tmp.path().join("work");
@@ -1036,14 +1187,32 @@ mod hook_tests {
                     error: None,
                 };
                 let edit = call("edit1", "printf E >> trace");
-                run_tool(&edit, cwd, &mut task, &mut images, &scratch, &hooks, None).await?;
-                run_tool(&edit, cwd, &mut task, &mut images, &scratch, &hooks, None).await?;
+                run_tool(
+                    &edit,
+                    &mut s,
+                    &mut task,
+                    &mut images,
+                    &scratch,
+                    &hooks,
+                    None,
+                )
+                .await?;
+                run_tool(
+                    &edit,
+                    &mut s,
+                    &mut task,
+                    &mut images,
+                    &scratch,
+                    &hooks,
+                    None,
+                )
+                .await?;
                 assert_eq!(std::fs::read_to_string(work.join("trace"))?, "BEA");
                 hooks.before = Some("exit 2".into());
                 assert!(
                     run_tool(
                         &call("edit2", "printf X >> trace"),
-                        cwd,
+                        &mut s,
                         &mut task,
                         &mut images,
                         &scratch,
@@ -1059,7 +1228,7 @@ mod hook_tests {
                 assert!(
                     run_tool(
                         &call("edit3", "printf Y >> trace"),
-                        cwd,
+                        &mut s,
                         &mut task,
                         &mut images,
                         &scratch,

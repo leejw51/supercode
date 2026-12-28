@@ -242,6 +242,38 @@ async function test() {
     await page.click('#send')
     await page.waitForSelector('#log .shell:has-text("session-restored")')
     await page.waitForSelector('#clearSession:enabled')
+    if (process.platform === 'darwin') {
+      const reserve = require('node:net').createServer().listen(0, '127.0.0.1')
+      await once(reserve, 'listening')
+      const port = reserve.address().port
+      await new Promise((resolve) => reserve.close(resolve))
+      await page.fill(
+        '#input',
+        `/server start ${port} echo online; exec python3 -m http.server ${port} --bind 127.0.0.1`,
+      )
+      await page.click('#send')
+      await page.waitForSelector('#projectServer')
+      await page.waitForSelector('#send:enabled')
+      await page.reload()
+      await page.waitForSelector('#projectServer')
+      await page.click('#projectServer button:first-of-type')
+      await page.waitForSelector('#projectServer pre:has-text("online")')
+      await page.click('#projectServer button:last-of-type')
+      await page.waitForSelector('#projectServer', { state: 'detached' })
+      await page.fill('#input', `/server start ${port} sleep 3; echo launch-failed; exit 7`)
+      await page.click('#send')
+      await page.waitForSelector('#projectServer strong:has-text("7")', { timeout: 12000 })
+      await page.waitForFunction(
+        () => / 7$/.test(document.querySelector('#projectServer strong')?.textContent),
+        null,
+        { timeout: 12000 },
+      )
+      await page.click('#projectServer button:first-of-type')
+      await page.waitForSelector('#projectServer pre:has-text("launch-failed")')
+      await page.click('#projectServer button:last-of-type')
+      await page.waitForSelector('#projectServer', { state: 'detached' })
+      console.log('PASS background server, reload, logs, stop and delayed exit status')
+    }
     const savedId = await page.getAttribute('#sessions .chosen', 'title')
     await page.click('#manageSessions')
     await page.click('#sessionList > div:has-text("Parallel work") [data-action=archive]')

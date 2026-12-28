@@ -115,14 +115,218 @@ impl Terminal {
         let state = self
             .status
             .map_or_else(|| "Running".to_owned(), |code| format!("Exited {code}"));
+        Ok(format!("{state}\n{}", self.output()))
+    }
+    fn output(&self) -> String {
         let mut tail = self.tail.lock().unwrap();
-        let text = String::from_utf8_lossy(tail.make_contiguous())
+        String::from_utf8_lossy(tail.make_contiguous())
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-            .collect::<String>();
-        Ok(format!("{state}\n{text}"))
+            .collect::<String>()
     }
 }
+// A server has its own terminal so an AI command can never read or stop the
+// user's interactive PTY. The session owns the process group and bounded log.
+#[derive(Default)]
+pub struct Server(Option<(Terminal, u16)>);
+
+// Check only the process group created for this command. A URL printed in
+// a log, or an unrelated server already listening, cannot complete the turn.
+#[cfg(target_os = "macos")]
+fn listener(group: u32) -> Option<u16> {
+    let result = std::process::Command::new("/usr/sbin/lsof")
+        .args([
+            "-nP",
+            "-a",
+            "-g",
+            &group.to_string(),
+            "-iTCP",
+            "-sTCP:LISTEN",
+            "-Fn",
+        ])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&result.stdout)
+        .lines()
+        .find_map(|line| {
+            let (host, port) = line.strip_prefix('n')?.rsplit_once(':')?;
+            matches!(host, "127.0.0.1" | "*" | "0.0.0.0")
+                .then(|| port.parse().ok())
+                .flatten()
+        })
+}
+
+impl Server {
+    #[cfg(target_os = "macos")]
+    pub fn launcher(command: &str) -> bool {
+        if command.contains(['\n', ';', '|', '&', '<', '>', '`', '$']) {
+            return false;
+        }
+        let words = command.split_whitespace().collect::<Vec<_>>();
+        let words = words.strip_prefix(&["exec"]).unwrap_or(&words);
+        matches!(
+            words,
+            ["make"]
+                | ["make", "run" | "serve" | "dev", ..]
+                | ["cargo" | "go", "run", ..]
+                | [
+                    "npm" | "yarn" | "pnpm" | "bun",
+                    "start" | "dev" | "serve",
+                    ..
+                ]
+                | ["npm" | "pnpm" | "bun", "run", "start" | "dev" | "serve", ..]
+                | ["python3" | "python", "-m", "http.server", ..]
+                | ["node", "server.js" | "server.mjs", ..]
+                | ["uvicorn" | "vite", ..]
+                | ["flask", "run", ..]
+                | ["trunk", "serve", ..]
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn foreground(&mut self, cwd: &str, command: &str, seconds: u64) -> Result<(i32, String)> {
+        use std::time::{Duration, Instant};
+        if let Some((term, _)) = &mut self.0 {
+            term.read()?;
+            ensure!(
+                term.status.is_some(),
+                "Server already running. Use /server status or /server stop"
+            );
+        }
+        let mut term = Terminal::launch(cwd, command)?;
+        let group = term.child.process_id().context("Missing process group")?;
+        let start = Instant::now();
+        let mut next = Duration::from_millis(200);
+        loop {
+            ensure!(!crate::activity::cancelled(), "Cancelled");
+            if let Some(exit) = term.child.try_wait()? {
+                term.status = Some(exit.exit_code());
+                std::thread::sleep(Duration::from_millis(30));
+                return Ok((exit.exit_code() as i32, term.output()));
+            }
+            if start.elapsed() >= Duration::from_secs(seconds) {
+                return Ok((
+                    124,
+                    format!("Command timed out after {seconds}s\n{}", term.read()?),
+                ));
+            }
+            if start.elapsed() >= next {
+                if let Some(port) = listener(group)
+                    && term.child.try_wait()?.is_none()
+                {
+                    self.0 = Some((term, port));
+                    return Ok((0, server_state(port, true)));
+                }
+                next = start.elapsed() + Duration::from_millis(450);
+                crate::activity::show(format!("Running · {}s", start.elapsed().as_secs()));
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|(term, _)| term.status.is_none())
+    }
+
+    pub fn matches(input: &str) -> bool {
+        input.split_whitespace().next() == Some("/server")
+    }
+
+    pub fn snapshot(&mut self, cwd: &str) -> Result<Option<serde_json::Value>> {
+        let Some((term, port)) = &mut self.0 else {
+            return Ok(None);
+        };
+        if term.cwd != cwd {
+            return Ok(None);
+        }
+        if term.status.is_none() {
+            term.status = term.child.try_wait()?.map(|s| s.exit_code());
+        }
+        Ok(Some(serde_json::json!({"port":port,"exit":term.status})))
+    }
+
+    pub async fn handle(&mut self, cwd: &str, input: &str) -> Result<String> {
+        let args = input.trim().strip_prefix("/server").unwrap_or("").trim();
+        if args == "stop" {
+            let (mut terminal, _) = self.0.take().context("No server in this session")?;
+            let _ = terminal.input.try_send(vec![3]);
+            for _ in 0..10 {
+                if terminal.child.try_wait()?.is_some() {
+                    terminal.status = Some(0);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+            return Ok("Server stopped".into());
+        }
+        let listening = |port: u16| {
+            std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                std::time::Duration::from_millis(50),
+            )
+            .is_ok()
+        };
+        if matches!(args, "status" | "logs") {
+            let (term, port) = self.0.as_mut().context("No server in this session")?;
+            ensure!(
+                term.cwd == cwd,
+                "Server belongs to another folder. Use /server stop first."
+            );
+            let log = term.read()?;
+            if args == "logs" {
+                return Ok(log);
+            }
+            ensure!(term.status.is_none(), "Server exited. Use /server logs");
+            return Ok(server_state(*port, listening(*port)));
+        }
+        let (port, cmd) = args
+            .strip_prefix("start ")
+            .and_then(|s| s.trim_start().split_once(char::is_whitespace))
+            .context(
+                "Use /server start PORT COMMAND, /server status, /server logs or /server stop",
+            )?;
+        let port = port.parse::<u16>()?;
+        ensure!(port != 0, "Specify a nonzero loopback port");
+        if let Some((term, _)) = &mut self.0 {
+            term.read()?;
+            ensure!(
+                term.status.is_some(),
+                "Server already running. Use /server status or /server stop"
+            );
+        }
+        ensure!(!listening(port), "Port {port} is already in use");
+        let mut term = Terminal::launch(cwd, cmd)?;
+        let start = std::time::Instant::now();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            ensure!(!crate::activity::cancelled(), "Cancelled");
+            if term.child.try_wait()?.is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                anyhow::bail!(
+                    "Server command exited during startup. Use a foreground command.\n{}",
+                    term.read()?
+                );
+            }
+            let ready = listening(port);
+            if ready || start.elapsed() >= std::time::Duration::from_secs(2) {
+                self.0 = Some((term, port));
+                return Ok(server_state(port, ready));
+            }
+        }
+    }
+}
+fn server_state(port: u16, ready: bool) -> String {
+    let state = if ready {
+        "Listening"
+    } else {
+        "Starting · port not ready yet"
+    };
+    format!(
+        "{state} · http://127.0.0.1:{port} (server host)\n/server status · /server logs · /server stop"
+    )
+}
+
 pub fn matches(input: &str) -> bool {
     input.split_whitespace().next() == Some("/pty")
 }
