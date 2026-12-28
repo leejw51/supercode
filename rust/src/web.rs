@@ -156,6 +156,24 @@ pub fn router(
             }),
         )
         .route(
+            "/activity-file.png",
+            get(|| async {
+                (
+                    [("content-type", "image/png")],
+                    include_bytes!("../web/activity-file.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/activity-folder.png",
+            get(|| async {
+                (
+                    [("content-type", "image/png")],
+                    include_bytes!("../web/activity-folder.png").as_slice(),
+                )
+            }),
+        )
+        .route(
             "/app.js",
             get(|| async {
                 (
@@ -601,7 +619,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             {
                 run.cancel();
             }
-            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"workers":run.as_ref().map(|r|r.workers()),"question":run.as_ref().and_then(|r|r.questions.as_ref()?.current()),"approval":run.as_ref().and_then(|r|r.approval()),"recent":run.map(|r|r.recent())}));
+            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"workers":run.as_ref().map(|r|r.workers()),"question":run.as_ref().and_then(|r|r.questions.as_ref()?.current()),"approval":run.as_ref().and_then(|r|r.approval()),"source":run.as_ref().and_then(|r|r.source.lock().unwrap().clone()),"timeline":run.as_ref().map(|r|r.timeline.lock().unwrap().snapshot())}));
         }
         let guard = live.try_lock_owned();
         let ask = action == "run" && crate::settings::read()?.get("WEB_ASK_BASH").is_some_and(|v|v!=false);
@@ -630,8 +648,8 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                 let mut agent = guard.context("Session busy")?;
                 let input = v["input"].as_str().context("missing input")?.to_owned();
                 let images = crate::images::from_web(&v["images"])?;
-                if images.is_empty() && let Some(result)=crate::checkpoint::local_for(&agent.session,&input,&agent.provider.model()) {
-                    return Ok(json!({"ok":true,"output":result?,"local":true}));
+                if images.is_empty() && let Some(result)=crate::activity::CURRENT.sync_scope(run.clone(), ||crate::checkpoint::local_for(&agent.session,&input,&agent.provider.model())) {
+                    return Ok(json!({"ok":true,"output":result?,"local":true,"timeline":run.timeline.lock().unwrap().snapshot()}));
                 }
                 let local=images.is_empty() && crate::mcp::matches(&input);
                 // Accepted work survives a browser disconnect.
@@ -645,7 +663,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                     }
                 })
                 .await??;
-                Ok(json!({"ok":ok,"output":out,"usage":activity.usage(),"local":local}))
+                Ok(json!({"ok":ok,"output":out,"usage":activity.usage(),"local":local,"timeline":activity.timeline.lock().unwrap().snapshot()}))
             }
             _ => anyhow::bail!("unknown action"),
         }

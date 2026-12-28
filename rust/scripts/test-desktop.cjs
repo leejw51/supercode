@@ -45,6 +45,109 @@ async function test() {
     assert.equal(await page.isVisible('#logout'), false)
     await page.waitForSelector('#sessions .chosen')
     assert.equal(await page.isVisible('#taskProgress'), false)
+    const code = [
+      'pub fn quicksort(values: &mut [i32]) {',
+      '    if values.len() < 2 { return; }',
+      '    let last = values.len() - 1;',
+      '    let pivot = values[last];',
+      '    let mut split = 0;',
+      '    for i in 0..last {',
+      '        if values[i] < pivot {',
+      '            values.swap(i, split);',
+      '            split += 1;',
+      '        }',
+      '    }',
+      '    values.swap(last, split);',
+      '    let (left, right) = values.split_at_mut(split);',
+      '    quicksort(left);',
+      '    quicksort(&mut right[1..]);',
+      '}',
+    ]
+    const patch = [
+      'diff --git a/src/sort.rs b/src/sort.rs',
+      '@@ -1,3 +1,16 @@',
+      ' ' + code[0],
+      '-    todo!()',
+      ...code.slice(1, -1).map((s) => '+' + s),
+      ' }',
+      '',
+    ].join('\n')
+    const timeline = { steps: [], patches: [] }
+    let run, draft
+    await page.route('**/api', (route) => {
+      const req = route.request().postDataJSON()
+      if (req.action === 'run') {
+        run = route
+        return
+      }
+      if (req.action === 'progress')
+        return route.fulfill({
+          json: {
+            busy: true,
+            label: 'Preparing Bash',
+            recent: ['API #5 · Cost unavailable'],
+            timeline,
+            source: draft,
+          },
+        })
+      return route.continue()
+    })
+    await page.fill('#input', 'Implement quicksort in Rust and run the tests.')
+    await page.click('#send')
+    for (const [kind, files] of [
+      ['search', []],
+      ['read', ['src/lib.rs', 'src/sort.rs']],
+      ['edit', ['src/sort.rs']],
+    ]) {
+      if (timeline.steps.length) timeline.steps.at(-1).state = 'done'
+      timeline.steps.push({ kind, files, id: timeline.steps.length + 1 })
+      await page.waitForSelector('.workStep[data-kind="' + kind + '"]')
+    }
+    assert.doesNotMatch(await page.textContent('#log'), /API #5|Cost unavailable/)
+    draft = { file: 'src/sort.rs', line: 1, code: code.slice(0, 2).join('\n') + '\n' }
+    await page.waitForSelector('.liveBody code:has-text("return")')
+    await page.click('.followCode')
+    draft = { ...draft, code: code.join('\n') + '\n' }
+    await page.waitForTimeout(420)
+    assert.doesNotMatch(await page.textContent('.liveBody'), /right/)
+    await page.click('.followCode')
+    await page.waitForSelector('.liveBody code:text("right[1..]")')
+    assert.equal(await page.locator('.liveCode').count(), 1)
+    assert.equal(await page.locator('.liveViewport > canvas.liveTrail').count(), 1)
+    assert.equal(await page.locator('.liveCaret canvas').count(), 0)
+    await page.waitForSelector('.liveTrail', { state: 'hidden', timeout: 3000 })
+    assert.equal(await page.locator('.liveCaret').count(), 1)
+    draft = null
+    timeline.steps.at(-1).state = 'done'
+    timeline.steps.push({ kind: 'test', id: 4, files: [] })
+    timeline.steps[2].changes = [
+      { path: 'old.rs', kind: 'file', action: 'delete' },
+      { path: 'old', kind: 'folder', action: 'delete' },
+    ]
+    timeline.patches.push(patch)
+    await page.waitForSelector('.fileEdit .insert')
+    assert.equal(await page.locator('.fileEvent[data-action=delete]').count(), 2)
+    assert.equal(await page.locator('.fileEdit .delete').count(), 1)
+    assert.equal(await page.locator('.liveCode').count(), 0)
+    await page.click('.fileEdit summary')
+    await page.click('[data-kind="edit"] .workFiles code')
+    await page.waitForSelector('.fileEdit[open] .insert')
+    timeline.steps.at(-1).state = 'done'
+    await run.fulfill({ json: { ok: true, timeline, usage: 'API #5 · Cost unavailable' } })
+    await page.waitForSelector('.workSummary')
+    assert.doesNotMatch(await page.textContent('#log'), /API #5|Cost unavailable/)
+    await page.unroute('**/api')
+    await page.reload()
+    await page.waitForSelector('#sessions .chosen')
+    await page.fill('#input', '!mkdir preview && touch preview/demo.rs')
+    await page.click('#send')
+    await page.waitForSelector('.fileEvent[data-action="create"]')
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('.objectIcon img')].every((img) => img.naturalWidth > 0),
+    )
+    assert.equal(await page.locator('.fileEvent').count(), 2)
+    assert.match(await page.textContent('.fileEvents'), /preview\/demo.rs/)
+    await page.waitForSelector('#send:enabled')
     await page.fill('#input', '!sleep 1')
     await page.click('#send')
     await page.waitForSelector('#taskProgress')
@@ -104,15 +207,21 @@ async function test() {
     await page.waitForSelector('#vibeModeInfo:visible')
     const modes = await page.innerText('#vibeModeInfo')
     for (const label of ['완전 로컬', '하이브리드', '완전 클라우드']) assert(modes.includes(label))
-    if (process.env.VIBE_SCREENSHOT) await page.locator('#vibeModeInfo').screenshot({path:'target/vibe-shell-preview/modes-ko.png'})
+    if (process.env.VIBE_SCREENSHOT)
+      await page
+        .locator('#vibeModeInfo')
+        .screenshot({ path: 'target/vibe-shell-preview/modes-ko.png' })
     await page.keyboard.press('Escape')
     await page.waitForSelector('#vibeModeInfo', { state: 'hidden' })
     await page.click('#vibeClear')
     await page.waitForSelector('#vibeConfirm[open]')
     assert.equal(await page.evaluate(() => document.activeElement.id), 'vibeCancelClear')
-    if (process.env.VIBE_SCREENSHOT) await page.locator('#vibeConfirm').screenshot({path:'target/vibe-shell-preview/clear-ko.png'})
+    if (process.env.VIBE_SCREENSHOT)
+      await page
+        .locator('#vibeConfirm')
+        .screenshot({ path: 'target/vibe-shell-preview/clear-ko.png' })
     await page.keyboard.press('Escape')
-    await page.waitForSelector('#vibeConfirm', {state:'hidden'})
+    await page.waitForSelector('#vibeConfirm', { state: 'hidden' })
     assert(await page.isVisible('#vibe'))
     const scale = await page.innerText('#vibeScale')
     await page.click('#vibeGoal')

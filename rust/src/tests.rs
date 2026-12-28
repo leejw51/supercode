@@ -1364,11 +1364,25 @@ async fn private_checkpoint_undo_redo_and_conflict() -> Result<()> {
         reply("Done"),
         reply("DONE"),
     ])?;
-    api.turn(&mut s, "update src.txt", &vec![]).await?;
+    let activity = activity::Activity::web(false);
+    activity
+        .clone()
+        .scope(api.turn(&mut s, "update src.txt", &vec![]))
+        .await?;
+    let trace = activity.timeline.lock().unwrap().snapshot();
+    assert_eq!(trace["steps"][0]["state"], "done");
+    assert_eq!(trace["steps"][0]["kind"], "edit");
+    let patch = trace["patches"][0].as_str().context("no web diff")?;
+    assert!(patch.contains("-user edit") && patch.contains("+changed"));
+    assert!(!patch.contains(".env"));
     mock.join().unwrap()?;
     fs::write(work.join(".env"), "other dummy")?;
     fs::write(work.join("unrelated.txt"), "preserve")?;
-    checkpoint::local(&s, "/undo").unwrap()?;
+    let undo = activity::Activity::web(false);
+    activity::CURRENT.sync_scope(undo.clone(), || checkpoint::local(&s, "/undo").unwrap())?;
+    let undone = undo.timeline.lock().unwrap().snapshot();
+    assert_eq!(undone["steps"][0]["changes"][0]["action"], "delete");
+    assert_eq!(undone["steps"][0]["changes"][0]["path"], "other test.txt");
     assert_eq!(fs::read_to_string(work.join("unrelated.txt"))?, "preserve");
     assert_eq!(fs::read_to_string(work.join("src.txt"))?, "user edit");
     assert!(!work.join("other test.txt").exists());

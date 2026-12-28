@@ -9,6 +9,7 @@ mod album;
 mod audit;
 mod auth;
 mod checkpoint;
+mod code_preview;
 mod cli;
 mod hooks;
 mod images;

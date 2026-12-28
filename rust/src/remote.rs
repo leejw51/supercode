@@ -44,6 +44,9 @@ pub struct Agent {
 impl Agent {
     pub fn history(&self) -> serde_json::Value {
         use serde_json::json;
+        // The full transcript stays in SQLite. Keep manual Bash and program output
+        // visible, without replaying the agent's intermediate tool traffic.
+        let mut internal = std::collections::HashSet::new();
         let rows: Vec<_> = self
             .session
             .items
@@ -67,8 +70,17 @@ impl Agent {
                 } else if item["type"] == "function_call" {
                     let args: serde_json::Value =
                         serde_json::from_str(item["arguments"].as_str()?).ok()?;
+                    if let Some(phase) = args["phase"].as_str() {
+                        if !matches!(phase, "verify" | "playtest") {
+                            internal.insert(item["call_id"].as_str()?);
+                        }
+                        return None;
+                    }
                     Some(json!(["command", args["command"]]))
                 } else if item["type"] == "function_call_output" {
+                    if internal.contains(item["call_id"].as_str()?) {
+                        return None;
+                    }
                     Some(json!(["shell", item["output"]]))
                 } else if item["type"] == "message" {
                     Some(json!(["agent", item["content"][0]["text"]]))
@@ -115,9 +127,13 @@ impl Agent {
         if images.is_empty()
             && let Some(cmd) = harness::direct(input)
         {
+            let paths = crate::code_preview::PathWatch::start(&self.session.library.cwd, cmd);
             crate::activity::show("Running Bash");
             let (status, text) =
                 tokio::task::block_in_place(|| harness::run(&mut self.session, input, cmd))?;
+            if let Some(paths) = paths {
+                paths.finish(None, status.success());
+            }
             return Ok((
                 status.success(),
                 if status.success() {

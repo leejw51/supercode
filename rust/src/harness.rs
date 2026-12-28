@@ -21,7 +21,7 @@ Respect requests to avoid generation. If unavailable, use original local graphic
     let memory = if remote {
         "The controller supplies node history and handles SSH. Bash runs directly in the assigned remote project. Use relative paths. The session identifier is not a filesystem path. No controller executables, nested connections, network, credentials or privilege escalation. Use Bash redirection, heredocs or installed editors for project files. Split large changes into small verifiable patches.".to_owned()
     } else if cfg!(target_os = "macos") {
-        "Use the project notes supplied in this request. Bash has a temporary home and cannot read private history or configuration.".to_owned()
+        "When creating a source file with Bash, prefer cat > relative/path <<'EOF' on its own line for live code preview. Keep existing files intact and prefer focused patches for updates. Use the project notes supplied in this request. Bash has a temporary home and cannot read private history or configuration.".to_owned()
     } else {
         format!(
             r##"Search the project SQLite history through Bash when past work may help. Use

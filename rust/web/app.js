@@ -24,7 +24,9 @@ window.showAgentChoice = (host, question, submit) => {
   }
   if (host.dataset.question === question.id) return
   const title = document.createElement('strong')
-  title.textContent = (question.worker ? '№ ' + String(question.worker).padStart(2, '0') + '  ·  ' : '') + question.question
+  title.textContent =
+    (question.worker ? '№ ' + String(question.worker).padStart(2, '0') + '  ·  ' : '') +
+    question.question
   host.setAttribute('aria-label', title.textContent)
   host.replaceChildren(title)
   host.dataset.question = question.id
@@ -62,6 +64,7 @@ function showProgress(session) {
     version === progressVersion && session === activeSession && $('send').disabled
   const update = async () => {
     if (!current()) return
+    let delay = 550
     try {
       const status = await api('progress', { session, provider })
       if (current()) {
@@ -113,26 +116,23 @@ function showProgress(session) {
           $('denyBash').onclick = () => decide(false)
         }
       }
-      if (current() && status.label) $('taskStatus').textContent = status.label
-      if (current() && status.recent?.length) {
-        let trace = $('taskTrace')
-        if (!trace) {
-          row('agent', 'Working…')
-          trace = $('log').lastElementChild.querySelector('pre')
-          trace.id = 'taskTrace'
-        }
-        const text = status.recent.join('\n')
-        if (trace.textContent !== text) {
-          const log = $('log')
-          const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 48
-          trace.textContent = text
-          if (bottom) log.scrollTop = log.scrollHeight
-        }
+      if (current()) {
+        const label = status.label || ''
+        $('taskStatus').textContent =
+          label === 'Running Bash' || label === 'Cancelling…'
+            ? label
+            : label.startsWith('Preparing Bash')
+              ? 'Writing…'
+              : 'Working…'
+        window.showSteps($('log'), status.timeline)
+        if (status.source) window.showCode($('log'), status.source)
+        else if (status.timeline?.patches?.length) window.stopCode()
+        delay = label.startsWith('Preparing Bash') ? 160 : 550
       }
     } catch {
       /* A transient status error must not stop a running task. */
     }
-    if (current()) progressTimer = setTimeout(update, 700)
+    if (current()) progressTimer = setTimeout(update, delay)
   }
   progressTimer = setTimeout(update, 150)
 }
@@ -215,6 +215,7 @@ async function api(action, fields = {}) {
   return response.json()
 }
 async function locked() {
+  window.stopCode()
   clearTimeout(poll)
   refreshId++
   activeSession = null
@@ -280,7 +281,10 @@ async function refresh(session = activeSession) {
   const changed = activeSession !== data.active || activeProvider !== data.provider
   activeSession = data.active
   activeProvider = data.provider
-  if (changed) window.stopDust?.()
+  if (changed) {
+    window.stopDust?.()
+    window.stopCode()
+  }
   if (changed && !$('dashboard').hidden) watchUsage()
   renderSessions(data)
   renderTeam(data)
@@ -301,10 +305,13 @@ async function refresh(session = activeSession) {
   $('modelQuick').textContent = data.model + '  ⌄'
   await window.workspace(data.cwd, data.provider, data.wallet, data.active)
   if (ticket !== refreshId) return
-  $('log').replaceChildren()
-  if (data.busy) row('agent', 'Working…')
-  else if (!data.rows.length) window.welcomePanel()
-  for (const entry of data.rows) row(...entry)
+  if (!data.busy || changed || !$('log').querySelector('.liveCode,.workFeed.live')) {
+    window.stopCode()
+    $('log').replaceChildren()
+    if (data.busy) row('agent', 'Working…')
+    else if (!data.rows.length) window.welcomePanel()
+    for (const entry of data.rows) row(...entry)
+  }
   notes = data.notes
   noteTags = data.noteTags || {}
   renderNotes()
@@ -466,6 +473,7 @@ $('send').onclick = async () => {
   attachments = []
   thumbnails()
   row('user', input, sent)
+  window.prepareDust?.()
   pendingRuns.add(session)
   $('clearSession').disabled = true
   $('send').disabled = true
@@ -481,7 +489,8 @@ $('send').onclick = async () => {
     })
     if (session !== activeSession) return
     await refresh(result.switched ? null : session)
-    if (result.usage && session === activeSession) row('agent', result.usage)
+    if (session === activeSession && !result.switched)
+      window.showSteps($('log'), result.timeline, true)
     if (result.switched || result.local) row('agent', result.output)
     if (result.ok) window.celebrate($('send'))
     else if (result.output === 'Cancelled') row('agent', 'Cancelled')
@@ -498,6 +507,7 @@ $('send').onclick = async () => {
   } finally {
     pendingRuns.delete(session)
     if (activeSession === session) {
+      window.stopCode()
       $('bashApproval').hidden = true
       $('workerControls').replaceChildren()
       $('clearSession').disabled = false
@@ -567,8 +577,7 @@ refresh()
     if (!$('pair').hidden || $('unlock').disabled) return
     $('unlock').disabled = true
     try {
-      if (localStorage.getItem('supercode.login.v1') && !$('words').value)
-        await signIn(null, true)
+      if (localStorage.getItem('supercode.login.v1') && !$('words').value) await signIn(null, true)
     } catch {
       warn(Error('Automatic sign-in unavailable. Please sign in again.'))
     } finally {
@@ -782,7 +791,6 @@ function renderTeam(data) {
         if (activeSession === source) {
           await refresh(source)
           row('agent', s.title + ' · ' + result.output)
-          if (result.usage) row('agent', result.usage)
         }
       } catch (e) {
         warn(e)

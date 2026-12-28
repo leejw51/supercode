@@ -1,5 +1,5 @@
-// Emit public text only. Tool arguments and reasoning deltas are never
-// forwarded to the UI or executed. Only a terminal response can enter the loop.
+// Public text and filtered source previews are display only. Raw tool arguments
+// and reasoning stay private. Only a terminal response can enter the loop.
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::time::Duration;
@@ -8,6 +8,7 @@ use std::time::Duration;
 struct Events {
     pending: Vec<u8>,
     text: String,
+    draft: Option<(u64, crate::code_preview::Draft)>,
 }
 impl Events {
     fn accept(&mut self, chunk: &[u8]) -> Result<Option<Value>> {
@@ -40,6 +41,16 @@ impl Events {
                     crate::activity::preview("Writing", &self.text);
                 }
                 Some("response.function_call_arguments.delta") => {
+                    if let (Some(index), Some(delta)) =
+                        (frame["output_index"].as_u64(), frame["delta"].as_str())
+                    {
+                        if self.draft.as_ref().map(|d| d.0) != Some(index) {
+                            self.draft = Some((index, Default::default()));
+                        }
+                        if let Some((_, draft)) = &mut self.draft {
+                            draft.delta(delta);
+                        }
+                    }
                     crate::activity::preview("Preparing Bash", "waiting for complete arguments")
                 }
                 Some("response.completed" | "response.incomplete" | "response.failed") => {
@@ -91,5 +102,37 @@ fn split_unicode_and_partial_tool_calls() -> Result<()> {
         events.accept(final_event)?.unwrap()["output"],
         serde_json::json!([])
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_edit_shows_source_before_execution() -> Result<()> {
+    let activity = crate::activity::Activity::web(false);
+    let root = tempfile::tempdir()?;
+    let mut events = Events::default();
+    let args=serde_json::json!({"command":"cat > main.rs <<'EOF'\nfn main() { println!(\"안녕!\"); }\nEOF\nls"}).to_string();
+    let prefix = args.split_once("EOF\\nls").unwrap().0;
+    let delta = serde_json::json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":prefix});
+    activity
+        .clone()
+        .scope(async {
+            let data = format!("data: {delta}\n\n");
+            for byte in data.as_bytes() {
+                assert!(events.accept(&[*byte])?.is_none());
+            }
+            Ok(())
+        })
+        .await?;
+    assert_eq!(
+        activity.source.lock().unwrap().as_ref().unwrap()["code"],
+        "fn main() { println!(\"안녕!\"); }\n"
+    );
+    assert!(
+        activity.timeline.lock().unwrap().snapshot()["steps"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!root.path().join("main.rs").exists());
     Ok(())
 }

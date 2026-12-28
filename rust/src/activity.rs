@@ -7,7 +7,8 @@ use tokio_util::sync::CancellationToken;
 pub struct Activity {
     pub stop: CancellationToken,
     label: Mutex<String>,
-    recent: Mutex<std::collections::VecDeque<String>>,
+    pub timeline: Mutex<crate::code_preview::Timeline>,
+    pub source: Mutex<Option<serde_json::Value>>,
     usage: Mutex<Vec<String>>,
     pub inbox: Mutex<Option<crate::journal::Inbox>>,
     pub questions: Option<crate::questions::Queue>,
@@ -37,7 +38,8 @@ impl Activity {
             sequence: tokio::sync::Mutex::new(()),
             stop: crate::STOP.child_token(),
             label: Mutex::new("Starting".into()),
-            recent: Mutex::default(),
+            source: Mutex::default(),
+            timeline: Mutex::default(),
             usage: Mutex::default(),
             inbox: Mutex::default(),
             foreground,
@@ -50,9 +52,6 @@ impl Activity {
     pub fn label(&self) -> String {
         self.label.lock().unwrap().clone()
     }
-    pub fn recent(&self) -> Vec<String> {
-        self.recent.lock().unwrap().iter().cloned().collect()
-    }
     pub fn usage(&self) -> String {
         self.usage.lock().unwrap().join("\n")
     }
@@ -61,14 +60,6 @@ impl Activity {
         if self.foreground {
             crate::terminal::log(format!("  › {line}"));
         }
-        self.push_recent(line.to_owned());
-    }
-    fn push_recent(&self, line: String) {
-        let mut recent = self.recent.lock().unwrap();
-        if recent.len() == 12 {
-            recent.pop_front();
-        }
-        recent.push_back(line);
     }
     pub fn cancel(&self) {
         if !self.stop.is_cancelled() {
@@ -182,9 +173,6 @@ pub fn show(label: impl Into<String>) {
         }
         if a.foreground && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
             crate::terminal::log(format!("  › {label}"));
-        }
-        if label.starts_with('#') || label.starts_with("🔎") || label.starts_with("🛠") {
-            a.push_recent(label.clone());
         }
         *a.label.lock().unwrap() = label;
     });

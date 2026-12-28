@@ -1,4 +1,6 @@
 import {
+  Mesh,
+  Texture,
   BufferAttribute,
   BufferGeometry,
   WebGLRenderer,
@@ -207,4 +209,66 @@ window.dustGPU = (canvas, w, h, scale, palette, capacity) => {
       gpu.forceContextLoss()
     },
   }
+}
+
+// Share one tiny GPU surface for all visible workspace icons.
+let iconPass
+function makeIconPass() {
+  const canvas = document.createElement('canvas')
+  if (!canvas.getContext('webgl2', { alpha: true })) return
+  const renderer = new WebGLRenderer({ canvas, alpha: true })
+  renderer.setSize(120, 120, false)
+  const scene = new Scene(),
+    camera = new OrthographicCamera(-1, 1, 1, -1, 0, 2)
+  const textures = new Map()
+  const uniforms = { art: { value: null }, progress: { value: 0 }, removing: { value: 0 } }
+  const mat = new ShaderMaterial({
+    uniforms,
+    transparent: true,
+    depthTest: false,
+    vertexShader: `varying vec2 vUv;
+    void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+    fragmentShader: `
+    varying vec2 vUv;
+    uniform sampler2D art;
+    uniform float progress,removing;
+    float hash(vec2 p) {
+      vec3 p3 = fract(p.xyx*.1031);
+      p3 += dot(p3,p3.yzx+33.33);
+      return fract((p3.x+p3.y)*p3.z);
+    }
+    void main(){
+      float seed=hash(floor(vUv*29.));
+      float t=mix(progress,1.-progress,removing);
+      vec2 uv=vUv-vec2(.0,removing*progress*progress*seed*.24);
+      vec4 pixel=texture2D(art,uv);
+      float wave=dot(uv,vec2(.38,.62))+.16*(seed-.5);
+      float edge=t*1.34-.17-wave;
+      float reveal=smoothstep(-.045,.02,edge);
+      float light=1.-smoothstep(.0,.13,abs(edge));
+      vec3 glow=mix(vec3(.51,1.,.88),vec3(1.,.68,.58),removing);
+      vec3 color=mix(pixel.rgb,glow,light);
+      gl_FragColor=vec4(color,pixel.a*reveal);
+    }`,
+  })
+  scene.add(new Mesh(new PlaneGeometry(2, 2), mat))
+  return (ctx, img, t, remove) => {
+    if (!textures.has(img.src)) {
+      const texture = new Texture(img)
+      texture.needsUpdate = true
+      textures.set(img.src, texture)
+    }
+    uniforms.art.value = textures.get(img.src)
+    uniforms.progress.value = t
+    uniforms.removing.value = Number(remove)
+    renderer.render(scene, camera)
+    ctx.clearRect(0, 0, 120, 120)
+    ctx.drawImage(canvas, 0, 0)
+  }
+}
+window.drawFileEffect = (ctx, img, t, remove) => {
+  iconPass ??= makeIconPass()
+  if (!iconPass) return false
+  iconPass(ctx, img, t, remove)
+  return true
 }

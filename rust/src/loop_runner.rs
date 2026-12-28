@@ -134,6 +134,20 @@ async fn run_tool(
         .map(|a| a.command.as_str())
         .unwrap_or(command);
     let edit = remote.is_none() && matches!(phase, "edit" | "artwork");
+    let paths = if edit && extra.is_none() {
+        crate::code_preview::PathWatch::start(cwd, command)
+    } else {
+        None
+    };
+    let watch = if edit && extra.is_none() {
+        crate::code_preview::Watch::start(cwd, command)
+    } else {
+        None
+    };
+    let progress = remote
+        .is_none()
+        .then(|| crate::code_preview::begin(phase, command))
+        .flatten();
     let (status, description, mut text) = if let Some(shell) = remote {
         let (code, text) = shell.run(phase, command, seconds, extra).await?;
         (Some(code), format!("exit status: {code}"), text)
@@ -153,6 +167,15 @@ async fn run_tool(
         )?;
         (exit.code(), exit.to_string(), text)
     };
+    if let Some(paths) = paths {
+        paths.finish(progress.as_ref(), status == Some(0));
+    }
+    if let Some(watch) = watch {
+        watch.finish();
+    }
+    if let Some(step) = progress {
+        step.finish(status == Some(0));
+    }
     if shot.symlink_metadata().is_ok_and(|m| m.is_file()) {
         match images::read(&shot) {
             Ok(data) => {
@@ -703,6 +726,9 @@ impl Api {
                             .as_str()
                             .filter(|s| !s.trim().is_empty())
                         {
+                            if local && call.input["phase"] == "edit" {
+                                crate::code_preview::publish(cmd);
+                            }
                             if example
                                 && (crate::vibe::test_command(cmd)
                                     || (matches!(

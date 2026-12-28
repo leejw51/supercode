@@ -1,3 +1,4 @@
+import { showCode, stopCode, showSteps } from './live-code.js'
 import { dissolveHistory } from './dust.js'
 import { typography } from './fonts.js'
 import { animate, stagger } from 'motion'
@@ -228,6 +229,9 @@ function loadEffects() {
   })
   return effects
 }
+window.showSteps = showSteps
+window.showCode = showCode
+window.stopCode = stopCode
 window.prepareDust = () => {
   if (!reduce.matches && !navigator.connection?.saveData) loadEffects()
 }

@@ -122,6 +122,37 @@ impl Repo {
             .trim()
             .to_owned())
     }
+    fn preview_diff(&self, before: &str, after: &str) -> Result<()> {
+        use std::io::Read;
+        let mut child = self
+            .cmd()
+            .args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-renames",
+                "--unified=2",
+                before,
+                after,
+                "--",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut buf = Vec::new();
+        let result = child
+            .stdout
+            .take()
+            .unwrap()
+            .take(32769)
+            .read_to_end(&mut buf);
+        if child.wait()?.success() && result.is_ok() && buf.len() <= 32768 {
+            crate::code_preview::publish_diff(String::from_utf8(buf)?);
+        }
+        Ok(())
+    }
     pub fn save(&self, s: &Session, before: &str) -> Result<()> {
         let after = self.capture()?;
         if before == after {
@@ -135,6 +166,9 @@ impl Repo {
             )?;
         }
         s.library.db.execute("INSERT INTO agent_progress(session,cwd,goal,kind,detail) SELECT session,cwd,goal,'git',?3 FROM agent_progress WHERE session=?1 AND cwd=?2 ORDER BY id DESC LIMIT 1",rusqlite::params![s.id,s.library.cwd,id.to_string()])?;
+        if crate::code_preview::enabled() {
+            let _ = self.preview_diff(before, &after);
+        }
         crate::activity::show(format!("💾 Saved checkpoint {id}"));
         Ok(())
     }
@@ -313,6 +347,32 @@ fn restore(s: &Session, action: &str) -> Result<String> {
     );
     let patch = diff(&from, &to, false)?;
     ensure!(!patch.is_empty(), "No changes selected");
+    let watch = if crate::code_preview::enabled() {
+        let mut names = repo.cmd();
+        names.args([
+            "--literal-pathspecs",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &from,
+            &to,
+            "--",
+        ]);
+        if let Some(path) = path {
+            names.arg(path);
+        }
+        output(&mut names).ok().and_then(|bytes| {
+            crate::code_preview::PathWatch::paths(
+                &s.library.cwd,
+                bytes
+                    .split(|&b| b == 0)
+                    .filter_map(|name| std::str::from_utf8(name).ok()),
+            )
+        })
+    } else {
+        None
+    };
     let mut file = tempfile::NamedTempFile::new()?;
     file.write_all(&patch)?;
     for check in [true, false] {
@@ -322,6 +382,9 @@ fn restore(s: &Session, action: &str) -> Result<String> {
             apply.arg("--check");
         }
         output(apply.arg(file.path()))?;
+    }
+    if let Some(watch) = watch {
+        watch.finish(None, true);
     }
     if proposal || draft {
         repo.save(s, &current)?;
