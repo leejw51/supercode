@@ -546,6 +546,13 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
         if action == "master" {
             return hub.master();
         }
+        if action == "session-manager" {
+            return hub.session_manager();
+        }
+        if matches!(action,"archive-session"|"restore-session") {
+            anyhow::ensure!(v["provider"] == hub.provider.name(),"Missing or changed provider");
+            return hub.manage_archive(v["id"].as_i64().context("session id")?,action=="archive-session");
+        }
         if action == "sessions" {
             return hub.snapshot();
         }

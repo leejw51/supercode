@@ -265,7 +265,15 @@ sessions can modify the same files, so choose separate working trees
 for independent edits.
 
 SUPERCODE creates `~/.supercode/user/<lowercase-wallet-address>/` using
-the authenticated owner. `sessions.jsonl` records titles and session IDs.
+the authenticated owner. In Vibe Coding, **＋** opens a new session.
+Use **Sessions → Archive** to hide a tab and **Sessions → Archived → Restore**
+to reopen it with its history and workspace. Archiving the last open tab
+creates a blank session. Master, running tasks and active terminals are protected.
+**Clear** erases the current history. Archiving keeps it.
+
+The owner's `sessions.sqlite` stores session IDs, titles, folders, selection order
+and archive status per provider and project. On first use, Supercode imports
+`sessions.jsonl` once and keeps the original file as a backup.
 Provider-prefixed JSONL files mirror session events. The existing SQLite
 databases remain authoritative for replay, records and search. Back up the
 entire `~/.supercode` directory privately. The wallet directory organizes

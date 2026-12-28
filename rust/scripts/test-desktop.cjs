@@ -3,23 +3,38 @@ const { webkit } = require('playwright')
 const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
 const { once } = require('node:events')
-const { mkdtempSync, rmSync } = require('node:fs')
+const { mkdirSync, mkdtempSync, realpathSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { resolve, join } = require('node:path')
 const assert = require('node:assert/strict')
 
 async function test() {
   const home = mkdtempSync(join(tmpdir(), 'supercode-test-'))
-  const backend = spawn(resolve(process.argv[2] || 'target/debug/supercode'), ['--desktop'], {
-    cwd: home,
-    env: { HOME: home, PATH: process.env.PATH },
-    stdio: ['pipe', 'pipe', 'ignore'],
-  })
-  const exited = once(backend, 'exit')
-  let browser
-  try {
+  let backend, exited, browser
+  async function start() {
+    backend = spawn(resolve(process.argv[2] || 'target/debug/supercode'), ['--desktop'], {
+      cwd: home,
+      env: { HOME: home, PATH: process.env.PATH },
+      stdio: ['pipe', 'pipe', 'ignore'],
+    })
+    exited = once(backend, 'exit')
     const lines = createInterface({ input: backend.stdout })[Symbol.asyncIterator]()
-    const url = new URL((await lines.next()).value)
+    return new URL((await lines.next()).value)
+  }
+  async function stop() {
+    if (!backend) return
+    backend.stdin.end()
+    const timer = setTimeout(() => backend.kill('SIGKILL'), 5000)
+    try {
+      const [status] = await exited
+      assert.equal(status, 0)
+    } finally {
+      clearTimeout(timer)
+      backend = null
+    }
+  }
+  try {
+    const url = await start()
 
     assert.equal(url.hostname, '127.0.0.1')
     assert.match(url.pathname, /^\/[a-f0-9]{64}\/index\.html$/)
@@ -193,6 +208,58 @@ async function test() {
     await page.waitForSelector('#sessions .chosen')
     assert.equal(await page.innerText('#sessions .chosen'), title)
     assert.doesNotMatch(await page.textContent('#log'), /back-in-service/)
+    const originalFolder = await page.getAttribute('#cwdButton', 'title')
+    const project = join(realpathSync(home), 'project two')
+    mkdirSync(project)
+    await page.click('#newSession')
+    await page.fill('#baseFolder', project)
+    await page.fill('#sessionName', 'Parallel work')
+    await page.click('#confirmSession')
+    await page.waitForSelector('#sessions .chosen:text("Parallel work")')
+    await page.waitForSelector('#introPanel')
+    assert.equal(await page.getAttribute('#cwdButton', 'title'), project)
+    await page.fill('#input', '!echo session-restored')
+    await page.click('#send')
+    await page.waitForSelector('#log .shell:has-text("session-restored")')
+    await page.waitForSelector('#clearSession:enabled')
+    const savedId = await page.getAttribute('#sessions .chosen', 'title')
+    await page.click('#manageSessions')
+    await page.click('#sessionList > div:has-text("Parallel work") [data-action=archive]')
+    await page.waitForSelector('#sessions .chip:nth-child(2)', { state: 'detached' })
+    assert.equal(await page.innerText('#sessions .chosen'), title)
+    // Start a fresh backend and page origin so memory and browser cache cannot restore the tab.
+    await stop()
+    await page.goto((await start()).href)
+    await page.waitForSelector('#sessions .chosen')
+    assert.equal(await page.innerText('#sessions .chosen'), title)
+    assert.equal(await page.locator('#sessions .chip').count(), 1)
+    assert.equal(await page.getAttribute('#cwdButton', 'title'), originalFolder)
+    assert.doesNotMatch(await page.textContent('#log'), /session-restored/)
+    await page.click('#manageSessions')
+    await page.click('#archivedSessions')
+    await page.click('#sessionList [data-action=restore]')
+    await page.waitForSelector('#log .shell:has-text("session-restored")')
+    assert.equal(await page.getAttribute('#sessions .chosen', 'title'), savedId)
+    assert.equal(await page.locator('#sessions .chip').count(), 2)
+    assert.equal(await page.getAttribute('#cwdButton', 'title'), project)
+    await page.fill('#input', '!pwd')
+    await page.click('#send')
+    await page.waitForFunction(
+      (dir) =>
+        [...document.querySelectorAll('#log .shell pre')].some((el) =>
+          el.textContent.split('\n').includes(dir),
+        ),
+      project,
+    )
+    await stop()
+    await page.goto((await start()).href)
+    await page.waitForSelector('#log .shell:has-text("session-restored")')
+    assert.equal(await page.getAttribute('#sessions .chosen', 'title'), savedId)
+    await page.click('#manageSessions')
+    await page.click('#archivedSessions')
+    assert.equal(await page.locator('#sessionList [data-action=restore]').count(), 0)
+    await page.click('#closeManager')
+    console.log('PASS archive and resume across two desktop backend restarts')
     await page.click('#logs')
     await page.waitForSelector('#eventRows .event')
     await page.fill('#logQuery', 'no-such-event')
@@ -248,13 +315,11 @@ async function test() {
     await page.waitForSelector('#ssh')
     console.log('Desktop WebKit direct session and SSH panel passed')
   } finally {
-    backend.stdin.end()
-    if (browser) await browser.close()
-    const timer = setTimeout(() => backend.kill('SIGKILL'), 5000)
-    const [status] = await exited
-    clearTimeout(timer)
-    rmSync(home, { recursive: true, force: true })
-    assert.equal(status, 0)
+    try {
+      await Promise.all([browser?.close(), stop()])
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   }
 }
 test().catch((error) => {

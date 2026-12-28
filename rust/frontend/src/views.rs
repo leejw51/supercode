@@ -199,6 +199,9 @@ fn Chat() -> impl IntoView {
                         }).collect_view()
                     })}
                 </div>
+                <button id="manageSessions" aria-haspopup="dialog" title="Manage sessions">
+                    "Sessions"
+                </button>
                 <button id="clearSession" aria-haspopup="dialog" title="Clear this session’s history">
                     "Clear"
                 </button>
@@ -224,6 +227,18 @@ fn Chat() -> impl IntoView {
                 <button id="modelQuick" title="Change model">
                 </button>
             </div>
+            <dialog id="sessionManager" class="sheet" aria-labelledby="managerHeading">
+                <div class="sessionHeadingRow">
+                    <h2 id="managerHeading">"Sessions"</h2>
+                    <button id="closeManager" aria-label="Close">"×"</button>
+                </div>
+                <div class="sessionFilters">
+                    <button id="openSessions" aria-pressed="true">"Open"</button>
+                    <button id="archivedSessions" aria-pressed="false">"Archived"</button>
+                </div>
+                <div id="sessionList"></div>
+                <div id="managerError" role="alert"></div>
+            </dialog>
             <dialog id="sessionSheet" class="sheet">
                 <div class="eyebrow">
                     "SUPERCODE"

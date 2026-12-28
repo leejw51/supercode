@@ -115,6 +115,10 @@ Send ↑|전송 ↑|送信 ↑|傳送 ↑|发送 ↑|Odeslat ↑|Enviar ↑
 Working…|작업 중…|処理中…|處理緊…|处理中…|Pracuji…|Procesando…
 PROJECT ACTIVITY|프로젝트 활동|プロジェクトの活動|項目動態|项目动态|AKTIVITA PROJEKTU|ACTIVIDAD
 Refresh|새로고침|更新|重新整理|刷新|Obnovit|Actualizar
+Archived|보관함|アーカイブ済み|已封存|已归档|Archivované|Archivadas
+Archive|보관|アーカイブ|封存|归档|Archivovat|Archivar
+Restore|복원|復元|還原|恢复|Obnovit|Restaurar
+No archived sessions|보관한 세션이 없습니다|アーカイブ済みのセッションはありません|未有封存工作階段|暂无已归档的会话|Žádné archivované relace|No hay sesiones archivadas
 Sessions|세션|セッション|工作階段|会话|Relace|Sesiones
 Records|기록|レコード|記錄|记录|Záznamy|Registros
 Images|이미지|画像|圖片|图片|Obrázky|Imágenes
@@ -187,7 +191,7 @@ const original = new WeakMap()
 export function translate(node, language) {
   const index = ['en', 'ko', 'ja', 'yue', 'zh', 'cs', 'es'].indexOf(language)
   const excluded =
-    '#sessions,#connections,#favorites,#sshIdentity,#connection,pre,#advice,#folders,#cwdButton,#models,#modelQuick,#project,#path,#detailTitle,#detailMeta,#pty,#list button:not(:first-child),.session strong,.recordText,#language,#providerTitle,#saved'
+    '#sessions,.sessionDetails,#connections,#favorites,#sshIdentity,#connection,pre,#advice,#folders,#cwdButton,#models,#modelQuick,#project,#path,#detailTitle,#detailMeta,#pty,#list button:not(:first-child),.session strong,.recordText,#language,#providerTitle,#saved'
   function visit(n) {
     if (n.nodeType === 3) {
       const label = original.get(n) || n.data.trim()

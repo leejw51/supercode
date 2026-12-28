@@ -4019,3 +4019,92 @@ body,
 .workFeed code[role='button']:hover {
   color: var(--mint);
 }
+
+#console #manageSessions {
+  color: var(--mint);
+  font-size: 12px;
+  padding: 7px 9px;
+}
+#sessionManager {
+  max-width: min(540px, 96vw);
+  width: 100%;
+}
+.sessionHeadingRow,
+.sessionFilters,
+#sessionList > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sessionHeadingRow {
+  justify-content: space-between;
+}
+.sessionHeadingRow h2 {
+  margin: 0;
+}
+.sessionFilters {
+  margin: 20px 0 10px;
+}
+.sessionFilters button {
+  flex: 1;
+  font-size: 14px;
+}
+.sessionFilters button::after {
+  content: attr(data-count);
+  margin-left: 8px;
+  font: 12px var(--mono);
+}
+.sessionFilters [aria-pressed='true'],
+#sessionList [data-action='restore'] {
+  background: color-mix(in srgb, var(--mint) 12%, transparent);
+  color: var(--mint);
+}
+#sessionList {
+  max-height: 48dvh;
+  overflow: auto;
+  color: var(--muted);
+  font-size: 14px;
+  padding: 6px 0;
+}
+#sessionList > div {
+  border-top: 1px solid var(--edge);
+  padding: 8px 0;
+}
+#sessionList .sessionDetails {
+  text-align: left;
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  border: 0;
+  padding: 8px;
+}
+.sessionDetails strong,
+.sessionDetails small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sessionDetails small {
+  font: 12px var(--mono);
+  color: var(--muted);
+  margin-top: 5px;
+}
+.sessionDetails[aria-current='true'] strong,
+.sessionDetails:hover strong {
+  color: var(--mint);
+}
+#managerError {
+  color: #ff9785;
+}
+@media (max-width: 550px) {
+  #console .dock {
+    flex-wrap: wrap;
+  }
+  #console #sessions {
+    flex-basis: 100%;
+  }
+  #console #newSession {
+    margin-left: auto;
+  }
+}

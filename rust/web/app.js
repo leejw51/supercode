@@ -732,6 +732,69 @@ function renderSessions(data) {
   if ($('send').disabled && !pendingRuns.has(data.active)) $('taskStatus').textContent = 'Working…'
   showProgress(data.active)
 }
+bind('manageSessions', async () => {
+  const provider = activeProvider
+  const state = await api('session-manager', { provider })
+  const dialog = $('sessionManager')
+  const list = $('sessionList')
+  const error = $('managerError')
+  error.textContent = ''
+  const open = $('openSessions')
+  const archived = $('archivedSessions')
+  open.dataset.count = state.sessions.length
+  archived.dataset.count = state.archives.length
+  async function change(action, id) {
+    error.textContent = ''
+    list.inert = true
+    try {
+      const result = await api(action, { provider, id })
+      dialog.close()
+      await refresh(result.active)
+    } catch (e) {
+      if (dialog.open) error.textContent = e.message
+      else warn(e)
+    } finally {
+      list.inert = false
+    }
+  }
+  function render(history) {
+    open.setAttribute('aria-pressed', String(!history))
+    archived.setAttribute('aria-pressed', String(history))
+    error.textContent = ''
+    list.replaceChildren()
+    for (const item of history ? state.archives : state.sessions) {
+      const row = document.createElement('div')
+      const details = document.createElement('button')
+      details.className = 'sessionDetails'
+      const name = document.createElement('strong')
+      name.textContent = item.title
+      const path = document.createElement('small')
+      path.textContent = '#' + item.id + ' · ' + item.base
+      details.title = item.base
+      details.append(name, path)
+      details.setAttribute('aria-current', String(item.id === activeSession))
+      details.onclick = () => change(history ? 'restore-session' : 'switch-session', item.id)
+      row.append(details)
+      if (history || !item.master) {
+        const button = document.createElement('button')
+        button.textContent = history ? 'Restore' : item.busy ? 'Running' : 'Archive'
+        button.dataset.action = history ? 'restore' : 'archive'
+        button.disabled = !!item.busy
+        button.onclick = () => change(history ? 'restore-session' : 'archive-session', item.id)
+        row.append(button)
+      }
+      list.append(row)
+    }
+    if (!list.childElementCount) list.textContent = 'No archived sessions'
+    list.scrollTop = 0
+  }
+  open.onclick = () => render(false)
+  archived.onclick = () => render(true)
+  $('closeManager').onclick = () => dialog.close()
+  render(false)
+  dialog.showModal()
+  window.slideIn(dialog)
+})
 let renaming, editingSession
 bind('clearSession', async () => {
   const session = activeSession

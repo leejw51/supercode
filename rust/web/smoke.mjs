@@ -48,6 +48,9 @@ for (const action of [
   'ssh-assist',
   'folders',
   'rename-session',
+  'session-manager',
+  'archive-session',
+  'restore-session',
   'search',
   'dashboard',
   'upload',
@@ -168,7 +171,16 @@ await post('vault-delete', { slot, version: entry.version })
 assert.equal((await post('vault-read', { slot })).entry, null)
 console.log('Wallet vault sync, isolation and deletion passed')
 const first = initial.active
-const second = (await post('new-session', { title: 'Second' })).active
+const current = { provider: initial.provider, id: first }
+await post('archive-session', { ...current, provider: 'wrong' }, 400)
+const replacement = await post('archive-session', current)
+assert.notEqual(replacement.active, first)
+assert.equal(replacement.sessions.length, 1)
+assert.equal((await post('session-manager')).archives[0].id, first)
+assert.equal((await post('restore-session', current)).active, first)
+await post('restore-session', current, 400)
+const second = replacement.active
+await post('rename-session', { id: second, title: 'Second' })
 assert.notEqual(first, second)
 assert.equal((await post('state')).rows.length, 0)
 await post('switch-session', { id: 9999999 }, 400)
@@ -289,6 +301,8 @@ await post('rename-tab', { id: a.id, label: '한글 세션' })
 assert.equal((await post('tabs')).rows[0].label, '한글 세션')
 const master = (await post('master')).active
 assert.notEqual(master, first)
+await post('archive-session', { provider: initial.provider, id: master }, 400)
+assert.equal((await post('state')).active, master)
 assert.equal((await post('master')).active, master)
 await post('switch-session', { id: first })
 async function fileRequest(path, data, range, status = 200, auth = cookie) {

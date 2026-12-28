@@ -343,19 +343,57 @@ impl Workspace {
         })?;
         Ok(json!({"rows":grid}))
     }
-    fn sessions(&self, p: Provider, cwd: &str) -> Result<Vec<Value>> {
-        Ok(self
-            .all_sessions(p, cwd)?
-            .into_iter()
-            .filter(|r| r["archived"] != true)
-            .collect())
+    fn session_db(&self) -> Result<rusqlite::Connection> {
+        let mut db = rusqlite::Connection::open(self.dir.join("sessions.sqlite"))?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let previous = crate::store::migrate(
+            &tx,
+            &["CREATE TABLE coding_sessions(
+                provider TEXT NOT NULL, cwd TEXT NOT NULL, id INTEGER NOT NULL,
+                title TEXT NOT NULL, base TEXT NOT NULL, master INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0, recent INTEGER NOT NULL,
+                PRIMARY KEY(provider,cwd,id));
+             CREATE INDEX coding_recent ON coding_sessions(provider,cwd,recent DESC);"],
+        )?;
+        if previous == 0 {
+            // Legacy rows are most recently selected first. Keep the original as a backup.
+            for (i, row) in self.read("sessions.jsonl")?.iter().rev().enumerate() {
+                let cwd = row["cwd"].as_str().context("missing session workspace")?;
+                tx.execute(
+                    "INSERT INTO coding_sessions(provider,cwd,id,title,base,master,archived,recent)
+                            VALUES(?,?,?,?,?,?,?,?)",
+                    rusqlite::params![
+                        row["provider"]
+                            .as_str()
+                            .context("missing session provider")?,
+                        cwd,
+                        row["id"].as_i64().context("missing session id")?,
+                        row["title"].as_str().context("missing session title")?,
+                        row["base"].as_str().unwrap_or(cwd),
+                        row["master"] == true,
+                        row["archived"] == true,
+                        i as i64
+                    ],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(db)
     }
-    fn all_sessions(&self, p: Provider, cwd: &str) -> Result<Vec<Value>> {
-        Ok(self
-            .read("sessions.jsonl")?
-            .into_iter()
-            .filter(|v| v["provider"] == p.name() && v["cwd"] == cwd)
-            .collect())
+    fn sessions(&self, p: Provider, cwd: &str) -> Result<Vec<Value>> {
+        self.session_rows(p, cwd, Some(false))
+    }
+    fn session_rows(&self, p: Provider, cwd: &str, archived: Option<bool>) -> Result<Vec<Value>> {
+        let db = self.session_db()?;
+        let mut stmt = db.prepare(
+            "SELECT id,title,base,master,archived FROM coding_sessions
+            WHERE provider=?1 AND cwd=?2 AND (?3 IS NULL OR archived=?3) ORDER BY recent DESC",
+        )?;
+        let rows=stmt.query_map((p.name(),cwd,archived),|r|Ok(json!({
+            "provider":p.name(),"cwd":cwd,"id":r.get::<_,i64>(0)?,"title":r.get::<_,String>(1)?,
+            "base":r.get::<_,String>(2)?,"master":r.get::<_,bool>(3)?,"archived":r.get::<_,bool>(4)?
+        })))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     fn select(
         &self,
@@ -365,32 +403,33 @@ impl Workspace {
         title: Option<&str>,
         base: Option<&str>,
     ) -> Result<()> {
-        self.edit("sessions.jsonl", |rows| {
-            let mut entry = if let Some(i) = rows
-                .iter()
-                .position(|v| v["provider"] == p.name() && v["cwd"] == cwd && v["id"] == id)
-            {
-                rows.remove(i)
-            } else {
-                json!({"id":id,"provider":p.name(),"cwd":cwd,"title":format!("Session {id}")})
-            };
-            if let Some(t) = title {
-                let t = t.trim();
-                ensure!(
-                    !t.is_empty() && t.chars().count() <= 80 && !t.chars().any(char::is_control),
-                    "invalid session name"
-                );
-                entry["title"] = json!(t)
-            }
-            if let Some(path) = base {
-                entry["base"] = json!(path)
-            }
-            if entry.get("base").is_none() {
-                entry["base"] = json!(cwd)
-            }
-            rows.insert(0, entry);
-            Ok(())
-        })?;
+        let title = title.map(str::trim);
+        if let Some(t) = title {
+            ensure!(
+                !t.is_empty() && t.chars().count() <= 80 && !t.chars().any(char::is_control),
+                "invalid session name"
+            );
+        }
+        let changed=self.session_db()?.execute(
+            "INSERT INTO coding_sessions(provider,cwd,id,title,base,recent)
+             VALUES(?1,?2,?3,COALESCE(?4,'Session '||?3),COALESCE(?5,?2),
+                (SELECT COALESCE(MAX(recent),0)+1 FROM coding_sessions WHERE provider=?1 AND cwd=?2))
+             ON CONFLICT(provider,cwd,id) DO UPDATE SET title=COALESCE(?4,title),
+                base=COALESCE(?5,base),recent=excluded.recent WHERE archived=0",
+            (p.name(),cwd,id,title,base))?;
+        ensure!(changed == 1, "Restore the archived session first");
+        Ok(())
+    }
+    fn set_archived(&self, p: Provider, cwd: &str, id: i64, archive: bool) -> Result<()> {
+        let changed = self.session_db()?.execute(
+            "UPDATE coding_sessions SET archived=?1 WHERE provider=?2 AND cwd=?3 AND id=?4
+                AND master=0 AND archived<>?1",
+            (archive, p.name(), cwd, id),
+        )?;
+        ensure!(
+            changed == 1,
+            "Session unavailable or already in requested state"
+        );
         Ok(())
     }
 }
@@ -502,7 +541,7 @@ impl Hub {
         let mut sources = vec![];
         for provider in crate::provider::ALL {
             let mut ids = owner
-                .all_sessions(provider, &self.cwd)?
+                .session_rows(provider, &self.cwd, None)?
                 .iter()
                 .filter_map(|r| r["id"].as_i64())
                 .collect::<Vec<_>>();
@@ -592,18 +631,10 @@ impl Hub {
             );
         }
         self.choose(None, Some("Master"), Some(&self.cwd.clone()))?;
-        self.owner()?.edit("sessions.jsonl", |rows| {
-            let row = rows
-                .iter_mut()
-                .find(|r| {
-                    r["id"] == self.active
-                        && r["provider"] == self.provider.name()
-                        && r["cwd"] == self.cwd
-                })
-                .context("master session")?;
-            row["master"] = json!(true);
-            Ok(())
-        })?;
+        self.owner()?.session_db()?.execute(
+            "UPDATE coding_sessions SET master=1 WHERE provider=? AND cwd=? AND id=?",
+            (self.provider.name(), &self.cwd, self.active),
+        )?;
         self.snapshot()
     }
     pub fn configure(&mut self, p: Provider, v: &Value) -> Result<()> {
@@ -655,32 +686,64 @@ impl Hub {
         Ok(())
     }
 
-    fn archive(&mut self, id: i64, archive: bool) -> Result<String> {
+    pub fn session_manager(&self) -> Result<Value> {
+        let mut state = self.snapshot()?;
+        state["archives"] = json!(self.owner()?.session_rows(
+            self.provider,
+            &self.cwd,
+            Some(true)
+        )?);
+        Ok(state)
+    }
+    pub fn manage_archive(&mut self, id: i64, archive: bool) -> Result<Value> {
+        self.archive(id, archive, true)?;
+        self.snapshot()
+    }
+    fn archive(&mut self, id: i64, archive: bool, activate: bool) -> Result<String> {
         ensure!(!self.terminals.active(id), "Use /pty stop before archiving");
-        ensure!(id != self.active, "Switch to a different session first");
+        ensure!(
+            activate || id != self.active,
+            "Switch to a different session first"
+        );
         if let Some(agent) = self.agents.get(&id) {
             ensure!(
                 agent.try_lock().is_ok() && Arc::strong_count(agent) == 1,
                 "Session busy"
             );
         }
-        self.owner()?.edit("sessions.jsonl", |rows| {
-            let entry = rows
-                .iter_mut()
-                .find(|r| {
-                    r["provider"] == self.provider.name() && r["cwd"] == self.cwd && r["id"] == id
-                })
-                .context("Unknown session")?;
-            ensure!(entry["master"] != true, "Cannot archive the master session");
+        let owner = self.owner()?.clone();
+        if archive && id == self.active {
+            let rows = self.list()?;
             ensure!(
-                (entry["archived"] == true) != archive,
-                "Session already in requested state"
+                !rows.iter().any(|r| r["id"] == id && r["master"] == true),
+                "Cannot archive the master session"
             );
-            entry["archived"] = json!(archive);
-            Ok(())
-        })?;
-        self.agents.remove(&id);
-        self.runs.remove(&id);
+            let next = rows
+                .iter()
+                .find(|r| r["id"] != id)
+                .and_then(|r| r["id"].as_i64());
+            self.choose(next, None, None)?;
+        }
+        if activate && !archive {
+            let rows = owner.session_rows(self.provider, &self.cwd, Some(true))?;
+            let row = rows
+                .iter()
+                .find(|r| r["id"] == id)
+                .context("Unknown archived session")?;
+            let mut session = Session::by_id(crate::directory(self.provider)?, &self.cwd, id)?;
+            session.library.cwd = row["base"]
+                .as_str()
+                .context("Missing session folder")?
+                .into();
+            session.bind_transcript(&owner.dir, self.provider)?;
+            owner.set_archived(self.provider, &self.cwd, id, false)?;
+            self.insert(session);
+            self.choose(Some(id), None, None)?;
+        } else {
+            owner.set_archived(self.provider, &self.cwd, id, archive)?;
+            self.agents.remove(&id);
+            self.runs.remove(&id);
+        }
         Ok(format!(
             "{} session #{id}",
             if archive { "Archived" } else { "Restored" }
@@ -694,9 +757,8 @@ impl Hub {
         if input.trim() == "/archives" {
             let rows = self
                 .owner()?
-                .all_sessions(self.provider, &self.cwd)?
+                .session_rows(self.provider, &self.cwd, Some(true))?
                 .into_iter()
-                .filter(|r| r["archived"] == true)
                 .map(|r| json!({"id":r["id"],"title":r["title"]}))
                 .collect::<Vec<_>>();
             return Ok(Some(serde_json::to_string_pretty(&rows)?));
@@ -705,7 +767,7 @@ impl Hub {
         if let Some(action @ ("/archive" | "/unarchive")) = words.next() {
             let id = words.next().context("Expected a session ID")?.parse()?;
             ensure!(words.next().is_none(), "Expected one session ID");
-            return self.archive(id, action == "/archive").map(Some);
+            return self.archive(id, action == "/archive", false).map(Some);
         }
         if let Some(path) = crate::project::cd(input) {
             ensure!(
@@ -883,5 +945,63 @@ fn grid_layout_round_trips_and_rejects_partial_updates() -> Result<()> {
     }
     ws.ssh(&json!({"action":"ssh-view","layout":{"order":ids}}))?;
     assert_eq!(tabs()?["layout"]["positions"], json!({}));
+    Ok(())
+}
+
+#[test]
+fn coding_sessions_migrate_once_and_restore_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace {
+        address: "test".into(),
+        dir: dir.path().into(),
+    };
+    let p = Provider::Ollama;
+    let legacy = ws.dir.join("sessions.jsonl");
+    fs::write(
+        &legacy,
+        r#"{"id":2,"title":"Two","base":"work","provider":"ollama","cwd":"root"}
+{"id":1,"title":"One","provider":"ollama","cwd":"root","archived":true}
+{"id":2,"title":"Master","provider":"openai","cwd":"root","master":true}"#,
+    )?;
+    assert_eq!(ws.sessions(p, "root")?[0]["base"], "work");
+    ws.set_archived(p, "root", 2, true)?;
+    assert!(ws.select(p, "root", 2, None, None).is_err());
+    assert!(ws.set_archived(Provider::Openai, "root", 2, true).is_err());
+    assert!(ws.set_archived(p, "other", 2, false).is_err());
+    fs::write(legacy, "invalid stale backup")?;
+    assert!(ws.sessions(p, "root")?.is_empty());
+    assert_eq!(ws.session_rows(p, "root", Some(true))?.len(), 2);
+    ws.set_archived(p, "root", 1, false)?;
+    ws.set_archived(p, "root", 2, false)?;
+    ws.select(p, "root", 1, Some("Renamed"), None)?;
+    let rows = ws.sessions(p, "root")?;
+    assert_eq!(rows[0]["title"], "Renamed");
+    assert_eq!(rows[0]["base"], "root");
+    assert_eq!(rows[1]["base"], "work");
+    Ok(())
+}
+
+#[test]
+fn coding_session_migration_rolls_back_and_retries() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace {
+        address: "test".into(),
+        dir: dir.path().into(),
+    };
+    let legacy = ws.dir.join("sessions.jsonl");
+    let valid = json!({"id":1,"title":"Original","provider":"ollama","cwd":"project"});
+    // Rows are imported in reverse order. Fail after one insert.
+    fs::write(&legacy, format!("{{}}\n{valid}\n"))?;
+    assert!(ws.session_db().is_err());
+    let db = rusqlite::Connection::open(ws.dir.join("sessions.sqlite"))?;
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    drop(db);
+    fs::write(&legacy, valid.to_string())?;
+    let sessions = ws.sessions(Provider::Ollama, "project")?;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["title"], "Original");
     Ok(())
 }
