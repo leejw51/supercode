@@ -17,6 +17,7 @@ SENSITIVE = re.compile(
     rb"\.(?:key|pem|p12|pfx|p8|keystore|db(?:-wal|-shm)?|sqlite3?|jsonl|log|mobileprovision)$"
 )
 PATTERNS = {
+    "private tailnet": rb"(?i)\b(?!example\.ts\.net\b)[a-z0-9-]+\.ts\.net\b",
     "private key": rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----",
     "API token": rb"(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza)[a-zA-Z0-9_-]{24,}",
     "wallet or raw key": rb"(?i)\b0x(?:[a-f0-9]{40}|[a-f0-9]{64})\b",

@@ -72,6 +72,15 @@ supercode --help
 
 The executable is installed at `~/bin/supercode`. Run it from the directory you want it to work in.
 
+## Run a development server
+
+On macOS or Linux, set `SUPERCODE_WORK` in the repository root’s ignored `.env` file to an existing directory. For example, use `SUPERCODE_WORK="$HOME/projects/demo"`. Relative paths start at the repository root. The launcher reads only this setting from that file. For Tailscale, `make -C rust cert` reads the optional `SUPERCODE_TAILSCALE_PORT` from the same private file (default 9443). Keep `.env` out of Git.
+
+- `make start` builds the debug binary and starts it in the background. The first run installs Python Supervisor in a private virtual environment using Python 3, venv and pip.
+- `make stop` stops only this checkout’s supervised server. Use `make stop && make start` after changing code or the working directory.
+
+Supervisor restarts unexpected exits. Logs are under `.supercode/run/`. Existing sessions can restore their saved folders. If another server is using the default port, choose a free one with `SUPERCODE_BIND=127.0.0.1:18743 make start`.
+
 ## Quick start with OpenAI
 
 ### What to prepare

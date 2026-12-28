@@ -42,6 +42,8 @@ jobs:
         run: make test-ci
       - name: Integration tests (HTTP/3, remote sessions and shutdown)
         run: make test-integration
+      - name: Supervised server startup, workspace and shutdown
+        run: python3 rust/scripts/test-supervisor.py
       - name: Login-free desktop console in WebKit
         run: make -C rust test-desktop
       - name: Vibe Shell modes, advisor activity, drag and motion in Chrome and WebKit

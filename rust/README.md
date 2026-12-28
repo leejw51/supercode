@@ -247,8 +247,8 @@ host access.
 After setting up the owner, connect this host to Tailscale with MagicDNS and
 HTTPS certificates enabled. Run `make install`, then `make cert` once and
 restart `supercode`. Open the printed **Tailscale HTTPS** URL on a device
-connected to the same tailnet with access to TCP 443. Use the DNS name
-without port 8743. When MagicDNS resolves the Tailscale IPv4 address,
+connected to the same tailnet with access to TCP 9443. Use the DNS name
+with port 9443. When MagicDNS resolves the Tailscale IPv4 address,
 startup also prints its IP URL for diagnostics. Direct IP access can fail
 during TLS negotiation. Use the DNS URL for login. Tailscale Serve manages the browser certificate. No
 device CA installation is needed.
@@ -258,8 +258,8 @@ at 127.0.0.1:8743. It does not enable Funnel. While
 `~/.supercode/tailscale.jsonl` exists, the server uses this local bind
 instead of the normal bind options and accepts the saved web origin for
 owner login. Without an owner, setup remains local. Run `make cert` again
-after a machine rename. To undo this setup, confirm the 443 mapping with
-`tailscale serve status`, run `tailscale serve --https=443 off`, then move
+after a machine rename. To undo this setup, confirm the 9443 mapping with
+`tailscale serve status`, run `tailscale serve --https=9443 off`, then move
 the JSONL file aside and restart. The default owner bind exposes the server
 on all IPv4 interfaces, so use `--bind 127.0.0.1:8743` for local use.
 

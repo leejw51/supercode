@@ -138,13 +138,25 @@ pub fn lan_cert(
 }
 
 /// A configured Serve proxy owns external TLS. Keep the upstream on loopback.
+fn tailnet_address(origin: &str) -> Option<(&str, u16)> {
+    let authority = origin.strip_prefix("https://")?;
+    match authority.split_once(':') {
+        None => Some((authority, 443)),
+        Some((host, value)) => {
+            let port = value.parse::<u16>().ok()?;
+            (port >= 1024 && port.to_string() == value).then_some((host, port))
+        }
+    }
+}
+
 pub fn tailscale_origin(path: &Path) -> Result<Option<String>> {
     if !path.try_exists()? {
         return Ok(None);
     }
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
     let origin = data["origin"].as_str().unwrap_or_default();
-    let host = origin.strip_prefix("https://").unwrap_or_default();
+    let (host, _) =
+        tailnet_address(origin).ok_or_else(|| anyhow::anyhow!("invalid Tailscale HTTPS origin"))?;
     ensure!(
         host.ends_with(".ts.net")
             && host.split('.').count() == 4
@@ -163,16 +175,27 @@ fn private_origin_only() -> Result<()> {
     let file = tmp.path().join("tailscale.jsonl");
     assert_eq!(tailscale_origin(&file)?, None);
     for origin in [
-        "https://a.b.ts.net",
-        "https://a.b.ts.net.evil",
-        "https://a@b.c.ts.net",
-        "http://a.b.ts.net",
-        "https://*.b.ts.net",
+        "https://a.example.ts.net",
+        "https://a.example.ts.net:9443",
+        "https://a.example.ts.net:10443",
+        "https://a.example.ts.net:0",
+        "https://a.example.ts.net:65536",
+        "https://a.example.ts.net:9443/path",
+        "https://a.example.ts.net:9443:9443",
+        "https://a.example.ts.net.evil",
+        "https://@b.example.ts.net",
+        "http://a.example.ts.net",
+        "https://*.example.ts.net",
     ] {
         std::fs::write(&file, serde_json::json!({"origin":origin}).to_string())?;
         assert_eq!(
             tailscale_origin(&file).is_ok(),
-            origin == "https://a.b.ts.net"
+            matches!(
+                origin,
+                "https://a.example.ts.net"
+                    | "https://a.example.ts.net:9443"
+                    | "https://a.example.ts.net:10443"
+            )
         );
     }
     Ok(())
@@ -180,15 +203,20 @@ fn private_origin_only() -> Result<()> {
 
 /// Resolve the configured Serve hostname, since a Mac can have several VPN interfaces.
 pub async fn tailscale_ip_url(origin: &str) -> Option<String> {
-    let host = origin.strip_prefix("https://")?;
+    let (host, port) = tailnet_address(origin)?;
     let mut addresses = tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        tokio::net::lookup_host((host, 443)),
+        tokio::net::lookup_host((host, port)),
     )
     .await
     .ok()?
     .ok()?;
-    addresses.find_map(|addr| tailnet_url(addr.ip()))
+    let url = addresses.find_map(|addr| tailnet_url(addr.ip()))?;
+    Some(if port == 443 {
+        url
+    } else {
+        format!("{url}:{port}")
+    })
 }
 
 fn tailnet_url(ip: IpAddr) -> Option<String> {
