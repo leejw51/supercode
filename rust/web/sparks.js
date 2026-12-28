@@ -1,4 +1,6 @@
 import {
+  BufferAttribute,
+  BufferGeometry,
   WebGLRenderer,
   PlaneGeometry,
   Points,
@@ -146,4 +148,63 @@ window.fluxScene = (canvas, reduced) => {
     gpu.setSize(canvas.clientWidth, canvas.clientHeight, false)
     wakeFlux()
   }).observe(canvas)
+}
+
+// One point cloud for the bright cores and their soft halos.
+window.dustGPU = (canvas, w, h, scale, palette, capacity) => {
+  if (!canvas.getContext('webgl2', { alpha: true })) return
+  const gpu = new WebGLRenderer({ canvas, alpha: true })
+  gpu.setPixelRatio(scale)
+  gpu.setSize(w, h, false)
+  const cloud = new Scene(),
+    view = new OrthographicCamera(-1, 1, 1, -1, 0, 1)
+  const geometry = new BufferGeometry()
+  const pos = new BufferAttribute(new Float32Array(capacity * 3), 3)
+  const tint = new BufferAttribute(new Float32Array(capacity * 4), 4)
+  const colors = palette.map((hex) => new Color(hex).convertLinearToSRGB())
+  geometry.setAttribute('position', pos)
+  geometry.setAttribute('tint', tint)
+  const material = new ShaderMaterial({
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    vertexShader: `
+      attribute vec4 tint;
+      varying vec4 ink;
+      void main(){
+        ink=tint;
+        gl_Position=vec4(position.xy,0.,1.);
+        gl_PointSize=position.z;
+      }`,
+    fragmentShader: `
+      varying vec4 ink;
+      void main(){
+        float r=length(gl_PointCoord-0.5);
+        float core=1.-smoothstep(.05,.16,r);
+        float glow=1.-smoothstep(.0,.49,r);
+        gl_FragColor=vec4(ink.rgb,ink.a*(core+.34*glow*glow));
+      }`,
+  })
+  const points = new Points(geometry, material)
+  points.frustumCulled = false
+  cloud.add(points)
+  return {
+    begin() {},
+    draw(i, x, y, size, index, alpha) {
+      const c = colors[index]
+      pos.setXYZ(i, (x * 2) / w - 1, 1 - (y * 2) / h, size * scale * 4)
+      tint.setXYZW(i, c.r, c.g, c.b, alpha)
+    },
+    end(n) {
+      geometry.setDrawRange(0, n)
+      pos.needsUpdate = tint.needsUpdate = true
+      gpu.render(cloud, view)
+    },
+    dispose() {
+      geometry.dispose()
+      material.dispose()
+      gpu.dispose()
+      gpu.forceContextLoss()
+    },
+  }
 }

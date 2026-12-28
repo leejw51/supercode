@@ -1,3 +1,4 @@
+import { dissolveHistory } from './dust.js'
 import { typography } from './fonts.js'
 import { animate, stagger } from 'motion'
 import { translate } from './words.js'
@@ -227,6 +228,10 @@ function loadEffects() {
   })
   return effects
 }
+window.prepareDust = () => {
+  if (!reduce.matches && !navigator.connection?.saveData) loadEffects()
+}
+window.dissolveHistory = (log) => dissolveHistory(log, reduce)
 async function showFlux() {
   const banner = get('dashboard').querySelector('.skyline')
   if (reduce.matches || navigator.connection?.saveData) return
