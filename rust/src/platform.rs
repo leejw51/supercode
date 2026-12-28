@@ -220,3 +220,25 @@ fn unsupported_sandbox(_: &Path) -> io::Result<Command> {
         "Workspace isolation unavailable. Refusing autonomous shell.",
     ))
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn sandbox_permits_system_trust_bundle_only() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = dir.path().join("app");
+    fs::create_dir(&work)?;
+    fs::write(dir.path().join("outside"), "private")?;
+    let result = agent_bash(work.to_str().unwrap(), &work)?
+        .current_dir(&work)
+        .args([
+            "-c",
+            "grep -q 'BEGIN CERTIFICATE' /etc/ssl/cert.pem && ! cat ../outside",
+        ])
+        .output()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(())
+}

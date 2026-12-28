@@ -292,7 +292,10 @@ pub fn router(
         })).with_state(app))
 }
 async fn api(State(app): State<App>, headers: HeaderMap, Json(v): Json<Value>) -> Response {
-    if v["action"] == "logs" || v["action"] == "progress" {
+    if matches!(
+        v["action"].as_str(),
+        Some("logs" | "progress" | "run-result")
+    ) {
         return handle(app, headers, v).await;
     }
     let mut event =
@@ -564,6 +567,18 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             };
             return hub.choose(id, v["title"].as_str(), v["base"].as_str());
         }
+        if action == "run-result" {
+            use tokio::sync::oneshot::error::TryRecvError;
+            let id = v["session"].as_i64().context("Missing session")?;
+            let request = uuid::Uuid::parse_str(v["requestId"].as_str().context("Missing request")?)?;
+            anyhow::ensure!(hub.web_requests.get(&id)==Some(&request), "Task changed. Refresh this session.");
+            let response = hub.web_results.get_mut(&id).context("Refresh to see the saved session.")?.try_recv();
+            if matches!(response, Err(TryRecvError::Empty)) {
+                return Ok(json!({"pending":true}));
+            }
+            hub.web_results.remove(&id);
+            return response.context("Task interrupted. Refresh to see saved progress.")?;
+        }
         if action == "server-status" {
             anyhow::ensure!(v["provider"]==hub.provider.name(),"Provider changed");
             let live=hub.get(v["session"].as_i64().context("session id")?)?;
@@ -588,6 +603,19 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             return tokio::task::spawn_blocking(move || {
                 crate::usage::project(sources, selected, id, base)
             }).await?;
+        }
+        if matches!(action, "progress" | "cancel") {
+            let id = v["session"].as_i64().unwrap_or(hub.active);
+            // Validate in this user's hub. Live sessions are already in memory.
+            hub.get(id)?;
+            let run = hub.runs.get(&id).and_then(|r| r.upgrade());
+            drop(hub);
+            if action == "cancel"
+                && let Some(run) = &run
+            {
+                run.cancel();
+            }
+            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"workers":run.as_ref().map(|r|r.workers()),"question":run.as_ref().and_then(|r|r.questions.as_ref()?.current()),"approval":run.as_ref().and_then(|r|r.approval()),"source":run.as_ref().and_then(|r|r.source.lock().unwrap().clone()),"timeline":run.as_ref().map(|r|r.timeline.lock().unwrap().snapshot())}));
         }
         let mut state = hub.snapshot()?;
         if action == "state" {
@@ -634,20 +662,26 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             run.inbox.lock().unwrap().as_ref().context("This task is not accepting updates")?.send(v["input"].as_str().context("Missing instruction")?)?;
             return Ok(json!({"ok":true}));
         }
-        if matches!(action, "progress" | "cancel") {
-            let run = hub.runs.get(&id).and_then(|r| r.upgrade());
-            if action == "cancel"
-                && let Some(run) = &run
-            {
-                run.cancel();
-            }
-            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"workers":run.as_ref().map(|r|r.workers()),"question":run.as_ref().and_then(|r|r.questions.as_ref()?.current()),"approval":run.as_ref().and_then(|r|r.approval()),"source":run.as_ref().and_then(|r|r.source.lock().unwrap().clone()),"timeline":run.as_ref().map(|r|r.timeline.lock().unwrap().snapshot())}));
-        }
         let guard = live.try_lock_owned();
         let ask = action == "run" && crate::settings::read()?.get("WEB_ASK_BASH").is_some_and(|v|v!=false);
         let run = crate::activity::Activity::web(ask);
+        let mut reply = None;
         if action == "run" && guard.is_ok() {
             hub.runs.insert(id, Arc::downgrade(&run));
+            // Match a lost HTTP response to this session without replaying the command.
+            hub.web_requests.remove(&id);
+            hub.web_results.remove(&id);
+            if let Some(request) = v["requestId"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()) {
+                hub.web_requests.insert(id, request);
+                if v["background"] == true && v["input"].as_str().is_some_and(|s| !s.trim_start().starts_with(['/', '!'])) {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    hub.web_results.insert(id, rx);
+                    reply = Some(tx);
+                }
+            }
+        }
+        if action == "state" {
+            state["lastRequest"] = json!(hub.web_requests.get(&id).map(|id| id.simple().to_string()));
         }
         drop(hub);
         match action {
@@ -670,6 +704,11 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             }
             "run" => {
                 let mut agent = guard.context("Session busy")?;
+                if let Some(instance)=v["serverInstance"].as_str() {
+                    let session=&mut agent.session;
+                    let snapshot=session.server.snapshot(&session.library.cwd)?;
+                    anyhow::ensure!(snapshot.as_ref().is_some_and(|s|s["instance"]==instance),"Project server changed. Refresh before retrying.");
+                }
                 let input = v["input"].as_str().context("missing input")?.to_owned();
                 let images = crate::images::from_web(&v["images"])?;
                 if images.is_empty() && let Some(result)=crate::activity::CURRENT.sync_scope(run.clone(), ||crate::checkpoint::local_for(&agent.session,&input,&agent.provider.model())) {
@@ -679,7 +718,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                 // Accepted work survives a browser disconnect.
                 let activity = run.clone();
                 let owner = app.auth.lock().unwrap().workspace()?;
-                let (ok, out, recordings) = tokio::spawn(async move {
+                let task = tokio::spawn(async move {
                     let result = run.clone().scope(agent.run(&input, &images)).await;
                     let recordings = match owner {
                         Some(owner) => crate::album::save_recordings(owner,&run).await?,
@@ -690,10 +729,16 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                     } else {
                         result?
                     };
-                    Ok::<_,anyhow::Error>((ok,out,recordings))
-                })
-                .await??;
-                Ok(json!({"ok":ok,"output":out,"recordings":recordings,"usage":activity.usage(),"local":local,"timeline":activity.timeline.lock().unwrap().snapshot()}))
+                    Ok::<_,anyhow::Error>(json!({"ok":ok,"output":out,"recordings":recordings,"usage":activity.usage(),"local":local,"timeline":activity.timeline.lock().unwrap().snapshot()}))
+                });
+                if let Some(reply) = reply {
+                    // Return immediately so mobile clients never hold a multi-minute POST.
+                    tokio::spawn(async move {
+                        let _ = reply.send(task.await.unwrap_or_else(|err| Err(err.into())));
+                    });
+                    return Ok(json!({"pending":true}));
+                }
+                task.await?
             }
             _ => anyhow::bail!("unknown action"),
         }

@@ -174,6 +174,43 @@ async function test() {
     await page.unroute('**/api')
     await page.reload()
     await page.waitForSelector('#sessions .chosen')
+    // A long generation gets one short receipt followed by read-only status requests.
+    const quiz = 'write backend frontend for quiz in rust\nuse sqlite'
+    let receipt,
+      reads = 0,
+      submissions = 0
+    await page.route('**/api', (route) => {
+      const body = route.request().postDataJSON()
+      if (body.action === 'run') {
+        submissions++
+        receipt = body
+        return route.fulfill({ json: { pending: true } })
+      }
+      if (body.action === 'progress')
+        return route.fulfill({ json: { busy: true, label: '💻 Waiting for Glimmer · step 2' } })
+      if (body.action === 'run-result') {
+        assert.equal(body.requestId, receipt.requestId)
+        assert.equal(body.session, receipt.session)
+        reads++
+        return route.fulfill({
+          json:
+            reads === 1
+              ? { pending: true }
+              : { ok: true, local: true, output: 'quiz test complete' },
+        })
+      }
+      return route.continue()
+    })
+    await page.fill('#input', quiz)
+    await page.click('#send')
+    await page.waitForSelector('#taskStatus:has-text("Glimmer · step 2 · waiting")')
+    await page.waitForSelector('#log .agent:has-text("quiz test complete")')
+    assert.equal(submissions, 1)
+    assert.equal(receipt.input, quiz)
+    assert.equal(receipt.background, true)
+    assert.equal(reads, 2)
+    await page.unroute('**/api')
+    console.log('PASS quiz prompt receipt and completion')
     await page.fill('#input', '!mkdir preview && touch preview/demo.rs')
     await page.click('#send')
     await page.waitForSelector('.fileEvent[data-action="create"]')
@@ -183,6 +220,29 @@ async function test() {
     assert.equal(await page.locator('.fileEvent').count(), 2)
     assert.match(await page.textContent('.fileEvents'), /preview\/demo.rs/)
     await page.waitForSelector('#send:enabled')
+    // Drop the long POST response after dispatch. The backend must run exactly once.
+    let attempts = 0
+    let accepted
+    await page.route('**/api', async (route) => {
+      const body = route.request().postDataJSON()
+      if (body.action !== 'run') return route.continue()
+      attempts++
+      accepted = route.fetch()
+      await page.waitForTimeout(200)
+      await route.abort('failed')
+    })
+    await page.fill('#input', '!sleep 2 && echo recovered-once')
+    await page.click('#send')
+    await page.waitForSelector('#alert:has-text("Reconnected")', { timeout: 5000 })
+    assert(await page.isDisabled('#send'))
+    await accepted
+    await page.waitForSelector('#log .shell:has-text("recovered-once")', { timeout: 6000 })
+    await page.waitForSelector('#send:enabled')
+    assert.equal(attempts, 1)
+    assert.equal(await page.inputValue('#input'), '')
+    assert.doesNotMatch(await page.textContent('#log'), /Load failed|Failed to fetch/)
+    await page.unroute('**/api')
+    console.log('PASS lost task response recovered without resubmission')
     await page.fill('#input', '!sleep 1')
     await page.click('#send')
     await page.waitForSelector('#taskProgress')
@@ -190,8 +250,8 @@ async function test() {
     for (const key of ['Control+c', 'Control+z', 'button']) {
       await page.fill('#input', '!sleep 30')
       await page.click('#send')
-      await page.waitForFunction(
-        () => document.querySelector('#taskStatus').textContent === 'Running Bash',
+      await page.waitForFunction(() =>
+        document.querySelector('#taskStatus').textContent.startsWith('Running Bash'),
       )
       if (key === 'button') await page.click('#cancelTask')
       else await page.keyboard.press(key)
@@ -256,6 +316,11 @@ async function test() {
       await page.waitForSelector('#send:enabled')
       await page.reload()
       await page.waitForSelector('#projectServer')
+      await page.click('#projectServer button:nth-of-type(2)')
+      await page.waitForSelector('#log .agent:has-text("Listening")')
+      await page.waitForSelector('#projectServer button:enabled')
+      assert.equal((await fetch('http://127.0.0.1:' + port)).status, 200)
+      console.log('PASS desktop project restart')
       await page.click('#projectServer button:first-of-type')
       await page.waitForSelector('#projectServer pre:has-text("online")')
       await page.click('#projectServer button:last-of-type')
@@ -366,6 +431,35 @@ async function test() {
     await page.click('#shell')
     await page.waitForSelector('#ssh')
     console.log('Desktop WebKit direct session and SSH panel passed')
+    const latency = await page.evaluate(async () => {
+      const post = async (action, fields = {}) => {
+        const response = await fetch('api', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, ...fields }),
+          signal: AbortSignal.timeout(8000),
+        })
+        if (!response.ok) throw Error(action + ' failed')
+        return response.json()
+      }
+      const { active: session } = await post('sessions')
+      const { active: other } = await post('new-session', { title: 'Concurrent' })
+      const slow = post('run', { session, input: '!sleep 20' })
+      try {
+        for (let n = 0; n < 50; n++) {
+          if ((await post('progress', { session })).busy) break
+          await new Promise((resolve) => setTimeout(resolve, 40))
+        }
+        const start = performance.now()
+        const fast = await post('run', { session: other, input: '!echo parallel' })
+        if (!fast.ok || !(await post('progress', { session })).busy) throw Error('Session stalled')
+        return Math.round(performance.now() - start)
+      } finally {
+        await post('cancel', { session })
+        await slow
+      }
+    })
+    console.log('PASS concurrent session during Bash wait in', latency, 'ms')
   } finally {
     try {
       await Promise.all([browser?.close(), stop()])

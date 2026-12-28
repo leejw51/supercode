@@ -155,6 +155,15 @@ pub(crate) fn redact_lines(text: &mut String) {
 
 pub fn prepare_model_request(body: &mut Value, key: Option<&str>) -> Result<()> {
     if let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) {
+        // Some providers return plain text in encrypted_content. Never forward a
+        // flagged reasoning item or edit an opaque provider payload in place.
+        input.retain(|item| {
+            item["type"] != "reasoning"
+                || item["role"] == "user"
+                || !item["encrypted_content"]
+                    .as_str()
+                    .is_some_and(recovery_phrase)
+        });
         for item in input {
             if item["type"] == "function_call_output" {
                 if let Some(Value::String(output)) = item.get_mut("output") {
@@ -316,6 +325,30 @@ mod tests {
         let evidence = crate::task::evidence(body["input"].as_array().unwrap());
         assert!(!recovery_phrase(&evidence));
         assert!(evidence.contains(prompt));
+        Ok(())
+    }
+
+    #[test]
+    fn quiz_generation_omits_flagged_reasoning_only() -> Result<()> {
+        let prompt = "write backend frontend for quiz in rust\nuse sqlite";
+        let flagged = bip39::Language::English.word_list()[..12].join(" ");
+        let mut request = json!({"input":[
+            {"role":"user","content":prompt},
+            {"type":"reasoning","encrypted_content":"opaque"},
+            {"type":"reasoning","encrypted_content":flagged},
+            {"type":"function_call","name":"bash","arguments":"{}"},
+            {"type":"function_call_output","output":"Created Cargo.toml"}
+        ]});
+        prepare_model_request(&mut request, None)?;
+        let input = request["input"].as_array().unwrap();
+        assert_eq!(input.len(), 4);
+        assert_eq!(input[0]["content"], prompt);
+        assert_eq!(input[1]["encrypted_content"], "opaque");
+        assert_eq!(input[2]["type"], "function_call");
+        assert_eq!(input[3]["output"], "Created Cargo.toml");
+        assert!(!request.to_string().contains(&flagged));
+        request["input"][0]["content"] = json!(flagged);
+        assert!(prepare_model_request(&mut request, None).is_err());
         Ok(())
     }
 

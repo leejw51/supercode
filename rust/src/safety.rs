@@ -24,7 +24,7 @@ pub fn check(command: &str) -> Result<()> {
 fn inspect(script: &str, depth: u8) -> Result<()> {
     ensure!(depth < 8, "{BLOCKED}");
     let script = script.replace("\\\n", "");
-    for line in script.lines() {
+    for (index, line) in script.lines().enumerate() {
         // Preserve quoted arguments so e.g. printing an example remains safe.
         let compact = line.split_whitespace().collect::<String>();
         ensure!(
@@ -114,7 +114,11 @@ fn inspect(script: &str, depth: u8) -> Result<()> {
                     }
                     _ => false,
                 };
-                ensure!(!harmful, "{BLOCKED}");
+                ensure!(
+                    !harmful,
+                    "{BLOCKED} Potential data loss on logical line {}. Nothing ran. Omit destructive steps, including cleanup in generated scripts.",
+                    index + 1
+                );
                 break;
             }
         }
@@ -173,4 +177,13 @@ fn check_compound_commands_and_probe_scripts() {
     ] {
         assert!(check(cmd).is_ok(), "{cmd}");
     }
+}
+
+#[test]
+fn blocked_batch_reports_location_without_echoing_data() {
+    let msg = check("cat > Makefile <<'EOF'\nend:\n\trm -f private-name.pid\nEOF")
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("logical line 3"));
+    assert!(!msg.contains("private-name"));
 }

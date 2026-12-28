@@ -22,6 +22,11 @@ struct Terminal {
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
+        self.terminate();
+    }
+}
+impl Terminal {
+    fn terminate(&mut self) {
         if self.status.is_some() {
             return;
         }
@@ -37,7 +42,7 @@ impl Drop for Terminal {
             }
         }
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.status = self.child.wait().ok().map(|s| s.exit_code());
     }
 }
 fn size(cols: u16, rows: u16) -> Result<PtySize> {
@@ -128,7 +133,33 @@ impl Terminal {
 // A server has its own terminal so an AI command can never read or stop the
 // user's interactive PTY. The session owns the process group and bounded log.
 #[derive(Default)]
-pub struct Server(Option<(Terminal, u16)>);
+pub struct Server(Option<Managed>);
+struct Managed {
+    term: Terminal,
+    port: u16,
+    // Never expose the command in snapshots or persist it as a restart script.
+    command: String,
+    instance: String,
+}
+
+impl Managed {
+    async fn stop(&mut self) -> Result<()> {
+        if self.term.status.is_some() {
+            return Ok(());
+        }
+        let _ = self.term.input.try_send(vec![3]);
+        for _ in 0..30 {
+            if let Some(exit) = self.term.child.try_wait()? {
+                self.term.status = Some(exit.exit_code());
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        // Fall back to the terminal's own process group only.
+        self.term.terminate();
+        Ok(())
+    }
+}
 
 // Check only the process group created for this command. A URL printed in
 // a log, or an unrelated server already listening, cannot complete the turn.
@@ -186,7 +217,7 @@ impl Server {
     #[cfg(target_os = "macos")]
     pub fn foreground(&mut self, cwd: &str, command: &str, seconds: u64) -> Result<(i32, String)> {
         use std::time::{Duration, Instant};
-        if let Some((term, _)) = &mut self.0 {
+        if let Some(Managed { term, .. }) = &mut self.0 {
             term.read()?;
             ensure!(
                 term.status.is_some(),
@@ -214,7 +245,12 @@ impl Server {
                 if let Some(port) = listener(group)
                     && term.child.try_wait()?.is_none()
                 {
-                    self.0 = Some((term, port));
+                    self.0 = Some(Managed {
+                        term,
+                        port,
+                        command: command.into(),
+                        instance: crate::album::guid(),
+                    });
                     return Ok((0, server_state(port, true)));
                 }
                 next = start.elapsed() + Duration::from_millis(450);
@@ -226,7 +262,7 @@ impl Server {
     pub fn active(&self) -> bool {
         self.0
             .as_ref()
-            .is_some_and(|(term, _)| term.status.is_none())
+            .is_some_and(|server| server.term.status.is_none())
     }
 
     pub fn matches(input: &str) -> bool {
@@ -234,7 +270,13 @@ impl Server {
     }
 
     pub fn snapshot(&mut self, cwd: &str) -> Result<Option<serde_json::Value>> {
-        let Some((term, port)) = &mut self.0 else {
+        let Some(Managed {
+            term,
+            port,
+            instance,
+            ..
+        }) = &mut self.0
+        else {
             return Ok(None);
         };
         if term.cwd != cwd {
@@ -243,21 +285,20 @@ impl Server {
         if term.status.is_none() {
             term.status = term.child.try_wait()?.map(|s| s.exit_code());
         }
-        Ok(Some(serde_json::json!({"port":port,"exit":term.status})))
+        Ok(Some(
+            serde_json::json!({"port":port,"exit":term.status,"instance":instance}),
+        ))
     }
 
     pub async fn handle(&mut self, cwd: &str, input: &str) -> Result<String> {
         let args = input.trim().strip_prefix("/server").unwrap_or("").trim();
         if args == "stop" {
-            let (mut terminal, _) = self.0.take().context("No server in this session")?;
-            let _ = terminal.input.try_send(vec![3]);
-            for _ in 0..10 {
-                if terminal.child.try_wait()?.is_some() {
-                    terminal.status = Some(0);
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-            }
+            self.0
+                .as_mut()
+                .context("No server in this session")?
+                .stop()
+                .await?;
+            self.0 = None;
             return Ok("Server stopped".into());
         }
         let listening = |port: u16| {
@@ -268,7 +309,8 @@ impl Server {
             .is_ok()
         };
         if matches!(args, "status" | "logs") {
-            let (term, port) = self.0.as_mut().context("No server in this session")?;
+            let Managed { term, port, .. } =
+                self.0.as_mut().context("No server in this session")?;
             ensure!(
                 term.cwd == cwd,
                 "Server belongs to another folder. Use /server stop first."
@@ -280,15 +322,33 @@ impl Server {
             ensure!(term.status.is_none(), "Server exited. Use /server logs");
             return Ok(server_state(*port, listening(*port)));
         }
-        let (port, cmd) = args
-            .strip_prefix("start ")
-            .and_then(|s| s.trim_start().split_once(char::is_whitespace))
-            .context(
-                "Use /server start PORT COMMAND, /server status, /server logs or /server stop",
-            )?;
-        let port = port.parse::<u16>()?;
-        ensure!(port != 0, "Specify a nonzero loopback port");
-        if let Some((term, _)) = &mut self.0 {
+        let (port, command) = if args == "restart" {
+            let previous = self.0.as_mut().context("No server in this session")?;
+            crate::activity::show("Restarting project server");
+            ensure!(
+                previous.term.cwd == cwd,
+                "Return to the server's original folder to restart it"
+            );
+            crate::safety::check(&previous.command)?;
+            ensure!(!crate::activity::cancelled(), "Cancelled");
+            previous.stop().await?;
+            for _ in 0..20 {
+                if !listening(previous.port) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            (previous.port, previous.command.clone())
+        } else {
+            let (port,cmd)=args
+                .strip_prefix("start ")
+                .and_then(|s|s.trim_start().split_once(char::is_whitespace))
+                .context("Use /server start PORT COMMAND, /server status, /server logs, /server restart or /server stop")?;
+            let port = port.parse::<u16>()?;
+            ensure!(port != 0, "Specify a nonzero loopback port");
+            (port, cmd.to_owned())
+        };
+        if let Some(Managed { term, .. }) = &mut self.0 {
             term.read()?;
             ensure!(
                 term.status.is_some(),
@@ -296,21 +356,33 @@ impl Server {
             );
         }
         ensure!(!listening(port), "Port {port} is already in use");
-        let mut term = Terminal::launch(cwd, cmd)?;
+        ensure!(!crate::activity::cancelled(), "Cancelled");
+        let mut term = Terminal::launch(cwd, &command)?;
         let start = std::time::Instant::now();
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             ensure!(!crate::activity::cancelled(), "Cancelled");
             if term.child.try_wait()?.is_some() {
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                let message = term.read()?;
+                self.0 = Some(Managed {
+                    term,
+                    port,
+                    command,
+                    instance: crate::album::guid(),
+                });
                 anyhow::bail!(
-                    "Server command exited during startup. Use a foreground command.\n{}",
-                    term.read()?
+                    "Server command exited during startup. Use a foreground command.\n{message}"
                 );
             }
             let ready = listening(port);
             if ready || start.elapsed() >= std::time::Duration::from_secs(2) {
-                self.0 = Some((term, port));
+                self.0 = Some(Managed {
+                    term,
+                    port,
+                    command,
+                    instance: crate::album::guid(),
+                });
                 return Ok(server_state(port, ready));
             }
         }
@@ -323,7 +395,7 @@ fn server_state(port: u16, ready: bool) -> String {
         "Starting · port not ready yet"
     };
     format!(
-        "{state} · http://127.0.0.1:{port} (server host)\n/server status · /server logs · /server stop"
+        "{state} · http://127.0.0.1:{port} (server host)\n/server status · /server logs · /server restart · /server stop"
     )
 }
 

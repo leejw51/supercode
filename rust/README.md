@@ -813,6 +813,7 @@ you can also type these commands directly without an AI call.
 /server start 3000 make run
 /server status
 /server logs
+/server restart
 /server stop
 ```
 
@@ -825,7 +826,10 @@ custom launchers or to return while the project is still compiling.
 
 In Vibe Coding, the AI can also supply `background_port` with a foreground Bash command
 in its verification step. In the web console, the session shows the port,
-a log viewer and a stop button. If the process exits, its exit code and recent
+a log viewer, Restart and Stop. Restart interrupts only this session’s managed
+process, waits for the port to become available, then repeats the original
+launch command in its original directory. Use a fixed port and a repeatable
+foreground command. Stop discards the launch command. If the process exits, its exit code and recent
 output remain available until you dismiss it or start another server.
 
 The start command checks the server machine’s loopback port for up to two

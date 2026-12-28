@@ -35,6 +35,7 @@ await post('state', {}, 401)
 for (const action of [
   'album',
   'album-tag',
+  'run-result',
   'logs',
   'capture',
   'rename-tab',
@@ -210,6 +211,21 @@ assert.equal(
 assert.equal((await post('state', { session: first })).cwd, initial.cwd)
 await post('run', { session: second, input: '/cd ..' })
 assert.equal((await post('state', { session: second })).cwd, initial.cwd)
+// Mobile tasks acknowledge immediately. Results are scoped to a single session and request.
+const ticket = { session: second, provider: initial.provider, requestId: 'a'.repeat(32) }
+assert.deepEqual(await post('run', { ...ticket, background: true, input: 'pwd' }), {
+  pending: true,
+})
+await post('run-result', { ...ticket, session: first }, 400)
+await post('run-result', { ...ticket, requestId: 'b'.repeat(32) }, 400)
+let final
+for (let n = 0; n < 100; n++) {
+  final = await post('run-result', ticket)
+  if (!final.pending) break
+  await new Promise((resolve) => setTimeout(resolve, 20))
+}
+assert.equal(final.output.trim(), initial.cwd)
+await post('run-result', ticket, 400)
 const slow = post('run', { session: second, input: '!sleep 1; echo session-two' })
 for (let n = 0; n < 50; n++) {
   if ((await post('state', { session: second })).busy) break
@@ -242,14 +258,27 @@ console.log('PASS archive, busy rejection and session restoration')
   const port = reservation.address().port
   await new Promise((resolve) => reservation.close(resolve))
   const control = (input) => post('run', { session: second, input })
-  const command = `/server start ${port} exec node -e "require('http').createServer((q,r)=>r.end('ready')).listen(${port},'127.0.0.1',()=>console.log('server online'))"`
+  const command = `/server start ${port} exec node -e "require('http').createServer((q,r)=>r.end(String(process.pid))).listen(${port},'127.0.0.1',()=>console.log('server online'))"`
   const result = await control(command)
   assert(result.local && result.ok)
   assert.match(result.output, /Listening/)
   const status = () => post('server-status', { provider: initial.provider, session: second })
   assert.equal((await status()).server.port, port)
   assert.equal((await control('!echo next')).output.trim(), 'next')
-  assert.equal(await (await fetch('http://127.0.0.1:' + port)).text(), 'ready')
+  const serverPid = async () =>
+    (await fetch('http://127.0.0.1:' + port, { headers: { connection: 'close' } })).text()
+  const oldPid = await serverPid()
+  assert.match(oldPid, /^\d+$/)
+  const oldInstance = (await status()).server.instance
+  await post('run', { session: first, input: '/server restart' }, 400)
+  assert.match((await control('/server restart')).output, /Listening/)
+  const newPid = await serverPid()
+  assert.match(newPid, /^\d+$/)
+  assert.notEqual(newPid, oldPid)
+  assert.notEqual((await status()).server.instance, oldInstance)
+  await post('run', { session: second, input: '/server stop', serverInstance: oldInstance }, 400)
+  assert.equal(await serverPid(), newPid)
+  console.log('PASS project-only restart, new PID on same port and stale control rejection')
   assert.match((await control('/server logs')).output, /server online/)
   await post('run', { session: first, input: '/server stop' }, 400)
   await post('run', { session: second, input: command }, 400)

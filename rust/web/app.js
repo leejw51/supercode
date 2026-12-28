@@ -235,7 +235,9 @@ function showProgress(session) {
   const provider = activeProvider
   const current = () =>
     version === progressVersion && session === activeSession && $('send').disabled
-  let lastMeter = 0
+  let lastMeter = 0,
+    waitingStep,
+    waitingSince
   const update = async () => {
     if (!current()) return
     if (performance.now() - lastMeter > 1800) {
@@ -301,12 +303,30 @@ function showProgress(session) {
       }
       if (current()) {
         const label = status.label || ''
-        $('taskStatus').textContent =
-          label === 'Running Bash' || label === 'Cancelling…'
-            ? label
-            : label.startsWith('Preparing Bash')
-              ? 'Writing…'
-              : 'Working…'
+        const ko = document.documentElement.lang === 'ko'
+        const step = /^💻 Waiting for Glimmer · step (\d+)$/.exec(label)?.[1]
+        const bash = /^Bash (\d+)s\b/.exec(label)?.[1]
+        if (step !== waitingStep) {
+          waitingStep = step
+          waitingSince = performance.now()
+        }
+        // Never mirror raw model text or Bash output in the status bar.
+        let statusText = ko ? '작업 중…' : 'Working…'
+        if (step) {
+          const seconds = Math.floor((performance.now() - waitingSince) / 1000)
+          statusText = ko
+            ? `Glimmer 응답 대기 · ${step}단계 · ${seconds}초`
+            : `Glimmer · step ${step} · waiting ${seconds}s`
+        } else if (bash) {
+          statusText = ko ? `Bash 실행 중 · ${bash}초` : `Running Bash · ${bash}s`
+        } else if (label === 'Running Bash' || label === 'Cancelling…') {
+          statusText = label
+        } else if (label.startsWith('Preparing Bash')) {
+          statusText = ko ? '코드 작성 중…' : 'Writing…'
+        } else if (label === '✅ Checking the result against your request') {
+          statusText = ko ? '결과 확인 중…' : 'Checking results…'
+        }
+        $('taskStatus').textContent = statusText
         window.showSteps($('log'), status.timeline)
         if (status.source) window.showCode($('log'), status.source)
         else if (status.timeline?.patches?.length) window.stopCode()
@@ -487,6 +507,12 @@ function showServer(server) {
   const ko = document.documentElement.lang === 'ko'
   const panel = document.createElement('div')
   panel.id = 'projectServer'
+  const restart = document.createElement('button')
+  restart.textContent = ko ? '재시작' : 'Restart'
+  restart.title = ko
+    ? '같은 폴더와 명령으로 프로젝트 서버 재시작'
+    : 'Restart this project with the same command and folder'
+  const controls = { ...target, serverInstance: server.instance }
   const label = document.createElement('strong')
   const logs = document.createElement('button')
   const stop = document.createElement('button')
@@ -494,7 +520,7 @@ function showServer(server) {
   output.hidden = true
   logs.textContent = ko ? '로그' : 'Logs'
   stop.textContent = ko ? '중지' : 'Stop'
-  panel.append(label, logs, stop, output)
+  panel.append(label, logs, restart, stop, output)
   const log = $('log')
   log.append(panel)
   log.scrollTop = log.scrollHeight
@@ -502,6 +528,7 @@ function showServer(server) {
     panel.isConnected && target.session === activeSession && target.provider === activeProvider
   function update(info) {
     if (!info) return panel.remove()
+    if (info.instance !== server.instance) return showServer(info)
     const running = info.exit == null
     label.textContent =
       (running ? '● ' : '○ ') +
@@ -525,7 +552,7 @@ function showServer(server) {
   logs.onclick = async () => {
     if (!output.hidden) return (output.hidden = true)
     try {
-      const data = await api('run', { ...target, input: '/server logs' })
+      const data = await api('run', { ...controls, input: '/server logs' })
       if (!current()) return
       output.textContent = data.output
       output.hidden = false
@@ -535,15 +562,44 @@ function showServer(server) {
       warn(e)
     }
   }
-  stop.onclick = async () => {
-    stop.disabled = true
+  restart.onclick = async () => {
+    clearTimeout(serverTimer)
+    restart.disabled = stop.disabled = logs.disabled = true
+    panel.setAttribute('aria-busy', 'true')
+    restart.textContent = ko ? '재시작 중…' : 'Restarting…'
     try {
-      await api('run', { ...target, input: '/server stop' })
-      if (current()) panel.remove()
+      const result = await api('run', { ...controls, input: '/server restart' })
+      if (current()) {
+        await refresh(target.session)
+        if (activeSession === target.session && activeProvider === target.provider)
+          row('agent', result.output)
+      }
     } catch (e) {
-      stop.disabled = false
+      if (current()) await refresh(target.session).catch(warn)
       warn(e)
     }
+  }
+  stop.onclick = async () => {
+    restart.disabled = stop.disabled = logs.disabled = true
+    try {
+      await api('run', { ...controls, input: '/server stop' })
+      if (current()) panel.remove()
+    } catch (e) {
+      restart.disabled = stop.disabled = logs.disabled = false
+      warn(e)
+    }
+  }
+}
+async function pollSession() {
+  const session = activeSession
+  const ticket = refreshId + 1
+  try {
+    await refresh(session)
+  } catch (e) {
+    if (ticket !== refreshId || session !== activeSession) return
+    if (!(e instanceof TypeError)) return warn(e)
+    $('taskStatus').textContent = 'Reconnecting…'
+    poll = setTimeout(pollSession, 2000)
   }
 }
 async function refresh(session = activeSession) {
@@ -567,8 +623,7 @@ async function refresh(session = activeSession) {
   updateMeter()
   renderSessions(data)
   renderTeam(data)
-  if (data.busy || data.sessions.some((item) => item.busy))
-    poll = setTimeout(() => refresh().catch(warn), 2000)
+  if (data.busy || data.sessions.some((item) => item.busy)) poll = setTimeout(pollSession, 2000)
   $('desk').hidden = false
   $('logout').hidden = data.desktop
   $('login').hidden = true
@@ -595,6 +650,7 @@ async function refresh(session = activeSession) {
   notes = data.notes
   noteTags = data.noteTags || {}
   renderNotes()
+  return data
 }
 $('noteSearch').oninput = renderNotes
 function renderNotes() {
@@ -749,6 +805,10 @@ $('send').onclick = async () => {
     await refresh().catch(warn)
     return
   }
+  const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('')
+  const provider = activeProvider
   const sent = attachments
   attachments = []
   thumbnails()
@@ -760,13 +820,21 @@ $('send').onclick = async () => {
   $('send').textContent = 'Working…'
   $('taskStatus').textContent = 'Starting…'
   showProgress(session)
+  let result, restored
   try {
-    const result = await api('run', {
+    result = await api('run', {
+      requestId,
+      background: true,
       session,
-      provider: activeProvider,
+      provider,
       input,
       images: sent.map((s) => s.split(',')[1]),
     })
+    while (result.pending) {
+      await new Promise((resolve) => setTimeout(resolve, 900))
+      if (session !== activeSession || provider !== activeProvider) return
+      result = await api('run-result', { session, provider, requestId })
+    }
     if (session !== activeSession) return
     await refresh(result.switched ? null : session)
     if (session === activeSession && !result.switched)
@@ -786,7 +854,34 @@ $('send').onclick = async () => {
     else warn(Error('Command failed. See Bash output.'))
   } catch (e) {
     if (session !== activeSession) return
-    if (!$('input').value && !attachments.length) {
+    if (provider !== activeProvider) return
+    if (e instanceof TypeError) {
+      // Safari may lose the long POST while the agent continues. Retry only reads.
+      const ko = document.documentElement.lang === 'ko'
+      for (const delay of [300, 700, 1500, 3000, 5000]) {
+        $('taskStatus').textContent = ko ? '다시 연결 중…' : 'Reconnecting…'
+        await new Promise((resolve) => setTimeout(resolve, delay))
+        if (session !== activeSession || provider !== activeProvider) return
+        try {
+          restored = await refresh(session)
+          if (!restored) continue
+          if (result || restored.lastRequest === requestId) {
+            warn(Error(ko ? '연결이 복구되었습니다.' : 'Reconnected to your session.'))
+            return
+          }
+          break
+        } catch (error) {
+          if (!(error instanceof TypeError)) break
+        }
+      }
+      if (session !== activeSession || provider !== activeProvider) return
+      e = Error(
+        ko
+          ? '작업 상태를 확인할 수 없습니다. 다시 보내기 전에 세션을 새로고침하세요.'
+          : 'Could not confirm task status. Refresh this session before resending.',
+      )
+    }
+    if (!result && !$('input').value && !attachments.length) {
       $('input').value = input
       attachments = sent
       thumbnails()
@@ -795,7 +890,7 @@ $('send').onclick = async () => {
     warn(e)
   } finally {
     pendingRuns.delete(session)
-    if (activeSession === session) {
+    if (activeSession === session && activeProvider === provider && !restored?.busy) {
       updateMeter()
       window.stopCode()
       $('bashApproval').hidden = true

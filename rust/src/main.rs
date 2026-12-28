@@ -126,6 +126,9 @@ impl Api {
             body["instructions"] = json!(format!("{}\n{instructions}", privacy::RULE));
         }
         privacy::prepare_model_request(&mut body, self.key.as_deref())?;
+        if ollama::glimmer(self.provider, &self.model) {
+            body["reasoning"] = json!({"effort":"low"});
+        }
         let native = self.provider == Provider::Ollama && self.model.starts_with("qwen3:");
         let mut req = if native {
             body = ollama::request(&body)?;

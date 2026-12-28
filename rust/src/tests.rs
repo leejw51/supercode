@@ -1198,6 +1198,10 @@ fn make_defaults_respect_user_overrides() -> Result<()> {
         assert!(!remote.contains(unavailable), "{unavailable}");
     }
     let prompt = harness::instructions(Provider::Openai, ".", false)?;
+    for instructions in [&prompt, &remote] {
+        assert!(instructions.contains("implement the UI in Rust too"));
+        assert!(instructions.contains("Keep TLS verification enabled"));
+    }
     for name in [
         "make run",
         "make start",

@@ -444,6 +444,8 @@ pub struct Hub {
     agents: HashMap<i64, Live>,
     terminals: crate::pty::Terminals,
     pub runs: HashMap<i64, std::sync::Weak<crate::activity::Activity>>,
+    pub web_results: HashMap<i64, tokio::sync::oneshot::Receiver<Result<Value>>>,
+    pub web_requests: HashMap<i64, uuid::Uuid>,
     pub remote_runs: HashMap<u128, std::sync::Weak<crate::activity::Activity>>,
 }
 impl Hub {
@@ -457,6 +459,8 @@ impl Hub {
             agents: HashMap::new(),
             terminals: Default::default(),
             runs: HashMap::new(),
+            web_requests: HashMap::new(),
+            web_results: HashMap::new(),
             remote_runs: HashMap::new(),
         };
         hub.insert(session);
@@ -668,6 +672,8 @@ impl Hub {
         p.save(v)?;
         owner.select(p, &self.cwd, s.id, None, None)?;
         self.agents.clear();
+        self.web_requests.clear();
+        self.web_results.clear();
         self.provider = p;
         self.active = s.id;
         self.insert(s);
@@ -682,6 +688,8 @@ impl Hub {
         let live = self.get(id)?;
         let mut agent = live.try_lock().context("Session busy")?;
         agent.session.clear_history()?;
+        self.web_requests.remove(&id);
+        self.web_results.remove(&id);
         agent.api = None;
         Ok(())
     }
@@ -743,6 +751,8 @@ impl Hub {
             owner.set_archived(self.provider, &self.cwd, id, archive)?;
             self.agents.remove(&id);
             self.runs.remove(&id);
+            self.web_requests.remove(&id);
+            self.web_results.remove(&id);
         }
         Ok(format!(
             "{} session #{id}",
