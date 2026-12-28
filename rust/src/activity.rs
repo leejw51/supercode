@@ -10,6 +10,7 @@ pub struct Activity {
     recent: Mutex<std::collections::VecDeque<String>>,
     usage: Mutex<Vec<String>>,
     pub inbox: Mutex<Option<crate::journal::Inbox>>,
+    pub questions: Option<crate::questions::Queue>,
     foreground: bool,
     ask_bash: bool,
     pending: Mutex<Option<Approval>>,
@@ -22,13 +23,14 @@ static FOREGROUND: Mutex<Weak<Activity>> = Mutex::new(Weak::new());
 
 impl Activity {
     pub fn new(foreground: bool) -> Run {
-        Self::build(foreground, false)
+        Self::build(foreground, false, false)
     }
     pub fn web(ask: bool) -> Run {
-        Self::build(false, ask)
+        Self::build(false, ask, true)
     }
-    fn build(foreground: bool, ask_bash: bool) -> Run {
+    fn build(foreground: bool, ask_bash: bool, web: bool) -> Run {
         let run = Arc::new(Self {
+            questions: web.then(Default::default),
             ask_bash,
             pending: Mutex::default(),
             workers: Mutex::default(),
@@ -154,6 +156,10 @@ pub async fn worker<T>(
     }
     anyhow::ensure!(!stop.is_cancelled(), "Worker cancelled");
     result
+}
+
+pub fn worker_number() -> Option<usize> {
+    WORKER.try_with(|(n, _)| *n).ok()
 }
 
 pub fn cancelled() -> bool {

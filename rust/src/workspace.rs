@@ -642,6 +642,19 @@ impl Hub {
         self.insert(s);
         Ok(())
     }
+    pub fn clear_history(&mut self, id: i64) -> Result<()> {
+        self.base(id)?;
+        ensure!(
+            !self.terminals.active(id),
+            "Use /pty stop before clearing history"
+        );
+        let live = self.get(id)?;
+        let mut agent = live.try_lock().context("Session busy")?;
+        agent.session.clear_history()?;
+        agent.api = None;
+        Ok(())
+    }
+
     fn archive(&mut self, id: i64, archive: bool) -> Result<String> {
         ensure!(!self.terminals.active(id), "Use /pty stop before archiving");
         ensure!(id != self.active, "Switch to a different session first");

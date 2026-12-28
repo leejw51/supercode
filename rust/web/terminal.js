@@ -1,4 +1,5 @@
 import { fitVisible } from './terminal-fit.js'
+import { confirmClear } from './vibe-controls.js'
 import { vibeShell } from './vibe.js'
 import { bindIME } from './ime.js'
 import { credential, vaultRoot, slotKey } from './vault.js'
@@ -59,6 +60,46 @@ async function loadDeviceKey() {
       }
     }
   })
+}
+// Persist only encrypted credentials. Keep the non-exportable device
+// key in IndexedDB and separate this use from the SSH vault by authenticated data.
+const rememberKey = 'supercode.login.v1'
+const loginParams = (iv) => ({
+  name: 'AES-GCM',
+  iv,
+  additionalData: encoder.encode(JSON.stringify([rememberKey, location.origin])),
+})
+window.forgetLogin = () => localStorage.removeItem(rememberKey)
+window.rememberWallet = async (words) => {
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const raw = encoder.encode(words)
+  try {
+    const data = await crypto.subtle.encrypt(loginParams(iv), await deviceKey(), raw)
+    localStorage.setItem(rememberKey, JSON.stringify({ iv: [...iv], data: [...new Uint8Array(data)] }))
+  } finally {
+    raw.fill(0)
+  }
+}
+window.signRemembered = async (challenge, receiveVault) => {
+  if (challenge.split('\n')[1] !== 'Authorize Bash access at ' + location.origin)
+    throw Error('Login origin mismatch')
+  const saved = localStorage.getItem(rememberKey)
+  if (!saved) return
+  try {
+    const { iv, data } = JSON.parse(saved)
+    const bytes = new Uint8Array(
+      await crypto.subtle.decrypt(loginParams(new Uint8Array(iv)), await deviceKey(), new Uint8Array(data)),
+    )
+    try {
+      if (saved === localStorage.getItem(rememberKey))
+        return window.sign(new TextDecoder().decode(bytes), challenge, receiveVault)
+    } finally {
+      bytes.fill(0)
+    }
+  } catch {
+    // A missing device key or damaged ciphertext requires manual sign-in.
+    if (saved === localStorage.getItem(rememberKey)) window.forgetLogin()
+  }
 }
 let root, staged, sessionTag, lockTimer
 const cache = 'supercode.ssh.session.v1'
@@ -399,6 +440,7 @@ function defaultFolder(t, onlyHome = false) {
     t.ws.send(JSON.stringify({ vibeHome: request, onlyHome }))
   })
 }
+window.confirmSessionClear = (label) => confirmClear('session', label)
 const vibe = vibeShell(
   tabs,
   (t) => {

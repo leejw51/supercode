@@ -1,4 +1,6 @@
-"""Real local model, synthetic workspace, independent acceptance checks."""
+"""Live acceptance checks in a synthetic workspace. OpenAI requires explicit opt-in."""
+
+import argparse
 
 import ast
 import json
@@ -7,22 +9,35 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import time
 from urllib.request import build_opener, ProxyHandler
 
 binary = Path(__file__).resolve().parents[1] / "target/debug/supercode"
-model = os.environ.get("OLLAMA_MODEL", "muse-glimmer-1.5:30b")
-with build_opener(ProxyHandler({})).open(
-    "http://127.0.0.1:11434/api/tags", timeout=5
-) as res:
-    available = json.load(res)["models"]
-if not any(
-    m["name"] == model
-    and m.get("size", 0) > 1000000
-    and not m.get("remote_host")
-    and "cloud" not in model.lower()
-    for m in available
-):
-    raise SystemExit("Install a local, tool-capable Ollama model first.")
+parser = argparse.ArgumentParser()
+parser.add_argument("--openai", action="store_true", help="run one billable OpenAI task")
+cloud = parser.parse_args().openai
+if "CI" in os.environ or "GITHUB_ACTIONS" in os.environ:
+    raise SystemExit("Live model tests disabled in CI.")
+if not __debug__:
+    raise SystemExit("Tests require Python assertions.")
+if cloud:
+    model = "gpt-5.4-mini"
+    if not os.environ.get("OPENAI_API_KEY"):
+        raise SystemExit("Missing OpenAI API key.")
+else:
+    model = os.environ.get("OLLAMA_MODEL", "muse-glimmer-1.5:30b")
+    with build_opener(ProxyHandler({})).open(
+        "http://127.0.0.1:11434/api/tags", timeout=5
+    ) as res:
+        available = json.load(res)["models"]
+    if not any(
+        m["name"] == model
+        and m.get("size", 0) > 1000000
+        and not m.get("remote_host")
+        and "cloud" not in model.lower()
+        for m in available
+    ):
+        raise SystemExit("Install a local, tool-capable Ollama model first.")
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp) / "home"
     work = Path(tmp) / "project"
@@ -41,28 +56,40 @@ with tempfile.TemporaryDirectory() as tmp:
         SUPERCODE_AGENT_NETWORK="deny",
         SUPERCODE_MAX_REQUESTS="12",
     )
-    # With no override this exercises fresh-install selection, including Glimmer
-    # priority. The temporary home and environment have no cloud credentials.
-    if os.environ.get("OLLAMA_MODEL"):
+    if cloud:
+        env.update(
+            OPENAI_MODEL=model,
+            OPENAI_API_KEY=os.environ["OPENAI_API_KEY"],
+            SUPERCODE_MAX_REQUESTS="6",
+            SUPERCODE_MAX_TASK_USD="0.10",
+        )
+    elif os.environ.get("OLLAMA_MODEL"):
         env["OLLAMA_MODEL"] = model
     prompt = """Fix calc.py in this directory. It currently contains:
 def add(a, b):
     return a - b
 Change subtraction to addition. Use the bash tool to edit calc.py, then a separate bash call with phase verify to run python3 check.py. Do not change check.py. No network or installs. Stop after verification."""
+    started = time.monotonic()
+    provider = ["--provider", "openai"] if cloud else []
     result = subprocess.run(
-        [binary, "run", prompt],
+        [binary, "run", *provider, prompt],
         cwd=work,
         env=env,
         timeout=420,
         capture_output=True,
     )
-    local_db = home / ".supercode/local/history.db"
-    assert local_db.is_file(), "Ollama was not selected automatically"
+    local_db = home / ".supercode" / ("history.db" if cloud else "local/history.db")
+    assert local_db.is_file(), "Missing expected provider history"
     with sqlite3.connect(local_db) as db:
         events = db.execute(
             "SELECT kind,detail FROM agent_progress ORDER BY id"
         ).fetchall()
-    print(model, "exit", result.returncode, "events", [k for k, _ in events])
+    usage = [json.loads(v) for k, v in events if k == "usage"]
+    print(model, "exit", result.returncode, "seconds", round(time.monotonic() - started, 1))
+    if usage:
+        last = usage[-1]
+        print("calls", last["calls"], "tokens", last["tokens"], "estimated USD", last["usd"])
+        assert all(v["last"]["local"] == (not cloud) for v in usage)
     if result.returncode:
         print(
             "Bash phase and exit codes",
@@ -72,6 +99,8 @@ Change subtraction to addition. Use the bash tool to edit calc.py, then a separa
                 if k == "result"
             ],
         )
+    assert result.returncode == 0 and usage, "Model task did not finish"
+    assert not (work / "check.py").is_symlink() and not (work / "calc.py").is_symlink()
     assert (work / "check.py").read_text() == test
     assert (work / "calc.py").read_text() != original, "No edit"
     # Never execute untrusted model code outside the assistant sandbox.
@@ -105,4 +134,4 @@ Change subtraction to addition. Use the bash tool to edit calc.py, then a separa
         for k, v in events
     )
     assert result.returncode == 0 and events[-1][0] == "done"
-    print("PASS local edit, verification, SQLite and 121 independent checks")
+    print("PASS edit, verification, SQLite and 121 independent checks")

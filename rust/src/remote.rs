@@ -95,7 +95,8 @@ impl Agent {
             return Ok((true, result?));
         }
         if images.is_empty()
-            && let Some(result) = crate::checkpoint::local(&self.session, input)
+            && let Some(result) =
+                crate::checkpoint::local_for(&self.session, input, &self.provider.model())
         {
             return Ok((true, result?));
         }

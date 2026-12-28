@@ -201,6 +201,8 @@ assert.equal(
   'session-one',
 )
 assert.equal((await post('state', { session: second })).busy, true)
+const clearSecond = { session: second, provider: initial.provider }
+await post('clear-session', clearSecond, 400)
 await post('run', { session: first, input: '/archive ' + second }, 400)
 assert.equal((await slow).output.trim(), 'session-two')
 await post('run', { session: first, input: '/archive ' + first }, 400)
@@ -252,6 +254,13 @@ assert.deepEqual(
   favorites.rows[0],
 )
 assert(readFileSync(folder + 'ollama-' + second + '.jsonl', 'utf8').includes('session-two'))
+await post('clear-session', { provider: initial.provider }, 400)
+await post('clear-session', { ...clearSecond, provider: 'wrong' }, 400)
+await post('clear-session', clearSecond)
+assert.equal(readFileSync(folder + 'ollama-' + second + '.jsonl', 'utf8'), '')
+assert.deepEqual((await post('state', { session: second })).rows, [])
+assert(JSON.stringify((await post('state', { session: first })).rows).includes('session-one'))
+console.log('PASS session clear, sibling history and transcript isolation')
 assert.equal((await post('close-tab', { id: b.id })).rows.length, 1)
 assert.equal((await post('unfavorite', { id: favorites.rows[0].id })).rows.length, 0)
 console.log('Concurrent sessions, wallet JSONL, SSH tabs and password exclusion passed')

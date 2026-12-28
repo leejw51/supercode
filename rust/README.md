@@ -133,11 +133,41 @@ Completed steps and their command output remain in session history.
 
 ### Coding workflows
 
+These text commands read the current coding session locally. They do not
+request an AI response, rerun commands or add their output to model history.
+
+- `/context` estimates history size in serialized bytes after shortening
+  older tool results. The last six records keep their full output. The
+  checkpoint text is counted separately. The displayed token estimate uses
+  four bytes per token. Actual provider counts can differ substantially.
+  Set `SUPERCODE_CONTEXT_BYTES` for the default history threshold (96000)
+  and `SUPERCODE_MODEL_CONTEXT_BYTES` for exact model overrides, for example
+  `'{"muse-glimmer-1.5:30b":65536}'`. Each threshold must be at least 8192
+  bytes. Current goals and complete tool exchanges can exceed a threshold.
+- `/cost` breaks down recorded calls, tokens and estimated cost for this
+  session and folder. The latest task is already included in the totals.
+- `/tasks` shows the last recorded event and command count for up to 20
+  recent goals. Use `/tasks N` for a saved goal and its worker outcomes,
+  or `/progress` for the latest goal. Use `/tasks N 2` to see the last
+  40 recorded lifecycle and command status events for worker 2.
+- `/outputs` lists the 20 latest saved tool results. Use `/output 3` to
+  read result 3, then `/output 3 4096` for the next page. The offset counts
+  Unicode characters. Only text retained in the session is available.
+
 - `/status` and `/diff` show the current directory’s Git state, tracked
   changes and untracked names. Direct commands need no model.
 - `/plan TASK` sends Git status and up to 400 paths. `/review` sends the
   tracked diff and untracked names. Snapshots use the Bash output limit.
-  Both modes disable model tools.
+  Both modes disable model tools. On a non-Git project, planning uses a
+  bounded top-level inventory. A review needs a Git repository.
+- Use `/build` immediately after a successful `/plan TASK` to implement
+  and verify that task in the same session and folder. `/build TASK`
+  starts a new explicit implementation request. Use the same commands
+  in Vibe Shell, for example `01: /plan Add CSV export` then `01: /build`.
+  An analysis response does not replace the last verified launcher.
+  Explicit `/skill`, `/command`, `/agent` and `/scope` selections read
+  guidance from the selected project on the executing machine. SSH
+  rejects directory links, linked profiles and oversized probes.
 - `/compact` asks the model to summarize its working context. Subsequent
   requests use the completed summary while SQLite and JSONL retain history.
 - Each model turn reads project guidance only from the selected working
@@ -509,6 +539,29 @@ services and image generation are outside this budget. Increase the limit
 before resuming a paused task. After three consecutive failed checks,
 the next model step is asked to revise the plan using the observed failures.
 
+### Coordinating workers
+
+In interactive web and desktop coding tasks, a model with function tools
+can ask a question with two to four answers. The requesting worker waits
+for up to 15 minutes. Reopen the running session to answer. Choices apply
+only to that question and never authorize a command. The limit is three
+questions per turn. Pending questions expire if the backend stops.
+
+For natural-language Master goals, the planner can request a small JSON
+result from a prerequisite SSH node. The node must finish verification
+successfully. Review the sender, recipient and exact content before sharing.
+Declining leaves the dependent task blocked. Approved results are saved
+centrally and included as untrusted data in the recipient's model input.
+A result is limited to a 512-byte object. This does not copy project files.
+Use independent numbered assignments when no result sharing is needed.
+
+The Vibe Shell footer shows reported tokens and estimated USD for the
+current batch. Hover for request attempts and currency estimates. A plus
+sign indicates incomplete reporting. Master planning and workers share
+the request allowance. Setting a token or cost threshold serializes model
+requests within the batch so that the next call checks the last reported
+usage. A final response can exceed either threshold.
+
 ### Local tools and recovery
 
 - Type `/todo` or `/progress` in the session to see completed and failed
@@ -574,6 +627,43 @@ can read or save more through `"$SUPERCODE" memory` in Bash. Keep secrets out.
   events beside the database. Resume rebuilds the transcript from SQLite.
 
 ## Development
+
+### Local Mac acceptance tests
+
+`make benchai` runs a synthetic 1,028-file Python project twice with local
+Ollama `muse-glimmer-1.5:30b`, once through local Bash and once through an
+isolated SSH peer. Install the build dependencies, Python 3 and the npm
+dependencies in `rust/` first. No cloud key is needed. The advisor is off.
+Each attempt has a 24-request limit and a 15-minute timeout.
+
+The task identifies three files to edit. After the agent runs the visible
+check, a separate probe evaluates 205 prices, five legacy orders and seven
+invalid inputs. The harness checks the other 1,025 original files for
+changes and reports calls, tokens and elapsed time. This measures a focused
+cross-module change in a large directory tree. It does not measure repository
+discovery, long-running refactors or relative performance against other agents.
+
+`make testai` runs four isolated cases using a local Ollama installation of
+`muse-glimmer-1.5:30b` and two **billable** OpenAI `gpt-5.4-mini` tasks.
+Install the normal build dependencies and run `npm ci` in `rust/` first.
+Have Ollama running and export `OPENAI_API_KEY` in your local shell.
+Never save a key in the repository.
+
+Both models receive the same broken arithmetic script in Vibe Coding and
+Vibe Shell. The latter routes node 01 through OpenSSH to an ephemeral
+test peer on the Mac. Each case checks the original failure, independent
+signed sums, preserved test file and saved edit and verification steps.
+The runner disables the advisor, isolates home directories and withholds
+the API key from the build and local model. Each OpenAI case allows up to
+seven attempts with a USD 0.05 threshold checked before the next request.
+A final response can exceed that threshold. The target rejects CI and
+GitHub Actions environments and runs separately from `make test`.
+
+Use `make test-ollama` and `make test-model-openai` to compare the same
+small arithmetic repair in isolated temporary folders. The second target
+requires an exported OpenAI key and incurs charges. It limits the task to
+six requests and checks a USD 0.10 threshold before each call. Both targets
+disable the advisor and refuse CI runs. Neither is part of `make test`.
 
 Run `make test-phonebook-live` to give the OpenAI agent an empty Rust project
 directory and independently check its generated tests, persistent contacts,
@@ -650,6 +740,15 @@ for unfamiliar tasks and keep independent backups.
 
 ### Local work and review
 
+- Set `/hook before COMMAND` or `/hook after COMMAND` for local AI edits
+  in the current session and folder. Use `/hook` to inspect or `/hook clear`
+  to remove both. Treat these commands as trusted code. They run with
+  normal Bash permissions, no extra folder grants, and a 30-second timeout.
+  Hooks apply only to declared edit and artwork steps. A failed pre-hook
+  stops the edit. A failed post-hook stops the task with the edit in place.
+  Hook output stays out of the model conversation. Clearing the session
+  removes its hooks. Workers in private copies use their own sessions.
+
 - `/file {"op":"read","path":"src/lib.rs","line":1,"limit":30}` returns
   lines and a version. Use `/file {"op":"replace","path":"src/lib.rs","version":"VERSION","old":"before","new":"after"}`
   to replace one unique match. Re-read after any change. Text files must
@@ -673,10 +772,17 @@ for unfamiliar tasks and keep independent backups.
   and token thresholds. Worker scratch directories are disposable. Their
   changes are proposals, never an automatic merge. In the web console,
   stop one worker independently. A completed proposal is saved immediately,
-  even if its sibling is still working. Cancelling discards that worker's
-  unfinished private copy. After interruption, use `/parallel resume`
+  even if its sibling is still working. The private copy is disposable.
+  After completed edit calls, Supercode records a filtered Git snapshot.
+  Use `/drafts`, `/draft ID` and `/recover ID [PATH]` to inspect and
+  explicitly restore an interrupted writer’s last snapshot. Recovery refuses
+  overlapping local edits. It cannot recover an in-flight command or
+  excluded files. After interruption, use `/parallel resume`
   in the original session to restart unfinished workers from fresh copies
   of the current project. Completed reports and usage survive restarts.
+  Use `/parallel resume N` with an ID from `/tasks` to select an older pair.
+  Use `/parallel resume N 2` to restart only worker 2. Unselected unfinished
+  workers remain paused. Review or recover drafts before restarting.
   A plain `continue` also resumes the pair if it was the last unfinished
   task. Review prior proposals before restarting a blocked worker. Use `/proposals`,
   `/proposal ID` and `/apply ID`. Changes to overlapping files block the

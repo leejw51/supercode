@@ -82,6 +82,11 @@ export function confirmClear(scope, number) {
   const [title, detail, action] = (
     ko()
       ? {
+          session: [
+            '이 세션의 기록을 지울까요?',
+            '대화, 명령어와 출력, AI 작업 기록 및 세션 사용량을 삭제합니다. 되돌릴 수 없습니다.',
+            '기록 지우기',
+          ],
           node: [
             '노드 ' + number + ' 기록을 지울까요?',
             '이 터미널의 화면과 저장된 출력 기록을 지웁니다. 마스터 기록과 AI 작업 기억은 유지됩니다.',
@@ -99,6 +104,11 @@ export function confirmClear(scope, number) {
           ],
         }
       : {
+          session: [
+            'Clear this session’s history?',
+            'Permanently delete messages, commands, output, AI progress and usage history for this session.',
+            'Clear history',
+          ],
           node: [
             'Clear node ' + number + ' history?',
             'Remove this terminal’s screen and saved output. Master history and AI memory stay intact.',
@@ -117,12 +127,18 @@ export function confirmClear(scope, number) {
         }
   )[scope]
   modal.querySelector('.vsScope').textContent =
-    'VIBE SHELL  /  ' + (scope === 'node' ? 'NODE ' + number : scope.toUpperCase())
+    scope === 'session'
+      ? 'VIBE CODING  /  ' + number
+      : 'VIBE SHELL  /  ' + (scope === 'node' ? 'NODE ' + number : scope.toUpperCase())
   $('vibeConfirmTitle').textContent = title
   $('vibeConfirmText').textContent = detail
   modal.querySelector('.vsKept').textContent = ko()
     ? '✓ 파일, 작업 폴더, SSH 연결은 유지됩니다.'
     : '✓ Files, folders and SSH connections are preserved.'
+  if (scope === 'session')
+    modal.querySelector('.vsKept').textContent = ko()
+      ? '✓ 현재 세션, 작업 폴더, 파일, 노트와 다른 세션은 유지됩니다.'
+      : '✓ Keep this session, workspace, files, notes and other sessions.'
   cancel.textContent = ko() ? '취소' : 'Cancel'
   apply.textContent = action
   modal.returnValue = ''

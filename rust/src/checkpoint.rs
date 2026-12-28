@@ -140,7 +140,12 @@ impl Repo {
     }
 }
 
+#[cfg(test)]
 pub fn local(s: &Session, input: &str) -> Option<Result<String>> {
+    local_for(s, input, "test")
+}
+
+pub fn local_for(s: &Session, input: &str, model: &str) -> Option<Result<String>> {
     match input.trim() {
         cmd @ ("/goal" | "/goal status" | "/goal clear" | "/goal pause") => {
             Some(crate::journal::goal_command(s, cmd))
@@ -149,16 +154,29 @@ pub fn local(s: &Session, input: &str) -> Option<Result<String>> {
             let v: serde_json::Value = serde_json::from_str(cmd[5..].trim())?;
             Ok(crate::edit::apply(Path::new(&s.library.cwd), &v)?.to_string())
         })()),
+        cmd if cmd == "/hook" || cmd.starts_with("/hook ") => {
+            Some(crate::hooks::configure(s, &cmd[5..]))
+        }
         "/todo" | "/progress" => Some(crate::journal::progress(s)),
         "/checkpoints" => Some(restore(s, input.trim())),
         cmd if matches!(
             cmd.split_whitespace().next(),
-            Some("/undo" | "/redo" | "/checkpoint-diff" | "/proposal" | "/apply" | "/proposals")
+            Some(
+                "/drafts"
+                    | "/draft"
+                    | "/recover"
+                    | "/undo"
+                    | "/redo"
+                    | "/checkpoint-diff"
+                    | "/proposal"
+                    | "/apply"
+                    | "/proposals"
+            )
         ) =>
         {
             Some(restore(s, cmd))
         }
-        _ => None,
+        _ => crate::inspect::command(s, input, model),
     }
 }
 
@@ -167,7 +185,17 @@ fn restore(s: &Session, action: &str) -> Result<String> {
         action.split_whitespace().next(),
         Some("/proposal" | "/apply" | "/proposals")
     );
-    let kind = if proposal { "proposal" } else { "git" };
+    let draft = matches!(
+        action.split_whitespace().next(),
+        Some("/draft" | "/drafts" | "/recover")
+    );
+    let kind = if draft {
+        "draft"
+    } else if proposal {
+        "proposal"
+    } else {
+        "git"
+    };
     let mut query=s.library.db.prepare("SELECT detail FROM agent_progress WHERE session=? AND cwd=? AND kind=? ORDER BY id DESC LIMIT 10")?;
     let ids = query
         .query_map(rusqlite::params![s.id, s.library.cwd, kind], |r| {
@@ -175,9 +203,12 @@ fn restore(s: &Session, action: &str) -> Result<String> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let Some(id) = ids.first() else {
+        if draft {
+            return Ok("No unfinished drafts in this session.".into());
+        }
         return Ok("No Git checkpoints in this session.".into());
     };
-    if matches!(action, "/checkpoints" | "/proposals") {
+    if matches!(action, "/checkpoints" | "/proposals" | "/drafts") {
         return Ok(format!("Latest first\n{}", ids.join("\n")));
     }
     let repo = Repo::open(s)?.context("Open the original Git project root")?;
@@ -186,6 +217,7 @@ fn restore(s: &Session, action: &str) -> Result<String> {
         .unwrap_or((action, ""));
     let args = args.trim();
     ensure!(!proposal || !args.is_empty(), "Specify a proposal ID");
+    ensure!(!draft || !args.is_empty(), "Specify a draft ID");
     let (selected, rest) = if args.is_empty() {
         (id.as_str(), "")
     } else {
@@ -235,7 +267,7 @@ fn restore(s: &Session, action: &str) -> Result<String> {
         }
         output(&mut cmd)
     };
-    if matches!(action, "/checkpoint-diff" | "/proposal") {
+    if matches!(action, "/checkpoint-diff" | "/proposal" | "/draft") {
         let data = diff(&from, &to, true)?;
         ensure!(
             data.len() <= 1024 * 1024,
@@ -263,7 +295,19 @@ fn restore(s: &Session, action: &str) -> Result<String> {
                     .map(|s| s.to_vec())
                     .collect())
                 };
-                paths(&from, &to)?.is_disjoint(&paths(&from, &current)?)
+                let changes = paths(&from, &to)?;
+                let local = paths(&from, &current)?;
+                let conflicts: Vec<_> = changes
+                    .intersection(&local)
+                    .take(10)
+                    .map(|p| format!("{:?}", String::from_utf8_lossy(p)))
+                    .collect();
+                ensure!(
+                    conflicts.is_empty(),
+                    "Overlapping edits in {}. No files restored.",
+                    conflicts.join(", ")
+                );
+                true
             }),
         "Files differ from the checkpoint. No files restored."
     );
@@ -279,7 +323,7 @@ fn restore(s: &Session, action: &str) -> Result<String> {
         }
         output(apply.arg(file.path()))?;
     }
-    if proposal {
+    if proposal || draft {
         repo.save(s, &current)?;
     }
     Ok(format!("Restored {action} · {id}"))
@@ -352,20 +396,51 @@ impl Repo {
     }
 }
 
+// Store only the filtered Git trees. Never execute or reopen a worker's
+// scratch directory during recovery, even after an unclean shutdown.
+pub struct Draft {
+    pub number: usize,
+    pub id: String,
+    base: String,
+    repo: Repo,
+}
+tokio::task_local! {pub static DRAFT: Draft;}
+
 impl Worker {
-    pub fn retain(&self, before: &str) -> Result<Option<String>> {
-        let after = self.repo.capture()?;
+    pub fn draft(&self, base: &str, number: usize) -> Result<Draft> {
+        Ok(Draft {
+            number,
+            id: uuid::Uuid::from_u128(rand::random()).to_string(),
+            base: base.to_owned(),
+            repo: Repo {
+                cwd: self.repo.cwd.clone(),
+                dir: self.repo.dir.clone(),
+                index: tempfile::tempdir()?,
+            },
+        })
+    }
+    pub fn retain(&self, before: &str, id: &str) -> Result<Option<String>> {
+        self.repo.retain(before, id)
+    }
+}
+impl Repo {
+    fn retain(&self, before: &str, id: &str) -> Result<Option<String>> {
+        let after = self.capture()?;
         if after == before {
             return Ok(None);
         }
-        let id = uuid::Uuid::from_u128(rand::random());
         for (side, hash) in [("before", before), ("after", &after)] {
             output(
-                self.repo
-                    .cmd()
+                self.cmd()
                     .args(["update-ref", &format!("refs/tasks/{id}/{side}"), hash]),
             )?;
         }
-        Ok(Some(id.to_string()))
+        Ok(Some(id.to_owned()))
+    }
+}
+impl Draft {
+    pub fn save(&self) -> Result<()> {
+        let changed = self.repo.retain(&self.base, &self.id)?.is_some();
+        crate::journal::PARENT.with(|j| j.update_draft(&self.id, changed))
     }
 }

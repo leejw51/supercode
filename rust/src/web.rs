@@ -363,6 +363,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
     if matches!(
         action,
         "vibe-approve"
+            | "vibe-answer"
             | "vibe-status"
             | "vibe-start"
             | "vibe-stop"
@@ -518,6 +519,12 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                 .is_none_or(|name| name == hub.provider.name()),
             "Provider changed. Refresh before sending."
         );
+        if action == "clear-session" {
+            let id = v["session"].as_i64().context("missing session")?;
+            anyhow::ensure!(v["provider"] == hub.provider.name(), "Missing or changed provider");
+            hub.clear_history(id)?;
+            return Ok(json!({"ok":true}));
+        }
         if action == "master" {
             return hub.master();
         }
@@ -572,6 +579,11 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             run.cancel_worker(v["worker"].as_str().context("Missing worker")?)?;
             return Ok(json!({"ok":true}));
         }
+        if action=="answer-question" {
+            let run=hub.runs.get(&id).and_then(|r|r.upgrade()).context("Task no longer active")?;
+            run.questions.as_ref().context("No questions")?.answer(&v)?;
+            return Ok(json!({"ok":true}));
+        }
         if action=="approve-bash" {
             let run=hub.runs.get(&id).and_then(|r|r.upgrade()).context("Task no longer active")?;
             run.decide(v["approval"].as_str().context("Missing approval")?,v["allow"].as_bool().context("Missing decision")?)?;
@@ -589,7 +601,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             {
                 run.cancel();
             }
-            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"workers":run.as_ref().map(|r|r.workers()),"approval":run.as_ref().and_then(|r|r.approval()),"recent":run.map(|r|r.recent())}));
+            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"workers":run.as_ref().map(|r|r.workers()),"question":run.as_ref().and_then(|r|r.questions.as_ref()?.current()),"approval":run.as_ref().and_then(|r|r.approval()),"recent":run.map(|r|r.recent())}));
         }
         let guard = live.try_lock_owned();
         let ask = action == "run" && crate::settings::read()?.get("WEB_ASK_BASH").is_some_and(|v|v!=false);
@@ -618,7 +630,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                 let mut agent = guard.context("Session busy")?;
                 let input = v["input"].as_str().context("missing input")?.to_owned();
                 let images = crate::images::from_web(&v["images"])?;
-                if images.is_empty() && let Some(result)=crate::checkpoint::local(&agent.session,&input) {
+                if images.is_empty() && let Some(result)=crate::checkpoint::local_for(&agent.session,&input,&agent.provider.model()) {
                     return Ok(json!({"ok":true,"output":result?,"local":true}));
                 }
                 let local=images.is_empty() && crate::mcp::matches(&input);

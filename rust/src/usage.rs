@@ -117,7 +117,7 @@ impl Counts {
 }
 
 impl Totals {
-    fn accumulate(&mut self, c: Counts) {
+    pub(crate) fn accumulate(&mut self, c: Counts) {
         if self.calls == 0 {
             self.input = Some(0);
             self.output = Some(0);
@@ -198,7 +198,7 @@ pub fn dashboard(db: &rusqlite::Connection, session: i64, base: &str) -> Result<
     Ok(t.view())
 }
 impl Totals {
-    fn view(&self) -> Value {
+    pub(crate) fn view(&self) -> Value {
         let t = self;
         serde_json::json!({
             "calls":t.calls,"tokens":t.tokens,
@@ -283,7 +283,7 @@ impl Totals {
 // The last call in each usage row is a delta. The rest of the row is a
 // cumulative task snapshot and must not be added to other snapshots.
 #[derive(Default)]
-struct Split {
+pub(crate) struct Split {
     local: Totals,
     cloud: Totals,
     unknown: Totals,

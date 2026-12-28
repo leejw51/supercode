@@ -1,4 +1,4 @@
-// Only verification status crosses a node boundary. No files or tool output are shared.
+// Dependencies only gate execution. Sharing a JSON result requires a separate approval.
 use super::{Batch, Target, open};
 use anyhow::{Result, ensure};
 use rusqlite::params;

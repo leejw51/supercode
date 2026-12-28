@@ -186,6 +186,7 @@ pub struct Task {
     pub pinned: bool,
     verified: bool,
     failed_checks: usize,
+    failed_behavior: bool,
     failure_type: &'static str,
     planned_at: usize,
     game: bool,
@@ -220,36 +221,91 @@ pub fn is_followup(prompt: &str) -> bool {
     )
 }
 
+// Evidence heuristics only. Bash permission checks happen separately.
+// Leave compound build-and-run commands to the behavioral reviewer.
+fn build_only(cmd: &str) -> bool {
+    let cmd = cmd.trim();
+    let mut words = cmd.split_whitespace();
+    !cmd.contains([';', '&', '|', '\n'])
+        && matches!(
+            (words.next(), words.next()),
+            (Some("cargo"), Some("build" | "check")) | (Some("go" | "make" | "npm"), Some("build"))
+        )
+}
+
+fn weak_check(cmd: &str) -> bool {
+    let first = cmd.split_whitespace().next().unwrap_or_default();
+    let last = cmd
+        .rsplit([';', '\n'])
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    matches!(
+        first,
+        "cat"
+            | "sed"
+            | "head"
+            | "tail"
+            | "ls"
+            | "echo"
+            | "printf"
+            | "grep"
+            | "rg"
+            | "wc"
+            | "which"
+            | "pwd"
+    ) || matches!(cmd, "true" | "/bin/true" | ":" | "exit 0")
+        || cmd.starts_with("command -v ")
+        || cmd.starts_with("git status")
+        || cmd.contains("|| true")
+        || cmd.contains("--version")
+        || (last != cmd
+            && matches!(
+                last.split_whitespace().next(),
+                Some("true" | ":" | "echo" | "printf")
+            )
+            && !cmd.starts_with("set -e"))
+}
+
 impl Task {
     pub fn new(prompt: &str, history: &[Value]) -> Self {
         let mut goal = prompt.trim().to_lowercase();
         let followup = is_followup(prompt);
-        if followup
-            && let Some(previous) = history
-                .iter()
-                .rev()
-                .filter(|r| r["role"] == "user")
-                .map(text)
-                .find(|s| implementation(s) && s.split_whitespace().count() > 1)
-        {
-            goal = previous.to_lowercase();
-        }
         let mut remaining = Vec::new();
         if followup {
-            for pair in history.windows(2).rev() {
-                if pair[0]["type"] == "function_call"
-                    && pair[1]["type"] == "function_call_output"
-                    && pair[1]["output"]
-                        .as_str()
-                        .is_some_and(|out| out.starts_with("exit status: 0\n"))
-                {
-                    let args: Value =
-                        serde_json::from_str(pair[0]["arguments"].as_str().unwrap_or(""))
-                            .unwrap_or_default();
-                    if let Some(list) = checklist(&args) {
-                        remaining = list;
+            // A response can contain several calls followed by their results.
+            // Match by ID, within the latest objective only.
+            let mut succeeded = std::collections::HashSet::new();
+            let mut restored = false;
+            for item in history.iter().rev() {
+                if item["role"] == "user" {
+                    let previous = text(item);
+                    if !is_followup(&previous) {
+                        goal = previous.to_lowercase();
                         break;
                     }
+                    continue;
+                }
+                let Some(id) = item["call_id"].as_str() else {
+                    continue;
+                };
+                if item["type"] == "function_call_output" {
+                    if item["output"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("exit status: 0\n"))
+                    {
+                        succeeded.insert(id);
+                    }
+                } else if item["type"] == "function_call"
+                    && succeeded.remove(id)
+                    && !restored
+                    && let Ok(args) = serde_json::from_str::<Value>(
+                        item["arguments"].as_str().unwrap_or_default(),
+                    )
+                    && let Some(list) = checklist(&args)
+                {
+                    remaining = list;
+                    restored = true;
                 }
             }
         }
@@ -416,6 +472,7 @@ impl Task {
             if matches!(phase, "verify" | "playtest") {
                 self.verified = false;
                 self.failed_checks += 1;
+                self.failed_behavior |= !build_only(&self.last_command);
                 self.failure_type = crate::advisor::diagnosis(output);
                 crate::activity::show("🔎 Check failed · tracking down the cause");
             }
@@ -425,32 +482,15 @@ impl Task {
             self.remaining = remaining;
         }
         // An edit cannot certify itself, even if the model calls it a test.
-        let cmd = self.last_command.trim_start();
-        let listing = [
-            "cat ",
-            "sed ",
-            "head ",
-            "tail ",
-            "ls ",
-            "echo ",
-            "printf ",
-            "grep ",
-            "rg ",
-            "wc ",
-            "which ",
-            "command -v ",
-        ]
-        .iter()
-        .any(|prefix| cmd.starts_with(prefix))
-            || cmd.contains("|| true")
-            || cmd.contains("--version");
-        if listing && phase == "verify" && !self.has_verification() {
+        let cmd = self.last_command.trim();
+        let ambiguous = weak_check(cmd) || (self.failed_behavior && build_only(cmd));
+        if ambiguous && matches!(phase, "verify" | "playtest") && !self.has_verification() {
             self.ambiguous_checks += 1;
-            self.feedback = Some("The last command mixed inspection or masked status with verification. Run a standalone check now in phase verify. Choose the command from the actual project and user instructions. No leading ls, cat, sed or echo. Do not append diagnostics or change files in this check.".into());
+            self.feedback = Some("The last command did not establish that the requested behavior works. A build alone cannot resolve a failed behavior check. Rerun the failing test or an equivalent behavioral check. Run a standalone check now in phase verify. Choose the command from the actual project and user instructions. No leading ls, cat, sed or echo. Do not append diagnostics or change files in this check.".into());
         }
         // The reviewer checks actual behavior. A runtime check can also be
         // launched through a wrapper or under a debugger.
-        if !listing
+        if !ambiguous
             && (matches!(phase, "verify" | "playtest") || (phase == "debug" && screenshot))
             && (!self.game || screenshot || !output.trim().is_empty() || phase == "playtest")
         {
@@ -458,6 +498,7 @@ impl Task {
             self.ambiguous_checks = 0;
             self.checks_since_review += 1;
             self.failed_checks = 0;
+            self.failed_behavior = false;
             self.planned_at = 0;
         }
     }
@@ -540,17 +581,44 @@ impl Task {
 
 // A checkpoint stores an offset into the existing event stream, never a copy
 // of the user's files. Preserve the latest request and complete tool exchanges.
-pub async fn context(api: &Api, items: &mut Vec<Value>) -> Result<Vec<Value>> {
-    let mut offset = 0;
-    let mut summary = String::new();
-    if let Some(last) = items.iter().rev().find(|r| r["type"] == "checkpoint") {
-        offset = last["offset"].as_u64().unwrap_or_default() as usize;
-        summary = last["summary"].as_str().unwrap_or_default().to_owned();
+pub fn history_start(items: &[Value]) -> (usize, &str) {
+    let manual = harness::summary_index(items);
+    if let Some(last) = items.iter().rev().find(|r| r["type"] == "checkpoint")
+        && let Some(offset) = last["offset"].as_u64().map(|n| n as usize)
+        && offset <= items.len()
+        && manual.is_none_or(|i| i < offset)
+    {
+        return (offset, last["summary"].as_str().unwrap_or_default());
     }
-    let goal = items
-        .iter()
-        .rposition(|r| r["role"] == "user")
-        .context("Missing goal")?;
+    (manual.unwrap_or_default(), "")
+}
+
+fn model_limit(model: &str, default: usize, overrides: Option<&str>) -> Result<usize> {
+    let Some(raw) = overrides else {
+        return Ok(default);
+    };
+    let limits: std::collections::BTreeMap<String, usize> = serde_json::from_str(raw)
+        .context("Expected SUPERCODE_MODEL_CONTEXT_BYTES to map model IDs to byte limits")?;
+    ensure!(
+        limits
+            .iter()
+            .all(|(name, n)| !name.trim().is_empty() && *n >= 8192),
+        "Set a model ID and at least 8192 bytes per entry"
+    );
+    Ok(limits.get(model).copied().unwrap_or(default))
+}
+
+#[test]
+fn context_limit_is_an_exact_model_match() {
+    let cfg = Some(r#"{"glimmer:30b":32768,"example":131072}"#);
+    assert_eq!(model_limit("glimmer:30b", 96000, cfg).unwrap(), 32768);
+    assert_eq!(model_limit("glimmer", 96000, cfg).unwrap(), 96000);
+    assert_eq!(model_limit("example", 96000, cfg).unwrap(), 131072);
+    assert!(model_limit("example", 96000, Some(r#"{"example":10}"#)).is_err());
+    assert!(model_limit("example", 96000, Some("broken")).is_err());
+}
+
+pub fn context_budget(model: &str) -> Result<usize> {
     let budget = std::env::var("SUPERCODE_CONTEXT_BYTES")
         .ok()
         .map(|v| v.parse::<usize>())
@@ -561,6 +629,24 @@ pub async fn context(api: &Api, items: &mut Vec<Value>) -> Result<Vec<Value>> {
         budget >= 8192,
         "SUPERCODE_CONTEXT_BYTES must be at least 8192"
     );
+    model_limit(
+        model,
+        budget,
+        std::env::var("SUPERCODE_MODEL_CONTEXT_BYTES")
+            .ok()
+            .as_deref(),
+    )
+}
+
+pub async fn context(api: &Api, items: &mut Vec<Value>) -> Result<Vec<Value>> {
+    let (mut offset, saved) = history_start(items);
+    let mut summary = saved.to_owned();
+    let goal = items
+        .iter()
+        .rposition(|r| r["role"] == "user")
+        .context("Missing goal")?;
+    let budget = context_budget(&api.model)?;
+    let mut newer = 0;
     let mut bytes = 0;
     let mut cut = None;
     for i in (offset..items.len()).rev() {
@@ -569,8 +655,9 @@ pub async fn context(api: &Api, items: &mut Vec<Value>) -> Result<Vec<Value>> {
             continue;
         }
         if i != goal {
-            bytes += row.to_string().len();
+            bytes += harness::preview(row, newer).to_string().len();
         }
+        newer += 1;
         // Split between model steps, never between a call and its result.
         let after_tool = i > offset
             && items[i - 1]["type"] == "function_call_output"
@@ -611,7 +698,7 @@ pub async fn context(api: &Api, items: &mut Vec<Value>) -> Result<Vec<Value>> {
             .filter(|row| row["type"] != "checkpoint")
             .cloned(),
     );
-    Ok(harness::context(&rows))
+    Ok(harness::context(&rows, budget))
 }
 
 // Adapted context compaction. See web/AGENT-LICENSE.txt.

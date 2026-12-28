@@ -159,6 +159,9 @@ textarea {
   background: #b0ffe4;
   color: #10382d;
 }
+#rememberHelp {
+  margin-top: 6px;
+}
 #unlock {
   width: 100%;
   display: flex;
@@ -2016,6 +2019,15 @@ body,
   font: 11px var(--mono);
   color: var(--muted);
 }
+#clearSession {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 7px 9px;
+}
+#clearSession:hover:not(:disabled) {
+  color: #ff9785;
+  background: #f86d551a;
+}
 #team button,
 #master {
   padding: 7px 9px;
@@ -3501,5 +3513,87 @@ body,
     to {
       stroke-dashoffset: -84;
     }
+  }
+}
+
+.agentChoice:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0.6rem;
+  padding: 0.85rem;
+  border: 1px solid var(--accent, #51d3b1);
+  border-radius: 14px;
+  background: color-mix(in srgb, #51d3b1 8%, transparent);
+  max-height: 35vh;
+  overflow: auto;
+}
+.agentChoice strong {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+.agentChoice button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#vibeQuestion:not([hidden]) {
+  position: absolute;
+  z-index: 12;
+  inset: auto 1rem 4rem;
+  background: var(--panel, #111b25);
+}
+.agentChoice.approvalRequired {
+  border-color: #efb35c;
+}
+.agentChoice.approvalRequired strong {
+  white-space: pre-wrap;
+  font:
+    0.92rem/1.5 ui-monospace,
+    monospace;
+}
+
+#vibeUsage {
+  color: var(--muted);
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (max-width: 680px) {
+  #vibeUsage {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
+
+.historyDust {
+  position: fixed;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 15;
+  contain: strict;
+}
+.historyDust > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.historyDust article pre {
+  font-size: var(--reading, 15px);
+}
+#log.dustReveal #introPanel {
+  animation: dust-reveal 550ms 930ms both cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes dust-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }

@@ -31,7 +31,10 @@ const HELP: &str = "  Ctrl+V /paste   attach clipboard    /image PATH  attach fi
   /sessions       list sessions       /new NAME   /switch ID
   /rename NAME    rename session      /cd PATH    change base folder
   /status /diff   Git changes         /review   review the current diff
+  /build [TASK]   implement a plan or a new task
   /plan TASK      plan work           /compact  summarize model context
+  /context /cost  history and usage   /tasks [N]   recent goals
+  /outputs        saved tool results  /output N [OFFSET]   read result
   /search TERMS   search project      /library TERMS   all projects
   /clear          drop attachments    /memory      project notes
   !command        execute Bash        Ctrl+C / Ctrl+Z / /quit  exit";

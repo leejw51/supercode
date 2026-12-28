@@ -306,8 +306,8 @@ pub fn request(body: &Value) -> Result<Value> {
         }
     }
     let mut out = json!({"model":body["model"],"messages":messages,"max_tokens":8192});
-    if let Some(tool) = body["tools"].get(0) {
-        out["tools"] = json!([{"type":"function","function":{"name":"bash","description":tool["description"],"parameters":tool["parameters"]}}]);
+    if let Some(tools) = body["tools"].as_array() {
+        out["tools"] = Value::Array(tools.iter().map(|tool|json!({"type":"function","function":{"name":tool["name"],"description":tool["description"],"parameters":tool["parameters"]}})).collect());
     }
     Ok(out)
 }

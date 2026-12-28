@@ -155,7 +155,7 @@ fn retain_recent_tool_pairs_and_complete_disk_history() {
         items.push(json!({"type":"function_call","call_id":i}));
         items.push(json!({"type":"function_call_output","call_id":i,"output":"x".repeat(32000)}));
     }
-    let input = harness::context(&items);
+    let input = harness::context(&items, 96000);
     assert_eq!(input[0]["content"], "work");
     assert_eq!(input.last(), items.last());
     assert!(input[2]["output"].as_str().unwrap().len() < 1200);
@@ -318,10 +318,10 @@ fn compact_only_after_summary() {
         json!({"role":"user","content":"old"}),
         json!({"role":"user","content":"/compact"}),
     ];
-    assert_eq!(harness::context(&history), history);
+    assert_eq!(harness::context(&history, 96000), history);
     history.push(json!({"type":"message","role":"assistant","content":[{"text":"summary"}]}));
     history.push(json!({"role":"user","content":"next"}));
-    let sent = harness::context(&history);
+    let sent = harness::context(&history, 96000);
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[1]["content"][0]["text"], "summary");
     assert_eq!(history[0]["content"], "old");
@@ -549,9 +549,10 @@ async fn checkpoint_survives_resume_with_recent_bash_pairs() -> Result<()> {
     let mut s = store::Session::open(dir.path().into(), cwd, false)?;
     s.items
         .push(json!({"role":"user","content":"Build a playable game"}));
+    // The three newest results alone must exceed the budget after older results shrink.
     for i in 0..9 {
         s.items.push(command(&i.to_string(), "echo state"));
-        s.items.push(json!({"type":"function_call_output","call_id":i.to_string(),"output":"state".repeat(3000)}));
+        s.items.push(json!({"type":"function_call_output","call_id":i.to_string(),"output":"state".repeat(7000)}));
     }
     let (api, mock) = scripted_model(vec![reply("Game in main.lua. Verify restart.")])?;
     let wire = task::context(&api, &mut s.items).await?;
@@ -1906,6 +1907,8 @@ async fn cancel_one_writer_preserves_sibling_proposal() -> Result<()> {
         2
     );
     let status = journal::progress(&session)?;
+    assert_eq!(status, checkpoint::local(&session, "/tasks 1").unwrap()?);
+    assert!(status.contains("Saved") && status.contains("Stopped"));
     assert!(status.contains("1 steps passed · 1 failed"), "{status}");
     drop(session);
     let mut restored = store::Session::open(d.path().join("db"), work.to_str().unwrap(), true)?;
@@ -2085,4 +2088,475 @@ async fn blocked_bash_preserves_untracked_files_and_agent_can_continue() -> Resu
     )?;
     assert_eq!(events, 1);
     Ok(())
+}
+
+#[test]
+fn agent_quality_rejects_false_success_after_failure() -> Result<()> {
+    for cmd in [
+        "true",
+        ":",
+        "pwd",
+        "ls",
+        "git status --short",
+        "cargo build",
+        "make test || true",
+        "false; echo PASS",
+    ] {
+        let mut t = task::Task::new("fix the unit test", &[]);
+        t.command("make test")?;
+        t.result("a", "verify", false, "assertion failed", false);
+        t.command(cmd)?;
+        t.result("b", "verify", true, "PASS", false);
+        assert!(!t.has_verification(), "{cmd} hid a failing test");
+        t.command("python3 -m unittest")?;
+        t.result("c", "verify", true, "OK", false);
+        assert!(t.has_verification());
+    }
+    Ok(())
+}
+
+#[test]
+fn agent_quality_recovers_only_matching_checklists() {
+    let call = |id: &str| json!({"type":"function_call","call_id":id,"arguments":json!({"remaining":[id]}).to_string()});
+    let mut rows = vec![
+        json!({"role":"user","content":"fix calc"}),
+        call("first"),
+        call("second"),
+        json!({"type":"function_call_output","call_id":"first","output":"exit status: 0\n"}),
+        json!({"type":"function_call_output","call_id":"second","output":"exit status: 1\n"}),
+    ];
+    let feedback = |rows: &[Value]| {
+        let mut t = task::Task::new("continue", rows);
+        let mut input = vec![];
+        t.feedback(&mut input);
+        input
+    };
+    let hints = feedback(&rows);
+    assert!(hints[0]["content"].as_str().unwrap().contains("first"));
+    rows.push(json!({"role":"user","content":"create another project"}));
+    assert!(feedback(&rows).is_empty());
+}
+
+#[test]
+fn resume_named_parallel_task_is_scoped_and_skips_saved_work() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = store::Session::open(dir.path().into(), "project", false)?;
+    for name in ["original", "later"] {
+        let start = s.items.len();
+        let (log, _) = journal::Journal::open(&s, false)?;
+        s.items
+            .push(json!({"role":"user","content":format!("/parallel {name} || sibling")}));
+        s.save(start)?;
+        log.append("begin", json!({"workers":2}))?;
+        log.finish_worker(1, false, name, None, None)?;
+        log.finish("paused")?;
+    }
+    drop(s);
+    let s = store::Session::open(dir.path().into(), "project", true)?;
+    let (log, tasks) = journal::Journal::parallel_resume(&s, Some(inspect::task_index("#1")?))?;
+    assert_eq!(tasks, "original || sibling");
+    assert_eq!(log.saved_worker(1)?.as_deref(), Some("original"));
+    assert_eq!(log.saved_worker(2)?, None);
+    log.finish("done")?;
+    assert!(journal::Journal::parallel_resume(&s, Some(0)).is_err());
+    assert!(journal::Journal::parallel_resume(&s, Some(42)).is_err());
+    assert!(inspect::task_index("0").is_err());
+    let sibling = store::Session::open(dir.path().into(), "project", false)?;
+    assert!(journal::Journal::parallel_resume(&sibling, Some(0)).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn premature_done_cannot_hide_a_failing_behavior_check() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = store::Session::open(dir.path().join("db"), dir.path().to_str().unwrap(), false)?;
+    let path = dir.path().join("calc.sh");
+    std::fs::write(&path, "echo $(( $1 - $2 ))\n")?;
+    let check = r#"test "$(bash calc.sh 3 2)" = 5"#;
+    let (api, mock) = scripted_model(vec![
+        step("reproduce", "verify", check),
+        step("noncheck", "verify", "true"),
+        reply("Already fixed"),
+        reply("DONE"),
+        step("repair", "edit", "echo 'echo $(( $1 + $2 ))' > calc.sh"),
+        step("rerun", "verify", check),
+        reply("Repaired and verified"),
+        reply("DONE"),
+    ])?;
+    let answer = api.turn(&mut s, "Fix addition in calc.sh", &vec![]).await?;
+    assert_eq!(answer, "Repaired and verified");
+    let calls = mock.join().unwrap()?;
+    assert!(calls[4]["input"].to_string().contains("rerun"));
+    assert!(
+        harness::bash(
+            r#"test "$(bash calc.sh -13 4)" = -9"#,
+            dir.path().to_str().unwrap()
+        )?
+        .0
+        .success()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn declined_local_work_is_not_recorded_as_completed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = store::Session::open(dir.path().into(), dir.path().to_str().unwrap(), false)?;
+    let (api, mock) = scripted_model(vec![
+        json!({"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"Unable to complete this request."}]}),
+    ])?;
+    let answer = api
+        .turn(&mut s, "Implement the requested changes", &vec![])
+        .await?;
+    assert!(answer.starts_with("Unable"));
+    assert!(journal::progress(&s)?.contains("Blocked"));
+    assert_eq!(mock.join().unwrap()?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn interactive_question_is_routed_without_bash_and_saved() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    let mut s = store::Session::open(dir.path().into(), cwd, false)?;
+    let ask = json!({"type":"function_call","call_id":"pick","name":"ask_user","arguments":json!({"question":"Output format?","choices":["CSV","JSON"]}).to_string()});
+    let (api, mock) = scripted_model(vec![
+        ask,
+        step("write", "edit", "echo JSON > result"),
+        step("check", "verify", "test $(cat result) = JSON"),
+        reply("Done"),
+        reply("DONE"),
+    ])?;
+    let run = activity::Activity::web(false);
+    let handle = async {
+        let q = run.questions.as_ref().unwrap();
+        loop {
+            if let Some(v) = q.current() {
+                assert_eq!(v["question"], "Output format?");
+                assert!(run.decide(v["id"].as_str().unwrap(), true).is_err());
+                q.answer(&json!({"question":v["id"],"choice":1})).unwrap();
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    let images = vec![];
+    let (answer, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            run.clone()
+                .scope(api.turn(&mut s, "write the selected format", &images)),
+            handle
+        )
+    })
+    .await?;
+    assert_eq!(answer?, "Done");
+    let requests = mock.join().unwrap()?;
+    assert_eq!(requests[0]["tools"][1]["name"], "ask_user");
+    assert_eq!(requests[1]["input"][2]["call_id"], "pick");
+    assert!(
+        requests[1]["input"][2]["output"]
+            .as_str()
+            .unwrap()
+            .contains("JSON")
+    );
+    drop(s);
+    let saved = store::Session::open(dir.path().into(), cwd, true)?;
+    assert_eq!(saved.items[1]["name"], "ask_user");
+    assert_eq!(
+        saved.library.db.query_row(
+            "SELECT count(*) FROM agent_progress WHERE kind='started'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_writer_draft_survives_scratch_removal_and_rejects_conflicts() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path().join("project");
+    std::fs::create_dir(&work)?;
+    ensure!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?
+            .success(),
+        "git"
+    );
+    let cwd = work.to_str().unwrap();
+    let db = tmp.path().join("state");
+    let s = store::Session::open(db.clone(), cwd, false)?;
+    let sid = s.id;
+    let repo = checkpoint::Repo::open(&s)?.unwrap();
+    let base = repo.capture()?;
+    let worker = repo.worker(&base)?;
+    let scratch = std::path::PathBuf::from(&worker.session.library.cwd);
+    let draft = worker.draft(&base, 1)?;
+    let log = journal::Journal::open(&s, false)?.0;
+    journal::PARENT
+        .scope(log, async {
+            std::fs::write(scratch.join(".env"), "excluded")?;
+            std::fs::write(scratch.join("a.txt"), "first")?;
+            draft.save()?;
+            std::fs::write(scratch.join("a.txt"), "latest")?;
+            std::fs::write(scratch.join("b.txt"), "other")?;
+            draft.save()
+        })
+        .await?;
+    drop(worker);
+    drop(s);
+    assert!(!scratch.exists());
+    let restored = store::Session::by_id(db.clone(), cwd, sid)?;
+    let sibling = store::Session::open(db, cwd, false)?;
+    let id = draft.id;
+    let show = format!("/draft {id}");
+    assert!(
+        !checkpoint::local(&sibling, &show)
+            .unwrap()?
+            .contains("latest")
+    );
+    let list = checkpoint::local(&restored, "/drafts").unwrap()?;
+    assert_eq!(list.lines().count(), 2);
+    assert!(list.contains(&id));
+    let diff = checkpoint::local(&restored, &show).unwrap()?;
+    assert!(diff.contains("latest") && !diff.contains("excluded"));
+    std::fs::write(work.join("a.txt"), "local")?;
+    let recover = format!("/recover {id}");
+    let error = checkpoint::local(&restored, &recover).unwrap().unwrap_err();
+    assert!(error.to_string().contains("a.txt"));
+    assert!(!work.join("b.txt").exists());
+    checkpoint::local(&restored, &format!("{recover} b.txt")).unwrap()?;
+    assert_eq!(std::fs::read_to_string(work.join("a.txt"))?, "local");
+    assert_eq!(std::fs::read_to_string(work.join("b.txt"))?, "other");
+    checkpoint::local(&restored, "/undo").unwrap()?;
+    assert!(!work.join("b.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_only_one_of_two_unfinished_workers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path().join("project");
+    std::fs::create_dir(&work)?;
+    ensure!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?
+            .success(),
+        "git"
+    );
+    let mut s = store::Session::open(tmp.path().join("db"), work.to_str().unwrap(), false)?;
+    let log = journal::Journal::open(&s, false)?.0;
+    s.items
+        .push(json!({"role":"user","content":"/parallel write first || write second"}));
+    s.save(0)?;
+    log.append("begin", json!({"workers":2}))?;
+    log.finish("paused")?;
+    let (api, mock) = scripted_model(vec![
+        step("edit", "edit", "echo example > result"),
+        step("check", "verify", "test -s result"),
+        reply("Ready"),
+        reply("DONE"),
+    ])?;
+    assert!(
+        api.turn(&mut s, "/parallel resume 1 3", &vec![])
+            .await
+            .is_err()
+    );
+    let answer = api.turn(&mut s, "/parallel resume 1 2", &vec![]).await?;
+    assert!(answer.contains("Worker 1 (left paused)"), "{answer}");
+    assert!(journal::Journal::pending_parallel(&s)?);
+    assert_eq!(mock.join().unwrap()?.len(), 4);
+    let status = checkpoint::local(&s, "/tasks 1 2").unwrap()?;
+    assert!(
+        status.contains("verify • exit 0") && status.contains("Saved"),
+        "{status}"
+    );
+    assert!(checkpoint::local(&s, "/tasks 1 1").unwrap().is_err());
+    assert!(
+        checkpoint::local(&s, "/drafts")
+            .unwrap()?
+            .contains("No unfinished")
+    );
+    assert!(!work.join("result").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn interactive_decision_is_persisted_and_does_not_approve_bash() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path().join("project");
+    std::fs::create_dir(&work)?;
+    let db = tmp.path().join("state");
+    let mut session = store::Session::open(db.clone(), work.to_str().unwrap(), false)?;
+    let question = json!({"type":"function_call","name":"ask_user","call_id":"choice1","arguments":json!({"question":"What format?","choices":["Text","CSV"]}).to_string()});
+    let (api, mock) = scripted_model(vec![
+        question,
+        step("write", "edit", "printf 'a,b' > result.csv"),
+        step("check", "verify", "test -s result.csv"),
+        reply("Ready"),
+        reply("DONE"),
+    ])?;
+    let run = activity::Activity::web(true);
+    let control = async {
+        let queue = run.questions.as_ref().unwrap();
+        loop {
+            if let Some(p) = queue.current() {
+                assert!(!work.join("result.csv").exists());
+                assert!(run.decide(p["id"].as_str().unwrap(), true).is_err());
+                queue
+                    .answer(&json!({"question":p["id"],"choice":1}))
+                    .unwrap();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        for n in 0..2 {
+            loop {
+                if let Some(p) = run.approval() {
+                    if n == 0 {
+                        assert!(!work.join("result.csv").exists());
+                    }
+                    run.decide(p["id"].as_str().unwrap(), true).unwrap();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    };
+    let images = vec![];
+    let task = run
+        .clone()
+        .scope(api.turn(&mut session, "Write a report and verify it", &images));
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(task, control)
+    })
+    .await?;
+    result?;
+    let requests = mock.join().unwrap()?;
+    assert_eq!(requests[0]["tools"][1]["name"], "ask_user");
+    let selection = requests[1]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["type"] == "function_call_output" && r["call_id"] == "choice1")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(selection["output"].as_str().unwrap())?,
+        json!({"permission_granted":false,"selected":"CSV"})
+    );
+    drop(session);
+    let restored = store::Session::open(db, work.to_str().unwrap(), true)?;
+    assert_eq!(
+        restored.library.db.query_row(
+            "SELECT count(*) FROM agent_progress WHERE kind IN ('question','choice')",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_cargo_cli_gets_a_launcher_check_before_completion() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path().join("project");
+    std::fs::create_dir(&work)?;
+    let mut session = store::Session::open(tmp.path().join("db"), work.to_str().unwrap(), false)?;
+    let (api, mock) = scripted_model(new_cli_steps())?;
+    api.turn(&mut session, "Create a Rust CLI", &vec![]).await?;
+    let requests = mock.join().unwrap()?;
+    assert!(
+        requests[3]["input"]
+            .to_string()
+            .contains("lacks a root Makefile")
+    );
+    assert!(work.join("Makefile").exists());
+    std::fs::rename(work.join("Makefile"), work.join("saved"))?;
+    assert!(project::missing_launcher(&work, "Create a Rust CLI"));
+    assert!(!project::missing_launcher(
+        &work,
+        "Create a Rust CLI using only Cargo"
+    ));
+    assert!(!project::missing_launcher(
+        &work,
+        "Create a Rust CLI without Makefile"
+    ));
+    Ok(())
+}
+
+pub(crate) fn plan_build_steps() -> Vec<Value> {
+    vec![
+        reply("Read marker.txt, then write a status file and check it."),
+        step("write_status", "edit", "printf ready > status.txt"),
+        step(
+            "verify_status",
+            "verify",
+            "test \"$(cat status.txt)\" = ready",
+        ),
+        reply("Written and checked"),
+        reply("DONE"),
+    ]
+}
+
+pub(crate) fn assert_plan_build(requests: &[Value]) {
+    assert_eq!(requests.len(), 5);
+    assert!(requests[0].get("tools").is_none());
+    assert!(requests[0]["input"].to_string().contains("marker.txt"));
+    assert_eq!(requests[1]["tools"][0]["name"], "bash");
+    assert!(
+        requests[1]["input"]
+            .to_string()
+            .contains("Original request: Write a status file")
+    );
+}
+
+#[tokio::test]
+async fn local_plan_and_explicit_build_are_scoped_to_session_and_folder() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path().join("work");
+    std::fs::create_dir(&work)?;
+    std::fs::write(work.join("marker.txt"), "before")?;
+    let history = tmp.path().join("history");
+    let cwd = work.to_str().unwrap();
+    let mut s = store::Session::open(history.clone(), cwd, false)?;
+    let (api, mock) = scripted_model(plan_build_steps())?;
+    assert!(api.turn(&mut s, "/build", &vec![]).await.is_err());
+    api.turn(&mut s, "/plan Write a status file", &vec![])
+        .await?;
+    assert!(!work.join("status.txt").exists());
+    s.library.cwd = "other".into();
+    assert!(project::build_request(&s, "/build").is_err());
+    drop(s);
+    let mut s = store::Session::open(history, cwd, true)?;
+    api.turn(&mut s, "/build", &vec![]).await?;
+    assert_eq!(std::fs::read_to_string(work.join("status.txt"))?, "ready");
+    assert!(project::build_request(&s, "/build").is_err());
+    assert_plan_build(&mock.join().unwrap()?);
+    Ok(())
+}
+
+pub(crate) fn new_cli_steps() -> Vec<Value> {
+    vec![
+        step(
+            "write",
+            "edit",
+            "mkdir src && printf 'fn main() {}' > src/main.rs && printf '[package]\\nname=\"demo\"\\nversion=\"0.1.0\"\\n' > Cargo.toml",
+        ),
+        step("verify", "verify", "test -s src/main.rs"),
+        reply("Ready"),
+        step(
+            "makefile",
+            "edit",
+            "printf 'run start end test:\\n\\t@true\\n' > Makefile",
+        ),
+        step("check", "verify", "make -n run start end test"),
+        reply("Created a CLI and its Makefile"),
+        reply("DONE"),
+    ]
 }

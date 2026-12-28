@@ -146,6 +146,8 @@ supercode --bind 127.0.0.1:8743
 2. On first use, enter the one-time setup code from the server terminal. If you set `OWNER_WALLET`, sign in with the matching dedicated wallet. Otherwise, generate one and back up its recovery phrase privately. Never use a wallet that holds funds.
 3. Open **Setup** to choose a provider and model. To connect from a second terminal, run `supercode client`.
 
+**Use a private browser profile.** After wallet login, the browser automatically saves the encrypted phrase in local storage with a non-exportable key in IndexedDB. The saved login has no expiration. After a restart or cookie expiry, reload to sign a new challenge automatically. Anyone using that browser profile or running scripts on that origin could access your wallet and server. Use a dedicated empty wallet. Sign out or clear site data to forget this device.
+
 **Keep the explicit loopback address for local use.** Once an owner is registered, starting the server without a bind override listens on all IPv4 interfaces by default. Anyone with authenticated access can run commands as the server account.
 
 ## Vibe Shell preview
@@ -169,6 +171,12 @@ With Ollama selected, all workers in a custom Master request share a limit of on
 Vibe Shell shares the Vibe Coding agent loop. For example, try `01: Find why the import fails, fix it and verify with the project's own checks`. The worker chooses Bash commands based on the current files, installed tools and previous results. It can inspect the entry point, edit code, debug failures and rerun relevant checks. Quick Start has its own four-node demo flow.
 
 The controller runs Bash through SSH inside the assigned project. For coding tasks the worker can use the first 4 KiB of the first eligible root guidance file in this order — `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`. Treat these files as project hints. Keep secrets out of them. Long command previews retain the beginning and end of both output streams. The agent has no direct SFTP access or SSH credentials.
+
+Use `01: /plan Add CSV export` to inspect the project without making changes.
+Follow with `01: /build` to implement and verify the plan on that node.
+In a local terminal use the same commands without the node number.
+[Run the Mac-only live model tests](rust/README.md#local-mac-acceptance-tests)
+with `make testai`. Two of the four cases incur OpenAI charges.
 
 **Choose who works on your goal**
 

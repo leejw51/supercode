@@ -4,11 +4,53 @@ Supercode takes a task from a selected folder through implementation, debugging 
 
 The [feature inventory](docs/features.md) defines acceptance tests for 21 workstreams. All remain open for at least one scenario. The offline inventory check maps 350 in-scope module names across nine roots. This measures planning coverage only.
 
+## Coding agent capability review
+
+Existing workflows cover planning, review, skills, project notes, snapshot
+recovery, isolated change proposals and parallel SSH execution. Keep the
+controller responsible for history and permissions.
+
+Both terminal and SSH coding use the same inference, command feedback,
+retry and completion loop. Use `/plan` for a read-only response and
+`/build` to start work from the last completed plan in the same project.
+Both paths support explicit scoped instructions, named profiles and
+read-only Git review. The SSH path adds routing and isolated transport.
+Quick Start and launcher-only requests have specialized execution rules.
+
+The local-only `make benchai` benchmark measures a three-module change in
+a generated 1,028-file workspace over both Bash and SSH. Future comparisons
+should use repeated runs on real repositories with matched models, budgets
+and hidden tests, including repository discovery and multi-turn refactors.
+
+The opt-in Mac test `make testai` exercises the same edit and verification
+scenario across local Bash and OpenSSH using two providers. It measures
+basic task completion. Larger repository changes, sustained parallel
+loads and recovery after host failure need separate benchmarks.
+
+Session inspection now includes `/context`, `/cost`, `/tasks`, `/outputs` and
+`/output N [OFFSET]`. Shorten old tool results before the summary decision
+and retain the stored results for offline inspection.
+
+For local parallel tasks, `/tasks N` shows each worker’s last recorded
+outcome and `/parallel resume N` restarts unfinished workers for that saved
+task. Successful worker reports are reused. Resuming a coding request
+restores its last successful checklist by matching call IDs. A no-op or
+standalone Cargo build cannot clear a failed behavior check in the same turn.
+
+| Capability | Implemented | Further validation and work |
+| --- | --- | --- |
+| Worker handoff | Verified, approved JSON between dependent SSH workers with a central record per edge | File artifacts and restart recovery for in-flight plans |
+| Background tasks | Inspect and restart a selected local worker by task and worker number, cancel via web | Detached CLI jobs and live follow after a process restart |
+| Questions | Scoped web and desktop choices, live reconnect, durable question and answer events | Restore pending questions across backend restarts |
+| Context and budgets | Per-model history thresholds, approximate tokens, saved tool output paging, shared batch request limits and metered usage | Model-specific tokenizers and strict prepayment for estimated charges |
+| Workspace recovery | Filtered worker drafts after edit calls, explicit selective recovery, conflict paths and undo | Recovery for commands interrupted before a snapshot |
+| Lifecycle hooks | Session-scoped local edit hooks with Bash checks, approvals, timeout and journal events | Additional opt-in events beyond local edits |
+
 ## Current priorities
 
 | Priority | Tracking issue | Current scope |
 | --- | --- | --- |
-| P0 | [Master coordination](https://github.com/leejw51/supercode/issues/1) | Gate dependencies and run a final integration check. Next, add approved artifact handoff. |
+| P0 | [Master coordination](https://github.com/leejw51/supercode/issues/1) | Gate dependencies and run a final integration check. Approved JSON handoff is available. Next, support file artifacts. |
 | P1 | [Context and memory](https://github.com/leejw51/supercode/issues/2) | Model-aware budgets, compaction and bounded retrieval |
 | P2 | [Background workers](https://github.com/leejw51/supercode/issues/3) | Child tasks, follow-ups and cancellation |
 | P3 | [Recovery](https://github.com/leejw51/supercode/issues/4) | Reconcile interrupted work before retry or reassignment |

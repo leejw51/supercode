@@ -96,6 +96,7 @@ fn Login() -> impl IntoView {
                 <p class="small">
                     "Use a dedicated wallet with no funds. Only enter words on your own verified server. The browser signs locally. Access grants unrestricted Bash on the host."
                 </p>
+                <p class="small" id="rememberHelp"></p>
                 <button class="primary" id="unlock">
                     "Sign & connect"
                     <span>
@@ -198,6 +199,9 @@ fn Chat() -> impl IntoView {
                         }).collect_view()
                     })}
                 </div>
+                <button id="clearSession" aria-haspopup="dialog" title="Clear this session’s history">
+                    "Clear"
+                </button>
                 <button id="master">
                     "Master"
                 </button>
@@ -265,6 +269,7 @@ fn Chat() -> impl IntoView {
             </div>
             <div class="composer">
                 <div id="workerControls"></div>
+                <section id="codingQuestion" class="agentChoice" role="group" hidden=true></section>
                 <section id="bashApproval" hidden=true>
                     <strong id="approvalTitle">"Run this Bash command?"</strong>
                     <pre id="approvalCommand"></pre>
@@ -751,6 +756,7 @@ fn Ssh() -> impl IntoView {
                     <button id="vibeCloseAll">"Close all SSH sessions"</button>
                     <button id="vibeExit">"Back to SSH"</button>
                 </div>
+                <section id="vibeQuestion" class="agentChoice" role="group" hidden=true></section>
                 <div id="vibeView" tabindex="0" aria-label="SSH sessions">
                     <div class="vsMaster">
                         <button id="vibeMasterZoom" type="button">"⚡ MASTER"</button>
@@ -765,6 +771,7 @@ fn Ssh() -> impl IntoView {
                 </div>
                 <div class="vibeBar">
                     <span id="vibeStatus" role="status"></span>
+                    <span id="vibeUsage" hidden=true></span>
                     <div id="workerStrip" hidden=true></div>
                     <button id="vibeMinus" aria-label="Zoom out">"−"</button>
                     <output id="vibeScale"></output>
@@ -772,16 +779,6 @@ fn Ssh() -> impl IntoView {
                     <button id="vibeFit">"Fit"</button>
                 </div>
             </section>
-            <dialog id="vibeConfirm" aria-labelledby="vibeConfirmTitle" aria-describedby="vibeConfirmText">
-                <div class="vsScope"></div>
-                <h2 id="vibeConfirmTitle"></h2>
-                <p id="vibeConfirmText"></p>
-                <div class="vsKept"></div>
-                <div class="vsActions">
-                    <button id="vibeCancelClear" type="button"></button>
-                    <button id="vibeConfirmClear" type="button"></button>
-                </div>
-            </dialog>
             <dialog id="vibePick" class="sheet" aria-labelledby="vibePickTitle">
                 <h2 id="vibePickTitle">"Choose an SSH session"</h2>
                 <p id="vibePickInfo" role="status"></p>
@@ -1132,6 +1129,16 @@ pub fn Console() -> impl IntoView {
             <Settings/>
             <Ssh/>
             <Notes/>
+            <dialog id="vibeConfirm" aria-labelledby="vibeConfirmTitle" aria-describedby="vibeConfirmText">
+                <div class="vsScope"></div>
+                <h2 id="vibeConfirmTitle"></h2>
+                <p id="vibeConfirmText"></p>
+                <div class="vsKept"></div>
+                <div class="vsActions">
+                    <button id="vibeCancelClear" type="button"></button>
+                    <button id="vibeConfirmClear" type="button"></button>
+                </div>
+            </dialog>
         </main>
         <div id="alert" role="alert" hidden></div>
     }

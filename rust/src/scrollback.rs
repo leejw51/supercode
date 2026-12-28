@@ -12,6 +12,8 @@ pub(crate) fn open(file: &Path) -> Result<Connection> {
         include_str!("vibe-v2.sql"),
         include_str!("vibe-v3.sql"),
         include_str!("vibe-v4.sql"),
+        include_str!("vibe-v5.sql"),
+        include_str!("vibe-v6.sql"),
     ];
     if db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize != migrations.len()
     {

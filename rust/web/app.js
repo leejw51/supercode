@@ -15,6 +15,38 @@ let notes = {},
   currentWallet,
   refreshId = 0,
   poll
+window.showAgentChoice = (host, question, submit) => {
+  if (!question) {
+    host.hidden = true
+    host.replaceChildren()
+    delete host.dataset.question
+    return
+  }
+  if (host.dataset.question === question.id) return
+  const title = document.createElement('strong')
+  title.textContent = (question.worker ? '№ ' + String(question.worker).padStart(2, '0') + '  ·  ' : '') + question.question
+  host.setAttribute('aria-label', title.textContent)
+  host.replaceChildren(title)
+  host.dataset.question = question.id
+  question.choices.forEach((label, choice) => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = label
+    button.onclick = async () => {
+      if (host.dataset.question !== question.id) return
+      host.querySelectorAll('button').forEach((b) => (b.disabled = true))
+      try {
+        await submit({ question: question.id, choice })
+        if (host.dataset.question === question.id) host.hidden = true
+      } catch (err) {
+        if (host.dataset.question === question.id) delete host.dataset.question
+        warn(err)
+      }
+    }
+    host.append(button)
+  })
+  host.hidden = false
+}
 const pendingRuns = new Set()
 let progressTimer,
   progressVersion = 0
@@ -22,6 +54,7 @@ function showProgress(session) {
   const version = ++progressVersion
   clearTimeout(progressTimer)
   $('bashApproval').hidden = true
+  window.showAgentChoice($('codingQuestion'), null)
   $('workerControls').replaceChildren()
   if (!$('send').disabled) return
   const provider = activeProvider
@@ -57,6 +90,9 @@ function showProgress(session) {
             }),
           )
         }
+        window.showAgentChoice($('codingQuestion'), status.question, (answer) =>
+          api('answer-question', { session, provider, ...answer }),
+        )
         const gate = $('bashApproval')
         const approval = status.approval
         gate.hidden = !approval
@@ -195,6 +231,10 @@ async function locked() {
   $('status').title = ''
   $('status').textContent = 'Private workspace'
   const { setup } = await api('challenge')
+  const ko = document.documentElement.lang === 'ko'
+  $('rememberHelp').textContent = ko
+    ? '로그아웃할 때까지 이 브라우저에 복구 문구를 암호화해 저장하고 자동 로그인합니다. 개인 기기에서만 사용하세요.'
+    : 'This browser saves your encrypted phrase and signs in automatically until you sign out. Use only on a private device.'
   $('pair').hidden = !setup
   $('generate').hidden = !setup
   $('welcome').textContent = setup ? 'Set up owner access' : 'Unlock workspace'
@@ -240,6 +280,7 @@ async function refresh(session = activeSession) {
   const changed = activeSession !== data.active || activeProvider !== data.provider
   activeSession = data.active
   activeProvider = data.provider
+  if (changed) window.stopDust?.()
   if (changed && !$('dashboard').hidden) watchUsage()
   renderSessions(data)
   renderTeam(data)
@@ -298,31 +339,52 @@ bind('generate', () => {
   $('generate').hidden = true
   $('phrase').textContent = $('words').value = window.newWallet()
 })
-bind('unlock', async () => {
-  const { challenge } = await api('challenge')
+async function signIn(words, automatic = false) {
+  const { challenge, setup } = await api('challenge')
+  if (automatic && setup) return
   let signed, material
-  try {
-    signed = window.sign($('words').value, challenge, (address, key) => {
-      material = { address, key }
-    })
-  } finally {
-    $('words').value = ''
+  const receiveVault = (address, key) => {
+    material = { address, key }
+  }
+  if (automatic) {
+    signed = await window.signRemembered(challenge, receiveVault)
+    if (!signed) return
+  } else {
+    try {
+      signed = window.sign(words, challenge, receiveVault)
+    } finally {
+      $('words').value = ''
+    }
   }
   try {
-    await api('login', { ...signed, code: $('code').value })
+    await api('login', { ...signed, code: automatic ? '' : $('code').value })
     window.stageVault(material)
   } catch (e) {
     material.key.fill(0)
     throw e
+  }
+  if (!automatic) {
+    try {
+      window.forgetLogin()
+      await window.rememberWallet(words)
+    } catch {
+      warn(Error('Browser storage unavailable. This login was not saved.'))
+    }
   }
   $('code').value = ''
   $('phrase').textContent = ''
   $('backup').hidden = true
   await refresh()
   edit()
-  window.celebrate($('status'))
-})
+  if (!automatic) window.celebrate($('status'))
+}
+bind('unlock', () => signIn($('words').value))
 bind('logout', async () => {
+  try {
+    window.forgetLogin()
+  } catch {
+    warn(Error('Clear this site’s storage to forget this device.'))
+  }
   await window.flushSSHView?.()
   window.lockVault()
   window.closeSSH()
@@ -405,6 +467,7 @@ $('send').onclick = async () => {
   thumbnails()
   row('user', input, sent)
   pendingRuns.add(session)
+  $('clearSession').disabled = true
   $('send').disabled = true
   $('send').textContent = 'Working…'
   $('taskStatus').textContent = 'Starting…'
@@ -437,6 +500,7 @@ $('send').onclick = async () => {
     if (activeSession === session) {
       $('bashApproval').hidden = true
       $('workerControls').replaceChildren()
+      $('clearSession').disabled = false
       $('send').disabled = false
       $('send').textContent = 'Send ↑'
     }
@@ -455,6 +519,7 @@ $('input').onkeydown = (e) => {
   }
 }
 function tab(active, save = true) {
+  window.stopDust?.()
   const ssh = active === 'shell' || active === 'vibeShell'
   if (save && (ssh || !$('ssh').hidden)) window.saveSSHView(ssh, active === 'vibeShell')
   if (active !== 'vibeShell') window.hideVibe?.()
@@ -497,8 +562,18 @@ bind('remove', async () => {
 })
 refresh()
   .then(() => edit())
-  .catch((e) => {
-    if (!e.message.startsWith('Sign-in')) warn(e)
+  .catch(async (e) => {
+    if (!e.message.startsWith('Sign-in')) return warn(e)
+    if (!$('pair').hidden || $('unlock').disabled) return
+    $('unlock').disabled = true
+    try {
+      if (localStorage.getItem('supercode.login.v1') && !$('words').value)
+        await signIn(null, true)
+    } catch {
+      warn(Error('Automatic sign-in unavailable. Please sign in again.'))
+    } finally {
+      $('unlock').disabled = false
+    }
   })
 
 let selected
@@ -643,11 +718,30 @@ function renderSessions(data) {
     $('sessions').querySelector('.chosen')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
   )
   $('send').disabled = !!data.busy || pendingRuns.has(data.active)
+  $('clearSession').disabled = $('send').disabled
   $('send').textContent = $('send').disabled ? 'Working…' : 'Send ↑'
   if ($('send').disabled && !pendingRuns.has(data.active)) $('taskStatus').textContent = 'Working…'
   showProgress(data.active)
 }
 let renaming, editingSession
+bind('clearSession', async () => {
+  const session = activeSession
+  const provider = activeProvider
+  const label = $('sessions').querySelector('.chosen')?.textContent || '#' + session
+  if (!session) return
+  if ($('log').querySelector('article')) window.prepareDust?.()
+  if (!(await window.confirmSessionClear(label))) return
+  if (session !== activeSession || provider !== activeProvider || pendingRuns.has(session)) return
+  await api('clear-session', { session, provider })
+  if (session !== activeSession || provider !== activeProvider) return
+  const log = $('log')
+  try {
+    window.dissolveHistory?.(log)
+  } finally {
+    log.replaceChildren()
+    await refresh(session)
+  }
+})
 bind('master', async () => {
   const result = await api('master', { provider: activeProvider })
   await refresh(result.active)

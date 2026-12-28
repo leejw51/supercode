@@ -66,6 +66,10 @@ impl Library {
                 cwd TEXT NOT NULL, goal INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch()),
                 kind TEXT NOT NULL, detail TEXT NOT NULL);
              CREATE INDEX IF NOT EXISTS progress_session ON agent_progress(session,cwd,id);",
+            "CREATE TABLE IF NOT EXISTS edit_hooks(
+                session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                cwd TEXT NOT NULL, stage TEXT NOT NULL CHECK(stage IN ('before','after')),
+                command TEXT NOT NULL, PRIMARY KEY(session,cwd,stage));",
         ];
         let old = migrate(&tx, &migrations)?;
         if old < 5 {
@@ -186,6 +190,32 @@ impl Session {
             return self.export();
         }
         crate::platform::append(path)?.write_all(&lines)?;
+        Ok(())
+    }
+
+    pub fn clear_history(&mut self) -> Result<()> {
+        let tx = self
+            .library
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM pending_events WHERE event_id IN (SELECT rowid FROM events WHERE session=?)", [self.id])?;
+        for sql in [
+            "DELETE FROM events WHERE session=?",
+            "DELETE FROM records WHERE session=?",
+            "DELETE FROM agent_progress WHERE session=?",
+            "DELETE FROM edit_hooks WHERE session=?",
+        ] {
+            tx.execute(sql, [self.id])?;
+        }
+        // Replace the transcript rather than following a link or touching shared files.
+        if let Some(path) = &self.path {
+            tempfile::NamedTempFile::new_in(
+                path.parent().context("missing transcript directory")?,
+            )?
+            .persist(path)?;
+        }
+        tx.commit()?;
+        self.items.clear();
         Ok(())
     }
 

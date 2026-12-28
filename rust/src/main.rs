@@ -10,6 +10,7 @@ mod audit;
 mod auth;
 mod checkpoint;
 mod cli;
+mod hooks;
 mod images;
 mod journal;
 mod library;
@@ -22,6 +23,7 @@ mod probe;
 mod project;
 mod provider;
 mod pty;
+mod questions;
 mod usage;
 use clap::Parser;
 use cli::Mode;
@@ -31,6 +33,7 @@ mod edit;
 mod files;
 mod generation;
 mod harness;
+mod inspect;
 mod loop_runner;
 mod remote;
 mod retry;
@@ -164,6 +167,7 @@ impl Api {
             Provider::Ollama => Some("local:ollama"),
             _ => None,
         };
+        let _batch_gate = vibe::budget::gate().await?;
         let response = if once {
             journal::reserve(price_model)?;
             req.send().await?
@@ -412,7 +416,7 @@ async fn run(mode: Mode, choice: Option<Provider>) -> Result<()> {
             continue;
         }
         if images.is_empty()
-            && let Some(result) = checkpoint::local(&session, &input)
+            && let Some(result) = checkpoint::local_for(&session, &input, &local.model())
         {
             term.answer(result)?;
             continue;

@@ -22,6 +22,10 @@ for i in {1..100}; do
 done
 "$bin" client --url "https://$SUPERCODE_BIND" ls | grep -qx sample.txt
 node web/smoke.mjs
+"$bin" client --url "https://$SUPERCODE_BIND" '/context' | grep -q 'History since last summary'
+"$bin" client --url "https://$SUPERCODE_BIND" '/cost' | grep -q 'Session usage'
+"$bin" client --url "https://$SUPERCODE_BIND" '/tasks' | grep -q 'Recent goals'
+"$bin" client --url "https://$SUPERCODE_BIND" '/outputs' | grep -q 'Saved results'
 grep -qx KEEP=1 "$root/.supercode/.env"
 (
   cd "$root/demo"

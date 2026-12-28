@@ -120,6 +120,14 @@ const assert = require('node:assert')
     )
     assert((await p.textContent('#log')).includes('demo.txt'))
 
+    const remembered = await p.evaluate(() => localStorage.getItem('supercode.login.v1'))
+    assert(remembered && !remembered.includes(words))
+    assert.deepEqual(Object.keys(JSON.parse(remembered)).sort(), ['data', 'iv'])
+    await ctx.clearCookies()
+    await p.reload()
+    await p.waitForSelector('#desk')
+    assert.equal(await p.evaluate(() => localStorage.getItem('supercode.login.v1')), remembered)
+    console.log('PASS encrypted login after cookie loss')
     if (!webkit) {
       await p.click('#modelQuick')
       await p.fill('#secret', 'test-replacement')
@@ -254,7 +262,7 @@ const assert = require('node:assert')
       await p.unroute('**/api')
       console.log('PASS album and synthetic screen question')
 
-      let request, decision, stopped
+      let request, decision, stopped, selection
       await p.route('**/api', async (route) => {
         const body = route.request().postDataJSON()
         if (body.action === 'run' && body.input === 'approval-fixture') {
@@ -269,9 +277,14 @@ const assert = require('node:assert')
                 { number: 1, id: 'first' },
                 { number: 2, id: 'second' },
               ],
+              question: selection ? null : { worker: 2, id: 'question', question: 'Which format?', choices: ['CSV', '<JSON>'] },
               approval: { worker: 1, id: 'single', command: 'echo <test>' },
             },
           })
+        }
+        if (body.action === 'answer-question') {
+          selection = body
+          return route.fulfill({ json: { ok: true } })
         }
         if (body.action === 'cancel-worker') {
           stopped = body
@@ -289,6 +302,11 @@ const assert = require('node:assert')
       await p.waitForSelector('#bashApproval')
       assert.equal(await p.textContent('#approvalCommand'), 'echo <test>')
       assert.match(await p.textContent('#approvalTitle'), /Worker 1/)
+      await p.click('#codingQuestion button:has-text("<JSON>")')
+      await p.waitForSelector('#codingQuestion', { state: 'hidden' })
+      assert.equal(selection.choice, 1)
+      assert.equal(selection.question, 'question')
+      assert(!decision)
       await p.click('#workerControls button:has-text("Stop worker 2")')
       await p.click('#allowBash')
       await p.waitForSelector('#send:enabled')
@@ -592,6 +610,7 @@ const assert = require('node:assert')
     }
     console.log('PASS sudo')
     const phases = []
+    let integrationInbox = false
     let inFlight = 0,
       parallel = 0
     const planner = require('node:http').createServer(async (req, res) => {
@@ -626,7 +645,10 @@ const assert = require('node:assert')
             assert(body.instructions.includes('last_verified'))
             assert(!body.instructions.includes('private-ignored-marker'))
           }
-          let command = 'make test'
+          let command = body.instructions.includes('SUPERCODE_HANDOFF=') ? 'make export' : 'make test'
+          if (body.instructions.includes('Integration check: Test node 2')) {
+            integrationInbox = body.instructions.includes('"approved_results":[{"data":{"items":7},"source":1}]')
+          }
           if (repair) command = 'make fix'
           else if (runProject) {
             assert(body.instructions.includes('Available launchers:'))
@@ -646,7 +668,7 @@ const assert = require('node:assert')
             }),
           }
         }
-        decision = { status: 'completed', output: [output] }
+        decision = { status: 'completed', usage: { input_tokens: 12, output_tokens: 4 }, output: [output] }
       } else {
         const item = JSON.parse(body.messages[1].content)
         if (item.slots) {
@@ -664,8 +686,9 @@ const assert = require('node:assert')
         if (item.goal?.startsWith('Ordered checks')) {
           plan.tasks[2] = 'Test node 3'
           plan.integration = 2
+          plan.handoffs = [[2, 1]]
         }
-        decision = { message: { content: JSON.stringify(plan) } }
+        decision = { prompt_eval_count: 8, eval_count: 2, message: { content: JSON.stringify(plan) } }
       }
       parallel = Math.max(++inFlight, parallel)
       await new Promise((resolve) => setTimeout(resolve, 450))
@@ -820,6 +843,13 @@ const assert = require('node:assert')
         assert.deepEqual(next.prerequisites, [1, 3])
         assert.equal(next.step, 0)
         if (stop) await p.evaluate(id => api('vibe-stop', { id }), first.id)
+        if (!stop) {
+          await p.waitForSelector('#vibeQuestion:visible')
+          const receipt = await p.innerText('#vibeQuestion')
+          assert(receipt.includes('node 01') && receipt.includes('node 02') && receipt.includes('"items":7'))
+          assert(!receipt.includes('test passed'))
+          await p.locator('#vibeQuestion button').last().click()
+        }
         const deadline = Date.now() + 16000
         let finished
         do {
@@ -831,6 +861,9 @@ const assert = require('node:assert')
           }
         } while (finished.running && Date.now() < deadline)
         assert.equal(finished.running, false)
+        assert(finished.usage.attempts > 0 && finished.usage.reported.tokens > 0)
+        await p.waitForSelector('#vibeUsage:visible')
+        assert.match(await p.innerText('#vibeUsage'), /tokens|토큰/)
         assert.equal(finished.batch, waiting.batch)
         const result = finished.rows.find(r => r.slot === 2)
         assert.equal(result.state, stop ? 'blocked' : 'verified')
@@ -852,7 +885,8 @@ const assert = require('node:assert')
         }
         await p.waitForSelector('#vibeRun:enabled')
       }
-      console.log('PASS Master waits for verified prerequisites and blocks on cancellation')
+      assert(integrationInbox, 'Approved output missing from integration context')
+      console.log('PASS approved handoff and verified prerequisites with cancellation')
       await p.fill('#vibeGoal', '01: check routing\n02: check routing')
       await p.click('#vibeRun')
       await p.waitForFunction(
@@ -1281,6 +1315,7 @@ const assert = require('node:assert')
     console.log('PASS All Close confirmation and session removal')
     await p.click('#logout')
     await p.waitForSelector('#words')
+    assert.equal(await p.evaluate(() => localStorage.getItem('supercode.login.v1')), null)
     assert.deepEqual(errors, [])
   } finally {
     await browser.close()

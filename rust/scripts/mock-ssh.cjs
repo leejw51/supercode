@@ -116,6 +116,12 @@ const server = new Server(
                 stream.end()
                 return
               }
+              if (body.includes("run='make export'")) {
+                stream.write('test passed\nSUPERCODE_HANDOFF={"items":7}\n')
+                stream.exit(0)
+                stream.end()
+                return
+              }
               const ok =
                 body.includes('sandbox-exec') &&
                 body.includes('bwrap') &&

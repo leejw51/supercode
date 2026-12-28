@@ -1205,9 +1205,9 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       entry.append(edit, text)
       return entry
     }
-    const result = /^(Complete|Failed|Stopped) · (\d+\/\d+) verified$/.exec(text)
+    const result = /^(Complete|Failed|Stopped) · (\d+\/\d+) (verified|finished)$/.exec(text)
     const title = result && { Complete: '완료', Failed: '실패', Stopped: '중단됨' }[result[1]]
-    return node('div', '', korean() && result ? title + ' · ' + result[2] + ' 검증 완료' : text)
+    return node('div', '', korean() && result ? title + ' · ' + result[2] + (result[3] === 'finished' ? ' 완료' : ' 검증 완료') : text)
   }
   $('vibeStop').onclick = () => api('vibe-stop').then(poll).catch(warn)
   // Jump to a worker without taking over its keyboard or interrupting replay.
@@ -1220,6 +1220,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     executing: '실행 중',
     reviewing: '검증 중',
     verified: '검증 완료',
+    answered: '응답 완료',
     interrupted: '중단됨',
     failed: '실행 실패',
     'planning failed': '계획 실패',
@@ -1235,7 +1236,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
   outcome.parentElement.append(meter)
   function updateOutcome(data) {
     const rows = data.rows.filter((r) => r.state !== 'idle')
-    const done = rows.filter((r) => r.state === 'verified').length
+    const answered = rows.some((r) => r.state === 'answered')
+    const done = rows.filter((r) => r.state === 'verified' || r.state === 'answered').length
     meter.hidden = !cards.size || !rows.length
     if (meter.hidden) delete outcome.dataset.result
     if (meter.hidden) {
@@ -1270,7 +1272,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           blocked: 'Blocked',
           complete: 'Complete',
         }[state]
-    const summary = title + ' · ' + done + '/' + rows.length + (ko ? ' 검증 완료' : ' verified')
+    const summary = title + ' · ' + done + '/' + rows.length + (answered ? (ko ? ' 완료' : ' finished') : (ko ? ' 검증 완료' : ' verified'))
     if (outcome.textContent !== summary) outcome.textContent = summary
     outcome.dataset.result = state
     meter.firstChild.style.transform = 'scaleX(' + done / rows.length + ')'
@@ -1347,10 +1349,21 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           slots,
         )
       }
-      if (data.approval) {
-        const allow = window.confirm(data.approval.command)
-        await api('vibe-approve', { batch: data.batch, approval: data.approval.id, allow })
-      }
+      const approval = data.approval
+      const prompt = approval
+        ? {
+            id: approval.id,
+            question: approval.command,
+            choices: korean() ? ['거절', '이번만 허용'] : ['Decline', 'Allow once'],
+          }
+        : data.question
+      const box = $('vibeQuestion')
+      box.classList.toggle('approvalRequired', Boolean(approval))
+      window.showAgentChoice(box, prompt, (answer) =>
+        approval
+          ? api('vibe-approve', { batch: data.batch, approval: approval.id, allow: answer.choice === 1 })
+          : api('vibe-answer', { batch: data.batch, ...answer }),
+      )
       if (data.version !== version) {
         version = data.version
         history.replaceChildren()
@@ -1359,6 +1372,19 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           for (const t of tabs.values()) forgetOutput(t)
         }
         $('vibeStatus').textContent = korean() ? '기록을 지웠습니다' : 'History cleared'
+      }
+      const usage = $('vibeUsage')
+      const tally = data.usage?.reported
+      const attempts = data.usage?.attempts || 0
+      usage.hidden = !attempts
+      if (attempts && tally) {
+        const pending = tally.calls < attempts
+        const tokens = tally.tokens.toLocaleString() + (pending || tally.partial ? '+' : '')
+        const cost = tally.cost ? tally.cost.split(' · ')[0] + (pending || tally.partialCost ? '+' : '') : '—'
+        usage.textContent = tokens + (korean() ? ' 토큰 · ' : ' tokens · ') + cost
+        usage.title = [attempts + (korean() ? '회 요청' : ' requests'), tally.cost].filter(Boolean).join(' · ')
+      } else {
+        usage.textContent = usage.title = ''
       }
       updateStrip(data.rows)
       $('vibeClear').disabled = busy || data.running

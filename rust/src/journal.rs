@@ -58,7 +58,7 @@ impl Journal {
             if let Some(raw) = saved {
                 totals = serde_json::from_str::<Totals>(&raw)?;
             }
-            let mut query=db.prepare("SELECT kind,CASE WHEN kind='started' THEN json_remove(detail,'$.digest') ELSE detail END FROM agent_progress WHERE session=? AND cwd=? AND goal=? AND kind IN ('started','result','review','continue','replan','advisor_reply') ORDER BY id DESC LIMIT 6")?;
+            let mut query=db.prepare("SELECT kind,CASE WHEN kind='started' THEN json_remove(detail,'$.digest') ELSE detail END FROM agent_progress WHERE session=? AND cwd=? AND goal=? AND kind IN ('started','result','review','continue','replan','advisor_reply','question','choice') ORDER BY id DESC LIMIT 6")?;
             let mut events = query
                 .query_map(args, |r| {
                     Ok(format!(
@@ -106,14 +106,15 @@ impl Journal {
                 AND kind='done')",
             params![s.id,s.library.cwd],|r|r.get(0))?)
     }
-    pub fn parallel_resume(s: &Session) -> Result<(Self, String)> {
+    pub fn parallel_resume(s: &Session, selected: Option<i64>) -> Result<(Self, String)> {
         let index: i64 = s
             .library
             .db
             .query_row(
                 "SELECT goal FROM agent_progress WHERE session=? AND cwd=? AND kind='begin'
-             AND json_extract(detail,'$.workers')=2 ORDER BY id DESC LIMIT 1",
-                params![s.id, s.library.cwd],
+             AND json_extract(detail,'$.workers')=2 AND (?3 IS NULL OR goal=?3)
+             ORDER BY id DESC LIMIT 1",
+                params![s.id, s.library.cwd, selected],
                 |r| r.get(0),
             )
             .optional()?
@@ -121,7 +122,7 @@ impl Journal {
         let done:bool=s.library.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM agent_progress WHERE session=? AND cwd=? AND goal=? AND kind='done')",
             params![s.id,s.library.cwd,index],|r|r.get(0))?;
-        anyhow::ensure!(!done, "Latest parallel task already completed");
+        anyhow::ensure!(!done, "Parallel task already completed");
         let index = usize::try_from(index)?;
         let prompt = crate::task::text(s.items.get(index).context("Missing parallel request")?);
         let tasks = prompt
@@ -145,14 +146,29 @@ impl Journal {
             )
             .optional()?)
     }
+    pub fn update_draft(&self, id: &str, changed: bool) -> Result<()> {
+        let params = params![self.session, self.cwd, self.goal as i64, id];
+        if changed {
+            self.db.execute("INSERT INTO agent_progress(session,cwd,goal,kind,detail)
+                SELECT ?1,?2,?3,'draft',?4 WHERE NOT EXISTS(
+                    SELECT 1 FROM agent_progress WHERE session=?1 AND cwd=?2 AND goal=?3 AND kind='draft' AND detail=?4)",params)?;
+        } else {
+            self.db.execute("DELETE FROM agent_progress WHERE session=? AND cwd=? AND goal=? AND kind='draft' AND detail=?",params)?;
+        }
+        Ok(())
+    }
     pub fn finish_worker(
         &self,
         number: usize,
         failed: bool,
         report: &str,
         proposal: Option<String>,
+        completed_draft: Option<&str>,
     ) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
+        if let Some(id) = completed_draft {
+            self.update_draft(id, false)?;
+        }
         if let Some(id) = proposal {
             self.append_raw("proposal", id)?;
         }
@@ -189,12 +205,27 @@ pub fn claim_advisor(detail: Value) -> Result<bool> {
 }
 
 pub fn record(kind: &str, detail: Value) -> Result<()> {
+    if kind == "result"
+        && let Ok(worker) = crate::checkpoint::DRAFT.try_with(|d| d.number)
+    {
+        let phase = match detail["phase"].as_str() {
+            Some(p @ ("edit" | "verify" | "inspect" | "debug" | "playtest" | "artwork")) => p,
+            _ => "bash",
+        };
+        PARENT.with(|j| {
+            j.append(
+                "worker_step",
+                json!({"worker":worker,"phase":phase,"status":detail["status"]}),
+            )
+        })?;
+    }
     CURRENT
         .try_with(|j| j.append(kind, detail))
         .unwrap_or(Ok(()))
 }
 
 pub fn usage(counts: crate::usage::Counts) -> Result<String> {
+    crate::vibe::budget::record(counts)?;
     let ledger = if PARENT.try_with(|_| ()).is_ok() {
         &PARENT
     } else {
@@ -213,13 +244,17 @@ pub fn usage(counts: crate::usage::Counts) -> Result<String> {
 // Local view of the active task. Only successful calls commit their proposed
 // remaining list. A failed edit may have partially changed the workspace.
 pub fn progress(session: &Session) -> Result<String> {
+    progress_at(session, None)
+}
+
+pub fn progress_at(session: &Session, selected: Option<i64>) -> Result<String> {
     let db = &session.library.db;
-    let params = params![session.id, session.library.cwd];
+    let params = params![session.id, session.library.cwd, selected];
     let mut query = db.prepare(
         "SELECT kind, detail FROM agent_progress
-        WHERE session=?1 AND cwd=?2 AND goal=(
-            SELECT goal FROM agent_progress WHERE session=?1 AND cwd=?2 ORDER BY id DESC LIMIT 1)
-        AND kind IN ('started','result','paused','done','interrupted','resumed','usage','worker')
+        WHERE session=?1 AND cwd=?2 AND goal=coalesce(?3,(
+            SELECT goal FROM agent_progress WHERE session=?1 AND cwd=?2 ORDER BY id DESC LIMIT 1))
+        AND kind IN ('worker_started','started','result','paused','done','interrupted','resumed','usage','worker')
         ORDER BY id",
     )?;
     let mut rows = query.query(params)?;
@@ -227,7 +262,7 @@ pub fn progress(session: &Session) -> Result<String> {
     let mut remaining = vec![];
     let mut completed = 0;
     let mut failed = 0;
-    let mut worker_status = std::collections::HashMap::new();
+    let mut worker_status = std::collections::BTreeMap::new();
     let mut state = "Unfinished";
     let mut found = false;
     let mut cost = String::new();
@@ -241,8 +276,12 @@ pub fn progress(session: &Session) -> Result<String> {
         found = true;
         let item: Value = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
         match row.get_ref(0)?.as_str()? {
-            "worker" => {
-                worker_status.insert(item["worker"].as_u64(), item["failed"] == true);
+            "worker_started" | "worker" => {
+                if let Some(n) = item["worker"].as_u64() {
+                    let outcome =
+                        (row.get_ref(0)?.as_str()? == "worker").then(|| item["failed"] == true);
+                    worker_status.insert(n, outcome);
+                }
             }
             "started" => current = Some(item),
             "result" => {
@@ -279,7 +318,7 @@ pub fn progress(session: &Session) -> Result<String> {
     if !found {
         return Ok("📋 No saved steps in this folder yet.".into());
     }
-    for error in worker_status.values() {
+    for error in worker_status.values().flatten() {
         if *error {
             failed += 1;
         } else {
@@ -287,6 +326,14 @@ pub fn progress(session: &Session) -> Result<String> {
         }
     }
     let mut out = format!("📋 {state} · {completed} steps passed · {failed} failed{cost}");
+    for (n, failed) in worker_status {
+        let label = match failed {
+            Some(true) => "Stopped",
+            Some(false) => "Saved",
+            None => "No result recorded",
+        };
+        out.push_str(&format!("\nWorker {n} · {label}"));
+    }
     if let Some(call) = current {
         out.push_str(&format!(
             "\n⚠ Check partial effects · {}",
@@ -325,6 +372,7 @@ impl Journal {
 }
 
 pub fn reserve(model: Option<&str>) -> Result<()> {
+    crate::vibe::budget::reserve(model)?;
     let ledger = if PARENT.try_with(|_| ()).is_ok() {
         &PARENT
     } else {

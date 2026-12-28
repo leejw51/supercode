@@ -53,6 +53,15 @@ pub fn index(db: &Connection, cwd: &str, session: i64, time: u64, item: &Value) 
         }
     } else {
         match item["type"].as_str() {
+            Some("function_call") if item["name"] == "ask_user" => {
+                insert(
+                    "question",
+                    "Decision",
+                    item["arguments"].as_str().unwrap_or_default(),
+                    None,
+                    None,
+                )?;
+            }
             Some("function_call") => {
                 let raw = item["arguments"].as_str().unwrap_or("");
                 let args: Value = serde_json::from_str(raw).unwrap_or_default();

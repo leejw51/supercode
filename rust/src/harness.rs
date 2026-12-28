@@ -62,7 +62,8 @@ Decide how to achieve the requested result from current evidence. Choose tools, 
 arguments yourself. First use relevant prior results, project guidance and available tools.
 Resolve missing details with the smallest useful Bash inspection. Read the actual entry point
 and project scripts when needed. Prefer working project conventions over generic recipes.
-For a new runnable project without a build system, default to a Makefile. Preserve existing targets.
+For a new runnable project, provide a root Makefile in addition to any language manifest you create.
+A new Cargo.toml is not a substitute. Preserve existing build systems and all user constraints.
 For a run request, inspect the current project, including any existing source, entry points and build files.
 Choose the correct command yourself from the evidence. A single source file may be the whole project.
 A missing build file is not a blocker. Use the language's compiler or runtime directly when appropriate.
@@ -71,7 +72,8 @@ If the project has no Cargo.toml, do not assume Cargo. For a standalone Rust fil
 Separate inspection from verification. Run the program in phase verify without a leading listing or trailing echo.
 If it fails, diagnose and fix the cause, then rerun. Once output satisfies the request, finish promptly.
 When creating a Makefile provide make run, make start, make end and make test. For a one-shot CLI let start
-alias run and end report that no service is running. Do not add a daemon to a CLI.
+alias run and end report that no service is running. Forward CLI arguments via ARGS.
+Verify all four targets with make -n run start end test and execute make test before finishing. Do not add a daemon to a CLI.
 For services start in the background with a local PID and log, and end only the verified
 project process. Run noninteractive tests and exercise the relevant targets. Skip irrelevant targets for
 non-runnable projects. Never expand a narrow bug fix into an unrelated build-system rewrite.
@@ -92,7 +94,10 @@ requested behavior end to end. Use reasonable defaults within scope. For "contin
 the unfinished goal from this session, inspect current files and advance the work.
 Keep the remaining list current for multi-step tasks. Mark unfinished requested work there.
 Use Bash and existing project tools for reads, searches, patches, diffs, builds and debugging.
-Prefer rg or git grep. Read relevant code before editing. Check git diff --check when applicable.
+Prefer rg or git grep. Read the relevant code and nearby tests before editing.
+For existing files prefer narrow patches with matching context. If the context changed, reread
+the affected area and adapt instead of replacing the file. Review the resulting diff for
+unintended changes. Check git diff --check when applicable.
 Use the available CLI directly. Do not require a plugin or MCP server for a Bash-capable task.
 {output} After a timeout check partial effects
 before retrying. Never assume a failed or interrupted command made no changes.
@@ -344,9 +349,9 @@ fn run_shell(
 }
 
 // Keep complete recent turns and shorten older tool output only on the wire.
-pub fn context(items: &[serde_json::Value]) -> Vec<serde_json::Value> {
+pub fn summary_index(items: &[serde_json::Value]) -> Option<usize> {
     // Use only completed summaries, leaving the original events available for resume/search.
-    let summary = items.iter().enumerate().rev().find_map(|(i, item)| {
+    items.iter().enumerate().rev().find_map(|(i, item)| {
         if item["role"] != "user"
             || item["content"].as_str()?.split_whitespace().next() != Some("/compact")
         {
@@ -362,35 +367,46 @@ pub fn context(items: &[serde_json::Value]) -> Vec<serde_json::Value> {
                         .is_some_and(|parts| parts.iter().any(|p| p["text"].is_string()))
             })
             .then_some(i)
-    });
+    })
+}
+
+// Size and send the same preview. The journal and stored transcript stay intact.
+pub fn preview(row: &serde_json::Value, newer: usize) -> std::borrow::Cow<'_, serde_json::Value> {
+    if newer >= 6
+        && row["type"] == "function_call_output"
+        && let Some(text) = row["output"].as_str()
+        && let Some((head, _)) = text.char_indices().nth(512)
+        && let Some((tail, _)) = text.char_indices().rev().nth(511)
+        && tail.saturating_sub(head) > 40
+    {
+        let mut copy = row.clone();
+        copy["output"] = json!(format!(
+            "{}… [older output shortened] …{}",
+            &text[..head],
+            &text[tail..]
+        ));
+        return std::borrow::Cow::Owned(copy);
+    }
+    std::borrow::Cow::Borrowed(row)
+}
+
+pub fn context(items: &[serde_json::Value], budget: usize) -> Vec<serde_json::Value> {
+    let summary = summary_index(items);
     let items = &items[summary.unwrap_or_default()..];
     let mut total = 0;
-    let mut start = 0;
-    for (i, item) in items.iter().enumerate().rev() {
-        total += item.to_string().len();
-        if item["role"] == "user" {
-            start = i;
-            if total >= 96000 {
-                break;
-            }
+    let mut result = Vec::new();
+    for item in items.iter().rev() {
+        let row = preview(item, result.len());
+        total += row.to_string().len();
+        result.push(row.into_owned());
+        if item["role"] == "user" && total >= budget {
+            break;
         }
     }
-    let mut result = items[start..].to_vec();
-    if summary.is_some() && start == 0 {
+    result.reverse();
+    if summary.is_some() && result.len() == items.len() {
         result[0]["content"] =
             json!("Use this earlier session summary as background. Continue with my next request.");
-    }
-    let n = result.len().saturating_sub(6);
-    for row in &mut result[..n] {
-        if let Some(text) = row["output"].as_str().filter(|s| s.chars().count() > 1024) {
-            row["output"] = json!(format!(
-                "{}… [older output shortened] …{}",
-                text.chars().take(512).collect::<String>(),
-                text.chars()
-                    .skip(text.chars().count().saturating_sub(512))
-                    .collect::<String>()
-            ));
-        }
     }
     result
 }
