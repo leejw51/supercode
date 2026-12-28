@@ -564,6 +564,13 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             };
             return hub.choose(id, v["title"].as_str(), v["base"].as_str());
         }
+        if action == "session-usage" {
+            let id = v["session"].as_i64().context("session id")?;
+            hub.base(id)?;
+            let provider = hub.provider;
+            drop(hub);
+            return tokio::task::spawn_blocking(move || crate::usage::session(provider,id)).await?;
+        }
         if action == "task-usage" {
             let id = v["session"].as_i64().unwrap_or(hub.active);
             let base = hub.base(id)?;
@@ -661,16 +668,22 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                 let local=images.is_empty() && crate::mcp::matches(&input);
                 // Accepted work survives a browser disconnect.
                 let activity = run.clone();
-                let (ok, out) = tokio::spawn(async move {
+                let owner = app.auth.lock().unwrap().workspace()?;
+                let (ok, out, recordings) = tokio::spawn(async move {
                     let result = run.clone().scope(agent.run(&input, &images)).await;
-                    if run.stop.is_cancelled() {
-                        Ok((false, "Cancelled".to_owned()))
+                    let recordings = match owner {
+                        Some(owner) => crate::album::save_recordings(owner,&run).await?,
+                        None => Vec::new(),
+                    };
+                    let (ok,out) = if run.stop.is_cancelled() {
+                        (false, "Cancelled".to_owned())
                     } else {
-                        result
-                    }
+                        result?
+                    };
+                    Ok::<_,anyhow::Error>((ok,out,recordings))
                 })
                 .await??;
-                Ok(json!({"ok":ok,"output":out,"usage":activity.usage(),"local":local,"timeline":activity.timeline.lock().unwrap().snapshot()}))
+                Ok(json!({"ok":ok,"output":out,"recordings":recordings,"usage":activity.usage(),"local":local,"timeline":activity.timeline.lock().unwrap().snapshot()}))
             }
             _ => anyhow::bail!("unknown action"),
         }

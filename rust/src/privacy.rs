@@ -126,6 +126,59 @@ fn recovery_phrase(text: &str) -> bool {
     false
 }
 
+// Apply only to the outbound copy. A form or a column listing can contain
+// twelve dictionary words separated by markup. Never forward a suspect run,
+// but keep the rest of the tool result available for the next step.
+pub(crate) fn redact_lines(text: &mut String) {
+    const HIDDEN: &str = "[content withheld by local privacy filter]";
+    if !recovery_phrase(text) {
+        return;
+    }
+    let mut safe = String::new();
+    for line in text.split_inclusive('\n') {
+        if recovery_phrase(line) {
+            safe.push_str(HIDDEN);
+            if line.ends_with('\n') {
+                safe.push('\n');
+            }
+        } else {
+            safe.push_str(line);
+        }
+    }
+    // A phrase can span several individually innocuous lines.
+    *text = if recovery_phrase(&safe) {
+        HIDDEN.into()
+    } else {
+        safe
+    };
+}
+
+pub fn prepare_model_request(body: &mut Value, key: Option<&str>) -> Result<()> {
+    if let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) {
+        for item in input {
+            if item["type"] == "function_call_output" {
+                if let Some(Value::String(output)) = item.get_mut("output") {
+                    redact_lines(output);
+                }
+            } else if item["type"] == "function_call"
+                && item["name"] == "bash"
+                && let Some(Value::String(raw)) = item.get_mut("arguments")
+                && recovery_phrase(raw)
+                && let Ok(Value::Object(mut args)) = serde_json::from_str(raw)
+            {
+                for value in args.values_mut() {
+                    if let Value::String(text) = value {
+                        redact_lines(text);
+                    }
+                }
+                *raw = Value::Object(args).to_string();
+            }
+        }
+    }
+    // Fail closed for unresolved matches, user input and configured keys.
+    check(body, key)
+}
+
 pub fn check(body: &Value, key: Option<&str>) -> Result<()> {
     check_values(body, key, false)
 }
@@ -228,6 +281,62 @@ mod tests {
             assert!(check(&body, None).is_ok());
             assert!(check_command(&body).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn phonebook_edit_can_continue_without_exposing_flagged_history() -> Result<()> {
+        let prompt = "write phonebook , frontend, backend with rust\nuse sqlite, rust lang\nfor frontend , use leptos";
+        let form = r#"<label>Phone</label><input type="text" name="phone"><label>Email</label><input type="email" name="email">"#;
+        assert!(!recovery_phrase(prompt));
+        assert!(recovery_phrase(form));
+        let args =
+            json!({"command":format!("cat > form.html <<'EOF'\n{form}\nEOF"),"phase":"edit"});
+        let body = json!({"model":"mock","input":[
+            {"role":"user","content":prompt},
+            {"type":"function_call","call_id":"edit","name":"bash","arguments":args.to_string()},
+            {"type":"function_call_output","call_id":"edit","output":format!("exit status: 0\n{form}\ncompiled successfully")}
+        ]});
+        let (mut api, worker) = crate::tests::scripted_model(vec![crate::tests::reply("OK")])?;
+        api.provider = crate::Provider::Openai;
+        api.complete(body.clone()).await?;
+        let sent = worker.join().unwrap()?;
+        let input = &sent[0]["input"];
+        assert_eq!(input[0]["content"], prompt);
+        let edited: Value = serde_json::from_str(input[1]["arguments"].as_str().unwrap())?;
+        assert_eq!(edited["phase"], "edit");
+        assert!(edited["command"].as_str().unwrap().contains("form.html"));
+        assert!(
+            input[2]["output"]
+                .as_str()
+                .unwrap()
+                .contains("compiled successfully")
+        );
+        assert!(!input[2]["output"].as_str().unwrap().contains(form));
+        assert_eq!(body["input"][1]["arguments"], args.to_string());
+        let evidence = crate::task::evidence(body["input"].as_array().unwrap());
+        assert!(!recovery_phrase(&evidence));
+        assert!(evidence.contains(prompt));
+        Ok(())
+    }
+
+    #[test]
+    fn tool_history_redaction_preserves_direct_input_guards() {
+        for lang in bip39::Language::ALL {
+            let phrase = lang.word_list()[..12].join("\n");
+            let mut body = json!({"input":[{"type":"function_call_output","output":phrase}]});
+            prepare_model_request(&mut body, None).unwrap();
+            assert!(
+                !body["input"][0]["output"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&phrase)
+            );
+            let mut direct = json!({"input":[{"role":"user","content":phrase}]});
+            assert!(prepare_model_request(&mut direct, None).is_err());
+        }
+        let mut sample =
+            json!({"input":[{"type":"function_call_output","output":"example-test-value"}]});
+        assert!(prepare_model_request(&mut sample, Some("example-test-value")).is_err());
     }
 
     #[tokio::test]

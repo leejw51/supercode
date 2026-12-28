@@ -4108,3 +4108,134 @@ body,
     margin-left: auto;
   }
 }
+
+#tokenMeter {
+  --ondevice: var(--mint);
+  --online: #93bbff;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 9px 12px 12px;
+  font: 600 12px/1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.meterSide {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--ondevice);
+}
+.meterSide:nth-child(2) {
+  color: var(--online);
+}
+.meterSide i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+.meterSide b {
+  color: var(--ink);
+}
+#meterPrice {
+  color: var(--online);
+}
+.meterTrack {
+  position: absolute;
+  bottom: 4px;
+  left: 12px;
+  right: 12px;
+  height: 3px;
+  background: var(--online);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.meterTrack i {
+  display: block;
+  height: 100%;
+  transform-origin: left;
+  background: var(--ondevice);
+}
+#meterDetails {
+  max-width: min(500px, 94vw);
+  width: 100%;
+}
+#meterRows > div {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
+}
+#meterRows strong {
+  color: var(--mint);
+}
+#meterRows small {
+  display: block;
+  color: var(--muted);
+  font: 13px/1.7 var(--mono);
+  margin-top: 6px;
+}
+[data-theme='light'] #tokenMeter {
+  --online: #2159a7;
+}
+@media (max-width: 1170px) {
+  header:has(#tokenMeter:not([hidden])) {
+    padding-inline: 12px;
+    gap: 9px;
+  }
+  header:has(#tokenMeter:not([hidden])) #protocol {
+    display: none;
+  }
+  #tokenMeter {
+    font-size: 11px;
+    gap: 9px;
+  }
+}
+@media (max-width: 960px) {
+  header:has(#tokenMeter:not([hidden])) .brand {
+    font-size: 0;
+    gap: 0;
+  }
+  #tokenMeter {
+    font-size: 10px;
+    gap: 7px;
+  }
+  .meterSide i {
+    display: none;
+  }
+}
+@media (max-width: 700px) {
+  #tokenMeter {
+    position: absolute;
+    left: auto;
+    right: 8px;
+    bottom: 2px;
+    padding: 0 0 5px;
+    min-height: 0;
+    font-size: 10px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    gap: 7px;
+  }
+  .meterTrack {
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+  }
+  .meterSide {
+    gap: 3px;
+  }
+  header:has(#tokenMeter:not([hidden])) #tools {
+    margin-bottom: 16px;
+  }
+  header:has(#tokenMeter:not([hidden])) #status {
+    max-width: calc(100vw - 244px);
+  }
+}

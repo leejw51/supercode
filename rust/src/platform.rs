@@ -62,10 +62,15 @@ pub fn bash() -> Command {
 
 // Model-generated scripts have a separate execution path from explicit ! commands.
 pub fn agent_bash(cwd: &str, scratch: &Path) -> io::Result<Command> {
-    scoped_bash(cwd, scratch, None)
+    scoped_bash(cwd, scratch, None, None)
 }
 
-pub(crate) fn scoped_bash(cwd: &str, scratch: &Path, extra: Option<&str>) -> io::Result<Command> {
+pub(crate) fn scoped_bash(
+    cwd: &str,
+    scratch: &Path,
+    extra: Option<&str>,
+    browser: Option<crate::probe::BrowserGrant>,
+) -> io::Result<Command> {
     if let Some(path) = extra {
         crate::access::validate_local(Path::new(path), Path::new(cwd)).map_err(io::Error::other)?;
     }
@@ -108,6 +113,11 @@ pub(crate) fn scoped_bash(cwd: &str, scratch: &Path, extra: Option<&str>) -> io:
         if let Some(path) = extra {
             cmd.arg("-D").arg(format!("EXTRA={path}"));
             profile.push_str(include_str!("extra.sb"));
+        }
+        if let Some(grant) = &browser {
+            cmd.arg("-D")
+                .arg(format!("PLAYWRIGHT={}", grant.path().display()));
+            profile.push_str("\n(allow file-read-data (subpath (param \"PLAYWRIGHT\")))");
         }
         cmd.arg("-p")
             .arg(profile)
@@ -178,6 +188,9 @@ pub(crate) fn scoped_bash(cwd: &str, scratch: &Path, extra: Option<&str>) -> io:
         if let Some(path) = extra {
             cmd.args(["--bind", path, path]);
         }
+        if let Some(grant) = &browser {
+            cmd.arg("--ro-bind").arg(grant.path()).arg(grant.path());
+        }
         cmd.arg("--chdir")
             .arg(&root)
             .args(["--", "/bin/bash", "--noprofile", "--norc"])
@@ -189,6 +202,9 @@ pub(crate) fn scoped_bash(cwd: &str, scratch: &Path, extra: Option<&str>) -> io:
     };
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let mut cmd = unsupported_sandbox(scratch)?;
+    if let Some(grant) = browser {
+        cmd.env("PLAYWRIGHT_BROWSERS_PATH", grant.path());
+    }
     cmd.env(
         "GIT_CEILING_DIRECTORIES",
         Path::new(cwd).parent().unwrap_or(Path::new(cwd)),

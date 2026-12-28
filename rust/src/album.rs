@@ -70,6 +70,18 @@ fn index_book(tx: &Connection, id: &str, mut file: fs::File) -> Result<()> {
     }
     Ok(())
 }
+pub async fn save_recordings(owner: Workspace, run: &crate::activity::Run) -> Result<Vec<Value>> {
+    let files = std::mem::take(&mut *run.recordings.lock().unwrap());
+    let mut videos = Vec::new();
+    for (name, file) in files {
+        let body = Body::from_stream(tokio_util::io::ReaderStream::new(
+            tokio::fs::File::from_std(file),
+        ));
+        videos.push(upload(owner.clone(), name, "#demo".into(), body).await?);
+    }
+    Ok(videos)
+}
+
 pub async fn upload(owner: Workspace, name: String, tags: String, mut body: Body) -> Result<Value> {
     ensure!(
         !name.is_empty()

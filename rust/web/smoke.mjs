@@ -48,6 +48,7 @@ for (const action of [
   'ssh-assist',
   'folders',
   'rename-session',
+  'session-usage',
   'session-manager',
   'archive-session',
   'restore-session',
@@ -96,7 +97,13 @@ assert.equal(settings.advisor.enabled, true)
 assert.equal(settings.askExternal, true)
 for (const enabled of [false, true]) {
   const advisor = { enabled, provider: 'openai', model: 'sample-model' }
-  await post('configure', { provider: 'ollama', model: 'sample-model', advisor, askExternal: enabled, askBash: !enabled })
+  await post('configure', {
+    provider: 'ollama',
+    model: 'sample-model',
+    advisor,
+    askExternal: enabled,
+    askBash: !enabled,
+  })
   assert.equal((await post('settings')).askBash, !enabled)
   assert.equal((await post('settings')).askExternal, enabled)
   assert.deepEqual((await post('settings')).advisor, advisor)
@@ -174,6 +181,7 @@ const first = initial.active
 const current = { provider: initial.provider, id: first }
 await post('archive-session', { ...current, provider: 'wrong' }, 400)
 const replacement = await post('archive-session', current)
+await post('session-usage', { session: first, provider: initial.provider }, 400)
 assert.notEqual(replacement.active, first)
 assert.equal(replacement.sessions.length, 1)
 assert.equal((await post('session-manager')).archives[0].id, first)
@@ -338,6 +346,79 @@ assert.deepEqual(
 )
 await fileRequest('/album/' + video, null, 'bytes=15000000-', 416)
 await fileRequest('/album/' + video, null, null, 401, '')
+if (process.env.SUPERCODE_TEST_MP4 === '1') {
+  const { createServer } = await import('node:http')
+  const page = createServer((q, r) => {
+    r.setHeader('Content-Type', 'text/html')
+    r.end(
+      `<style>body{background:#0a121d;color:#ddf6ff;font:36px system-ui;display:grid;place-content:center;gap:32px}small{font:20px monospace;color:#56efc4;letter-spacing:3px}main{font-weight:700;width:650px}button{background:#56efc4;border:none;border-radius:14px;padding:20px;font:bold 24px system-ui}</style><small>SUPERCODE  /  BROWSER TEST</small><main>Ready to run</main><button onclick="document.querySelector('main').textContent='Done · 3 checks passed';this.textContent='✓ Verified'">Run checks</button>`,
+    )
+  })
+  await new Promise((resolve) => page.listen(0, '127.0.0.1', resolve))
+  try {
+    const spec = {
+      url: 'http://127.0.0.1:' + page.address().port,
+      video: true,
+      browserCache: true,
+      trace: true,
+      steps: [
+        { action: 'expect', selector: 'main', value: 'Ready to run' },
+        { action: 'click', selector: 'button' },
+        { action: 'expect', selector: 'main', value: 'Done' },
+        { action: 'expect', selector: 'button', value: 'Verified' },
+      ],
+    }
+    const target = { session: first, provider: initial.provider }
+    const job = post('run', { ...target, input: '/ui-probe ' + JSON.stringify(spec) })
+    for (let attempt = 0; attempt < 80; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      const { approval } = await post('progress', target)
+      if (!approval) continue
+      assert.match(approval.command, /MP4/)
+      await post('approve-bash', { ...target, approval: approval.id, allow: true })
+      break
+    }
+    const result = await job
+    assert(result.ok, result.output)
+    assert.equal(result.recordings.length, 1)
+    const path = '/album/' + result.recordings[0].id
+    await fileRequest(path, null, null, 401, '')
+    assert.equal((await fileRequest(path, null, 'bytes=4-7', 206)).toString(), 'ftyp')
+    const mp4 = await fileRequest(path)
+    assert(mp4.indexOf('moov') > 0 && mp4.indexOf('moov') < mp4.indexOf('mdat'))
+    const { webkit } = await import('playwright')
+    const browser = await webkit.launch()
+    try {
+      const context = await browser.newContext({ ignoreHTTPSErrors: true })
+      const split = cookie.indexOf('=')
+      await context.addCookies([
+        { name: cookie.slice(0, split), value: cookie.slice(split + 1), url: origin, secure: true },
+      ])
+      const tab = await context.newPage()
+      await tab.goto(origin + '/manifest.webmanifest')
+      await tab.setContent('<video muted playsinline src="' + path + '"></video>')
+      await tab.waitForFunction(() => document.querySelector('video').readyState >= 2, null, {
+        timeout: 6000,
+      })
+      await tab.evaluate(() => document.querySelector('video').play())
+      await tab.waitForFunction(() => document.querySelector('video').currentTime > 0.3, null, {
+        timeout: 6000,
+      })
+      console.log('WebKit authenticated MP4 playback passed')
+    } finally {
+      await browser.close()
+    }
+    if (process.env.SUPERCODE_TEST_MP4_OUTPUT) {
+      const { writeFileSync } = await import('node:fs')
+      writeFileSync(process.env.SUPERCODE_TEST_MP4_OUTPUT, mp4, { flag: 'wx' })
+    }
+    console.log(
+      'Approved Playwright MP4, authenticated download, seeking and anonymous denial passed',
+    )
+  } finally {
+    page.close()
+  }
+}
 await post('album-tag', { id: video, tags: '#favorite' })
 assert.equal((await post('album', { q: '#favorite sample' })).rows[0].id, video)
 assert.equal(readFileSync(folder + 'files/' + book).length > 1048576, true)

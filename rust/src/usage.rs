@@ -19,6 +19,10 @@ fn rates(name: &str, input: u64) -> Option<(f64, f64, f64)> {
         })
         .unwrap_or(name);
     let (i, c, o) = match model {
+        "gpt-6.3-astra" => (8., 0.4, 40.),
+        "gpt-6.2-sol" => (2., 0.10, 10.),
+        "gpt-6.1-terra" => (1., 0.05, 5.),
+        "gpt-6-luna" => (0.10, 0.01, 0.50),
         "gpt-5.4-mini" => (0.75, 0.075, 4.50),
         "gpt-5.4-nano" => (0.20, 0.02, 1.25),
         "gpt-5.4" => (2.50, 0.25, 15.0),
@@ -29,7 +33,8 @@ fn rates(name: &str, input: u64) -> Option<(f64, f64, f64)> {
         _ => return None,
     };
     Some(
-        if matches!(model, "gpt-5.4" | "gpt-5.5") && input > 272000 {
+        if (model.starts_with("gpt-6") || matches!(model, "gpt-5.4" | "gpt-5.5")) && input > 272000
+        {
             (i * 2., c * 2., o * 1.5)
         } else {
             (i, c, o)
@@ -205,6 +210,7 @@ impl Totals {
             "input":if t.calls==0{Some(0)}else{t.input},
             "output":if t.calls==0{Some(0)}else{t.output},
             "partial":t.partial_tokens,"partialCost":t.partial_cost,
+            "usd":(!t.partial_cost && t.calls > 0).then_some(t.usd),
             "cost":(!t.partial_cost || t.usd>0.).then(||currencies(t.usd))
         })
     }
@@ -282,17 +288,25 @@ impl Totals {
 
 // The last call in each usage row is a delta. The rest of the row is a
 // cumulative task snapshot and must not be added to other snapshots.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Split {
     local: Totals,
     cloud: Totals,
     unknown: Totals,
 }
 impl Split {
-    pub fn add(&mut self, db: &rusqlite::Connection, ids: &[i64], cwd: &str) -> Result<()> {
+    pub fn accumulate(&mut self, c: Counts) {
+        match c.local {
+            Some(true) => &mut self.local,
+            Some(false) => &mut self.cloud,
+            None => &mut self.unknown,
+        }
+        .accumulate(c);
+    }
+    pub fn add(&mut self, db: &rusqlite::Connection, ids: &[i64], cwd: Option<&str>) -> Result<()> {
         let mut query = db.prepare(
             "SELECT json_extract(detail,'$.last') FROM agent_progress
-            WHERE session=?1 AND cwd=?2 AND kind='usage'",
+            WHERE session=?1 AND (?2 IS NULL OR cwd=?2) AND kind='usage'",
         )?;
         for id in ids {
             for item in query.query_map(rusqlite::params![id, cwd], |r| {
@@ -300,12 +314,7 @@ impl Split {
             })? {
                 let Some(raw) = item? else { continue };
                 let c: Counts = serde_json::from_str(&raw)?;
-                let bucket = match c.local {
-                    Some(true) => &mut self.local,
-                    Some(false) => &mut self.cloud,
-                    None => &mut self.unknown,
-                };
-                bucket.accumulate(c);
+                self.accumulate(c);
             }
         }
         Ok(())
@@ -349,8 +358,8 @@ fn split_counts_each_delta_once_and_keeps_unclassified_history() -> Result<()> {
         )?;
     }
     let mut split = Split::default();
-    split.add(&db, &[1], "app")?;
-    split.add(&db, &[1], "other")?;
+    split.add(&db, &[1], Some("app"))?;
+    split.add(&db, &[1], Some("other"))?;
     let v = split.view(Value::Null);
     assert_eq!(v["local"]["tokens"], 26);
     assert_eq!(v["local"]["calls"], 2);
@@ -360,6 +369,28 @@ fn split_counts_each_delta_once_and_keeps_unclassified_history() -> Result<()> {
     assert!(v["cloud"]["cost"].as_str().unwrap().contains("HKD"));
     assert_eq!(v["unknown"]["tokens"], 13);
     Ok(())
+}
+
+pub fn session(provider: crate::Provider, id: i64) -> Result<Value> {
+    let db = rusqlite::Connection::open_with_flags(
+        crate::directory(provider)?.join("history.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut split = Split::default();
+    split.add(&db, &[id], None)?;
+    Ok(split.view(Value::Null))
+}
+
+#[test]
+fn cloud_meter_omits_unknown_prices_and_prices_cached_sol() {
+    let data = serde_json::json!({"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":400},"output_tokens":100}});
+    let mut totals = Totals::default();
+    totals.accumulate(Counts::read(&data, Some("gpt-6.2-sol"), None));
+    assert!((totals.view()["usd"].as_f64().unwrap() - 0.00224).abs() < 1e-10);
+    assert_eq!(rates("gpt-6.2-sol", 272001), Some((4., 0.20, 15.)));
+    totals.accumulate(Counts::read(&data, Some("other"), None));
+    assert!(totals.view()["usd"].is_null());
+    assert_eq!(totals.view()["tokens"], 2200);
 }
 
 pub fn project(
@@ -383,7 +414,7 @@ pub fn project(
         if selected == provider && ids.contains(&id) {
             task = dashboard(&db, id, &base)?;
         }
-        split.add(&db, &ids, &base)?;
+        split.add(&db, &ids, Some(&base))?;
     }
     Ok(split.view(task))
 }

@@ -60,6 +60,13 @@ async function test() {
     assert.equal(await page.isVisible('#logout'), false)
     await page.waitForSelector('#sessions .chosen')
     assert.equal(await page.isVisible('#taskProgress'), false)
+    await page.waitForSelector('#tokenMeter')
+    assert.equal(await page.textContent('#meterCloudCount'), '0')
+    assert.equal(await page.isVisible('#meterPrice'), false)
+    const tally = {
+      local: { tokens: 2100, input: 2000, output: 100, calls: 2 },
+      cloud: { tokens: 920, input: 900, output: 20, calls: 1, usd: 0.002, cost: 'USD 0.002000' },
+    }
     const code = [
       'pub fn quicksort(values: &mut [i32]) {',
       '    if values.len() < 2 { return; }',
@@ -91,6 +98,7 @@ async function test() {
     let run, draft
     await page.route('**/api', (route) => {
       const req = route.request().postDataJSON()
+      if (req.action === 'session-usage') return route.fulfill({ json: tally })
       if (req.action === 'run') {
         run = route
         return
@@ -132,6 +140,18 @@ async function test() {
     assert.equal(await page.locator('.liveCaret canvas').count(), 0)
     await page.waitForSelector('.liveTrail', { state: 'hidden', timeout: 3000 })
     assert.equal(await page.locator('.liveCaret').count(), 1)
+    await page.waitForSelector('#meterCloudCount:text("920")')
+    assert.match(await page.textContent('#meterPrice'), /0\.002/)
+    await page.click('#tokenMeter')
+    assert.match(await page.textContent('#meterRows'), /In 900.*Out 20/)
+    await page.click('#meterClose')
+    tally.cloud = { tokens: 1500, input: 1350, output: 150, calls: 2, usd: null, partialCost: true }
+    await page.waitForSelector('#meterPrice', { state: 'hidden' })
+    await page.waitForFunction(
+      () => document.querySelector('#meterCloudCount').textContent.replace(/\D/g, '') === '1500',
+    )
+    assert.equal(await page.isVisible('#tokenMeter'), true)
+    console.log('PASS animated usage and token-only fallback')
     draft = null
     timeline.steps.at(-1).state = 'done'
     timeline.steps.push({ kind: 'test', id: 4, files: [] })

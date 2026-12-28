@@ -9,8 +9,8 @@ mod album;
 mod audit;
 mod auth;
 mod checkpoint;
-mod code_preview;
 mod cli;
+mod code_preview;
 mod hooks;
 mod images;
 mod journal;
@@ -125,7 +125,7 @@ impl Api {
         if let Some(instructions) = body["instructions"].as_str() {
             body["instructions"] = json!(format!("{}\n{instructions}", privacy::RULE));
         }
-        privacy::check(&body, self.key.as_deref())?;
+        privacy::prepare_model_request(&mut body, self.key.as_deref())?;
         let native = self.provider == Provider::Ollama && self.model.starts_with("qwen3:");
         let mut req = if native {
             body = ollama::request(&body)?;
@@ -434,7 +434,11 @@ async fn run(mode: Mode, choice: Option<Provider>) -> Result<()> {
             && let Some(command) = harness::direct(&input)
         {
             let result = if term.interactive {
-                terminal::working(async { harness::run(&mut session, &input, command) }).await
+                terminal::working(async {
+                    let grant = probe::approve(command).await?;
+                    harness::run_approved(&mut session, &input, command, grant)
+                })
+                .await
             } else {
                 harness::run(&mut session, &input, command)
             };

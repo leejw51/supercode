@@ -1,6 +1,6 @@
 // Master planning, workers and advisors consume the same request allowance.
 use super::open;
-use crate::usage::{Counts, Totals};
+use crate::usage::{Counts, Split, Totals};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -17,6 +17,14 @@ pub(super) struct Budget {
     tokens: Option<u64>,
     usd: Option<f64>,
     gate: Arc<Mutex<()>>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Ledger {
+    #[serde(flatten)]
+    all: Totals,
+    #[serde(default)]
+    sources: Split,
 }
 
 impl Budget {
@@ -50,10 +58,10 @@ impl Budget {
             "Master request limit reached"
         );
         if let Some(limit) = self.tokens {
-            totals.check_tokens(limit)?;
+            totals.all.check_tokens(limit)?;
         }
         if let Some(limit) = self.usd {
-            totals.check_budget(limit, model)?;
+            totals.all.check_budget(limit, model)?;
         }
         tx.execute(
             "INSERT INTO batch_usage(batch,attempts) VALUES(?1,1)
@@ -68,7 +76,8 @@ impl Budget {
         let mut db = open(&self.file)?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (_, mut totals) = load(&tx, &self.group)?;
-        totals.accumulate(counts);
+        totals.all.accumulate(counts);
+        totals.sources.accumulate(counts);
         tx.execute(
             "INSERT INTO batch_usage(batch,totals) VALUES(?1,?2)
             ON CONFLICT(batch) DO UPDATE SET totals=excluded.totals",
@@ -79,7 +88,7 @@ impl Budget {
     }
 }
 
-fn load(db: &Connection, group: &str) -> Result<(u64, Totals)> {
+fn load(db: &Connection, group: &str) -> Result<(u64, Ledger)> {
     let row: Option<(i64, Option<String>)> = db
         .query_row(
             "SELECT attempts,totals FROM batch_usage WHERE batch=?",
@@ -98,7 +107,9 @@ fn load(db: &Connection, group: &str) -> Result<(u64, Totals)> {
 
 pub(super) fn view(db: &Connection, group: &str) -> Result<Value> {
     let (attempts, totals) = load(db, group)?;
-    Ok(json!({"attempts":attempts,"reported":totals.view()}))
+    Ok(
+        json!({"attempts":attempts,"reported":totals.all.view(),"sources":totals.sources.view(Value::Null)}),
+    )
 }
 
 // With metered thresholds only one billable estimate is outstanding at a time.
@@ -165,6 +176,7 @@ mod tests {
         let snap = view(&db, "one")?;
         assert_eq!(snap["attempts"], 3);
         assert_eq!(snap["reported"]["tokens"], 36);
+        assert_eq!(snap["sources"]["local"]["tokens"], 36);
         assert_eq!(view(&db, "two")?["attempts"], 0);
         let restarted = Budget {
             file,

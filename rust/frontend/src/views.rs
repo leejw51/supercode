@@ -12,6 +12,19 @@ fn Header() -> impl IntoView {
             <span class="pill" id="status">
                 "Private workspace"
             </span>
+            <button id="tokenMeter" hidden=true aria-haspopup="dialog">
+                <span class="meterSide"><i></i><span id="meterLocal"></span><b id="meterLocalCount"></b></span>
+                <span class="meterSide"><i></i><span id="meterCloud"></span><b id="meterCloudCount"></b></span>
+                <strong id="meterPrice" hidden=true></strong>
+                <span class="meterTrack" aria-hidden="true"><i></i></span>
+            </button>
+            <dialog id="meterDetails" class="sheet" aria-labelledby="meterHeading">
+                <div class="sessionHeadingRow">
+                    <h2 id="meterHeading"></h2>
+                    <button id="meterClose" aria-label="Close">"×"</button>
+                </div>
+                <div id="meterRows"></div>
+            </dialog>
             <span id="protocol">
             </span>
             <div id="tools">

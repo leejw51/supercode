@@ -10,6 +10,7 @@ pub struct Activity {
     pub timeline: Mutex<crate::code_preview::Timeline>,
     pub source: Mutex<Option<serde_json::Value>>,
     usage: Mutex<Vec<String>>,
+    pub recordings: Mutex<Vec<(String, std::fs::File)>>,
     pub inbox: Mutex<Option<crate::journal::Inbox>>,
     pub questions: Option<crate::questions::Queue>,
     foreground: bool,
@@ -41,6 +42,7 @@ impl Activity {
             source: Mutex::default(),
             timeline: Mutex::default(),
             usage: Mutex::default(),
+            recordings: Mutex::default(),
             inbox: Mutex::default(),
             foreground,
         });

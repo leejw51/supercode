@@ -15,6 +15,179 @@ let notes = {},
   currentWallet,
   refreshId = 0,
   poll
+// The session ledger is cumulative. Animate absolute readings, never add poll snapshots.
+let meterKey,
+  meterData,
+  meterFrame,
+  meterRequest = 0,
+  meterShell = false
+let meterValues = [0, 0, 0]
+function clearMeter() {
+  meterRequest++
+  cancelAnimationFrame(meterFrame)
+  meterKey = meterData = null
+  meterValues = [0, 0, 0]
+  $('tokenMeter').hidden = true
+  $('meterRows').replaceChildren()
+  $('meterDetails').close()
+}
+function meterDetails(data) {
+  const ko = document.documentElement.lang === 'ko'
+  $('meterHeading').textContent = meterShell
+    ? ko
+      ? '최근 배치 사용량'
+      : 'Latest batch usage'
+    : ko
+      ? '세션 누적 사용량'
+      : 'Session totals'
+  const rows = $('meterRows')
+  rows.replaceChildren()
+  for (const [key, name] of [
+    ['local', ko ? '로컬' : 'Local'],
+    ['cloud', ko ? '클라우드' : 'Cloud'],
+    ['unknown', ko ? '미분류' : 'Unclassified'],
+  ]) {
+    const info = data[key]
+    if (!info || (key === 'unknown' && !info.calls)) continue
+    const row = document.createElement('div')
+    const num = (n) => (n == null ? '—' : n.toLocaleString())
+    const title = document.createElement('strong')
+    title.textContent =
+      name + '   ' + num(info.tokens) + (info.partial ? '+' : '') + (ko ? ' 토큰' : ' tokens')
+    const sub = document.createElement('small')
+    sub.textContent =
+      (ko ? '입력 ' : 'In ') +
+      num(info.input) +
+      (ko ? '  ·  출력 ' : '  ·  Out ') +
+      num(info.output) +
+      '  ·  ' +
+      num(info.calls) +
+      (ko ? '회 호출' : ' calls')
+    row.append(title, sub)
+    if (key === 'cloud' && info.usd != null && info.cost) {
+      const est = document.createElement('small')
+      est.textContent = (ko ? '추정 금액 · ' : 'Estimated · ') + info.cost
+      row.append(est)
+    }
+    rows.append(row)
+  }
+}
+$('meterClose').onclick = () => $('meterDetails').close()
+$('tokenMeter').onclick = () => {
+  if (!meterData) return
+  meterDetails(meterData)
+  $('meterDetails').showModal()
+  window.slideIn($('meterDetails'))
+}
+function renderMeter(data, key) {
+  if (!data?.local || !data.cloud || !activeSession) return
+  const ko = document.documentElement.lang === 'ko'
+  if (
+    key === meterKey &&
+    JSON.stringify(data) === JSON.stringify(meterData) &&
+    $('meterLocal').textContent === (ko ? '로컬' : 'Local')
+  )
+    return
+  const meter = $('tokenMeter')
+  const price = data.cloud.usd
+  const target = [data.local.tokens, data.cloud.tokens, price ?? 0]
+  const from = meterValues
+  const moving = key === meterKey && !matchMedia('(prefers-reduced-motion: reduce)').matches
+  const previous = meterData
+  meterKey = key
+  meterData = data
+  meter.hidden = false
+  $('meterLocal').textContent = ko ? '로컬' : 'Local'
+  $('meterCloud').textContent = ko ? '클라우드' : 'Cloud'
+  $('meterPrice').hidden = price == null
+  meter.title =
+    (meterShell ? (ko ? '최근 배치' : 'Latest batch') : ko ? '현재 세션' : 'Current session') +
+    (ko ? ' · 누적 토큰' : ' · Total tokens')
+  meter.setAttribute(
+    'aria-label',
+    meter.title +
+      ' · ' +
+      $('meterLocal').textContent +
+      ' ' +
+      target[0] +
+      ' · ' +
+      $('meterCloud').textContent +
+      ' ' +
+      target[1] +
+      (price == null ? '' : ' · ≈ $' + price.toFixed(5)),
+  )
+  if ($('meterDetails').open) meterDetails(data)
+  const start = performance.now()
+  const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+  const nodes = [$('meterLocalCount'), $('meterCloudCount')]
+  const stats = [data.local, data.cloud]
+  const track = meter.querySelector('.meterTrack')
+  track.hidden = !(target[0] + target[1]) || stats.some((s) => s.partial)
+  if (moving)
+    nodes.forEach((node, i) => {
+      if (target[i] === from[i]) return
+      node.parentElement.animate(
+        [
+          { transform: 'translateY(0)' },
+          { transform: 'translateY(-2px)', filter: 'brightness(1.6)', offset: 0.34 },
+          { transform: 'translateY(.7px)', offset: 0.65 },
+          { transform: 'translateY(0)' },
+        ],
+        { duration: 690, easing: 'ease-in-out' },
+      )
+    })
+  function draw(now) {
+    const t = moving ? Math.min(1, Math.max(0, (now - start) / 700)) : 1
+    const ease =
+      t === 1 || t === 0 ? t : t < 0.5 ? 2 ** (20 * t - 10) / 2 : 1 - 2 ** (10 - 20 * t) / 2
+    meterValues = target.map((n, i) =>
+      i === 2 && previous?.cloud.usd == null ? n : from[i] + (n - from[i]) * ease,
+    )
+    nodes.forEach((node, i) => {
+      const n = Math.round(meterValues[i])
+      node.textContent =
+        !n && stats[i].partial
+          ? '—'
+          : (n < 10000 ? n.toLocaleString() : compact.format(n)) + (stats[i].partial ? '+' : '')
+    })
+    if (price != null)
+      $('meterPrice').textContent = '≈$' + meterValues[2].toFixed(price < 0.01 ? 5 : 3)
+    const [local, cloud] = meterValues
+    const share = local / (local + cloud || 1)
+    const spring =
+      t < 1
+        ? Math.sin(t * 4 * Math.PI) *
+          Math.exp(-5 * t) *
+          (share - from[0] / (from[0] + from[1] || 1)) *
+          0.16
+        : 0
+    track.firstElementChild.style.transform =
+      'scaleX(' + Math.max(0, Math.min(1, share + spring)) + ')'
+    if (t < 1) meterFrame = requestAnimationFrame(draw)
+  }
+  cancelAnimationFrame(meterFrame)
+  draw(start)
+}
+async function updateMeter() {
+  if (meterShell || !activeSession) return
+  const ticket = ++meterRequest
+  const key = activeProvider + '/' + activeSession
+  if (meterKey !== key) $('tokenMeter').hidden = true
+  try {
+    const data = await api('session-usage', { session: activeSession, provider: activeProvider })
+    if (ticket === meterRequest) renderMeter(data, key)
+  } catch {
+    if (ticket === meterRequest) clearMeter()
+  }
+}
+window.shellMeter = (usage, batch) => {
+  if (!meterShell) return
+  if (!usage?.sources) {
+    if (meterKey) clearMeter()
+    return
+  }
+  renderMeter(usage.sources, 'shell/' + batch)
+}
 window.showAgentChoice = (host, question, submit) => {
   if (!question) {
     host.hidden = true
@@ -62,8 +235,13 @@ function showProgress(session) {
   const provider = activeProvider
   const current = () =>
     version === progressVersion && session === activeSession && $('send').disabled
+  let lastMeter = 0
   const update = async () => {
     if (!current()) return
+    if (performance.now() - lastMeter > 1800) {
+      lastMeter = performance.now()
+      updateMeter()
+    }
     let delay = 550
     try {
       const status = await api('progress', { session, provider })
@@ -102,6 +280,11 @@ function showProgress(session) {
         if (approval) {
           $('approvalTitle').textContent =
             (approval.worker ? 'Worker ' + approval.worker + ' · ' : '') + 'Run this Bash command?'
+          if (approval.command.startsWith('Allow one Playwright run?'))
+            $('approvalTitle').textContent =
+              document.documentElement.lang === 'ko'
+                ? '이번 한 번만 Playwright 실행을 허용할까요?'
+                : 'Allow Playwright once?'
           $('approvalCommand').textContent = approval.command
           const decide = async (allow) => {
             if (!current()) return
@@ -218,6 +401,8 @@ async function locked() {
   window.stopCode()
   clearTimeout(poll)
   refreshId++
+  meterShell = false
+  clearMeter()
   activeSession = null
   currentWallet = null
   $('secret').value = ''
@@ -242,6 +427,31 @@ async function locked() {
   $('intro').textContent = setup
     ? 'Register your signing keys for this server.'
     : 'Sign a one-time challenge on this device.'
+}
+function recordingLink(container, path) {
+  const ko = document.documentElement.lang === 'ko'
+  const link = document.createElement('a')
+  link.href = path
+  link.target = '_blank'
+  link.rel = 'noopener noreferrer'
+  link.textContent = ko ? '▶ MP4 재생' : '▶ Watch MP4'
+  link.style.color = 'inherit'
+  container.append(link)
+  if ($('logout').hidden || !navigator.clipboard) return
+  const copy = document.createElement('button')
+  const label = ko ? '링크 복사' : 'Copy link'
+  copy.textContent = label
+  copy.title = ko ? '동일 계정 로그인 필요' : 'Requires sign-in as the same owner'
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(link.href)
+      copy.textContent = ko ? '복사됨 ✓' : 'Copied ✓'
+      setTimeout(() => (copy.textContent = label), 1800)
+    } catch (e) {
+      warn(e)
+    }
+  }
+  container.append(copy)
 }
 function row(kind, body, images = []) {
   const el = document.createElement('article'),
@@ -286,6 +496,7 @@ async function refresh(session = activeSession) {
     window.stopCode()
   }
   if (changed && !$('dashboard').hidden) watchUsage()
+  updateMeter()
   renderSessions(data)
   renderTeam(data)
   if (data.busy || data.sessions.some((item) => item.busy))
@@ -492,6 +703,15 @@ $('send').onclick = async () => {
     if (session === activeSession && !result.switched)
       window.showSteps($('log'), result.timeline, true)
     if (result.switched || result.local) row('agent', result.output)
+    if (session === activeSession && !result.switched) {
+      for (const video of result.recordings || []) {
+        const controls = document.createElement('div')
+        controls.className = 'row'
+        recordingLink(controls, 'album/' + video.id)
+        $('log').append(controls)
+        $('log').scrollTop = $('log').scrollHeight
+      }
+    }
     if (result.ok) window.celebrate($('send'))
     else if (result.output === 'Cancelled') row('agent', 'Cancelled')
     else warn(Error('Command failed. See Bash output.'))
@@ -507,6 +727,7 @@ $('send').onclick = async () => {
   } finally {
     pendingRuns.delete(session)
     if (activeSession === session) {
+      updateMeter()
       window.stopCode()
       $('bashApproval').hidden = true
       $('workerControls').replaceChildren()
@@ -530,6 +751,11 @@ $('input').onkeydown = (e) => {
 }
 function tab(active, save = true) {
   window.stopDust?.()
+  if (meterShell !== (active === 'vibeShell')) {
+    meterShell = active === 'vibeShell'
+    clearMeter()
+    if (!meterShell) updateMeter()
+  }
   const ssh = active === 'shell' || active === 'vibeShell'
   if (save && (ssh || !$('ssh').hidden)) window.saveSSHView(ssh, active === 'vibeShell')
   if (active !== 'vibeShell') window.hideVibe?.()
@@ -1096,6 +1322,12 @@ async function gallery(more = false) {
         media.playsInline = true
         media.src = url
         view.append(media)
+        if (item.mime === 'video/mp4') {
+          const controls = document.createElement('div')
+          controls.className = 'row'
+          recordingLink(controls, url)
+          view.append(controls)
+        }
       } else if (item.mime === 'text/plain') {
         const preview = document.createElement('pre')
         view.append(preview)

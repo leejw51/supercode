@@ -92,7 +92,7 @@ pub(crate) fn evidence(rows: &[Value]) -> String {
     let mut lines = Vec::new();
     let mut size = 0;
     for row in rows.iter().rev() {
-        let line = if row["role"] == "user" {
+        let mut line = if row["role"] == "user" {
             format!("User: {}", text(row))
         } else if row["type"] == "function_call" {
             format!(
@@ -111,6 +111,12 @@ pub(crate) fn evidence(rows: &[Value]) -> String {
         } else {
             continue;
         };
+        if matches!(
+            row["type"].as_str(),
+            Some("function_call" | "function_call_output")
+        ) {
+            crate::privacy::redact_lines(&mut line);
+        }
         let line = if line.len() > 4096 {
             format!(
                 "{} … {}",

@@ -41,7 +41,7 @@ for long projects. Do not store credentials. Check results before claiming compl
     } else {
         r##"For temporary development services you can use a Bash tool command of the exact form
 /service-test {"start":"exec ...","ready":"...","check":"..."}. Run the server in the foreground.
-For a project with Playwright and Chromium installed use /ui-probe {"url":"http://127.0.0.1:PORT","steps":[{"action":"click","selector":"button"},{"action":"expect","selector":"main","value":"expected visible text"}]}. For frames add frame to a step. Use role and name instead of selector to test accessibility. Form actions include select, check, value and visible. For a confirm dialog add dialog: {type:"confirm",message:"...",accept:true} to the click step. Set trace:true for per-step timing. Optional start and ready scripts manage its server. Keep all work inside the project.
+For a project with Playwright and Chromium installed use /ui-probe {"url":"http://127.0.0.1:PORT","steps":[{"action":"click","selector":"button"},{"action":"expect","selector":"main","value":"expected visible text"}]}. For frames add frame to a step. Use role and name instead of selector to test accessibility. Form actions include select, check, value and visible. For a confirm dialog add dialog: {type:"confirm",message:"...",accept:true} to the click step. Set trace:true for per-step timing. When the user wants a demo or PR walkthrough, set video:true to record an MP4 (requires FFmpeg with libx264) in the workspace. Set browserCache:true for one-time read-only access to installed Playwright browsers if needed. These options require interactive approval. Use isolated test data, report the recording filename and test results, and leave PR merge decisions to the user. Never publish recordings without permission. Optional start and ready scripts manage its server. Keep all work inside the project.
 For screenshots, inspect the visible symptom and relevant code, reproduce it, and verify the fix.
 To see a browser screenshot, use Playwright or existing tools in Bash. Write one PNG (max 8 MiB)
 to "$SUPERCODE_SCREENSHOT" (Node: process.env.SUPERCODE_SCREENSHOT) before Bash exits.
@@ -179,13 +179,28 @@ pub fn direct(input: &str) -> Option<&str> {
 }
 
 pub fn run(session: &mut Session, input: &str, command: &str) -> Result<(ExitStatus, String)> {
+    anyhow::ensure!(
+        !crate::probe::needs_approval(command),
+        "Interactive browser approval required"
+    );
+    run_approved(session, input, command, None)
+}
+
+pub fn run_approved(
+    session: &mut Session,
+    input: &str,
+    command: &str,
+    browser: Option<crate::probe::BrowserGrant>,
+) -> Result<(ExitStatus, String)> {
     let (status, text) = if input.trim() == "/ui-test" || crate::probe::matches(input) {
         crate::activity::show("🌐 Running project browser tests");
-        agent_execute(
+        execute_granted(
             command,
             &session.library.cwd,
             &tempfile::tempdir()?,
             Some(std::time::Duration::from_secs(300)),
+            None,
+            browser,
         )?
     } else {
         bash(command, &session.library.cwd)?
@@ -227,18 +242,43 @@ pub(crate) fn scoped_execute(
     timeout: Option<std::time::Duration>,
     extra: Option<&str>,
 ) -> Result<(ExitStatus, String)> {
+    execute_granted(command, cwd, scratch, timeout, extra, None)
+}
+
+pub(crate) fn execute_granted(
+    command: &str,
+    cwd: &str,
+    scratch: &tempfile::TempDir,
+    timeout: Option<std::time::Duration>,
+    extra: Option<&str>,
+    browser: Option<crate::probe::BrowserGrant>,
+) -> Result<(ExitStatus, String)> {
     crate::safety::check(command)?;
     let prepared = crate::probe::matches(command)
         .then(|| crate::probe::script(command))
         .transpose()?;
+    let recording = crate::probe::recording(command)
+        .then(|| tempfile::NamedTempFile::new_in(scratch.path()))
+        .transpose()?;
     let command = prepared.as_deref().unwrap_or(command);
-    let mut bash = crate::platform::scoped_bash(cwd, scratch.path(), extra)?;
+    let mut bash = crate::platform::scoped_bash(cwd, scratch.path(), extra, browser)?;
     bash.args(["-o", "pipefail"]);
     bash.env(
         "SUPERCODE_SCREENSHOT",
         scratch.path().join("screenshot.png"),
     );
-    run_shell(bash, command, cwd, timeout, Some(scratch.path()))
+    bash.env_remove("SUPERCODE_VIDEO");
+    if let Some(file) = &recording {
+        bash.env("SUPERCODE_VIDEO", file.path());
+    }
+    let (status, mut log) = run_shell(bash, command, cwd, timeout, Some(scratch.path()))?;
+    if let Some(file) = recording
+        && status.success()
+    {
+        let name = crate::probe::save_video(file.into_file(), std::path::Path::new(cwd))?;
+        log.push_str(&format!("\nBrowser recording: {name}"));
+    }
+    Ok((status, log))
 }
 
 fn run_shell(

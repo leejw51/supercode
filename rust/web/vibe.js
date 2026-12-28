@@ -1373,10 +1373,11 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         }
         $('vibeStatus').textContent = korean() ? '기록을 지웠습니다' : 'History cleared'
       }
+      window.shellMeter?.(data.usage,data.batch)
       const usage = $('vibeUsage')
       const tally = data.usage?.reported
       const attempts = data.usage?.attempts || 0
-      usage.hidden = !attempts
+      usage.hidden = !attempts || !!data.usage?.sources
       if (attempts && tally) {
         const pending = tally.calls < attempts
         const tokens = tally.tokens.toLocaleString() + (pending || tally.partial ? '+' : '')

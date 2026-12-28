@@ -158,12 +158,14 @@ async fn run_tool(
         {
             anyhow::bail!("Before-edit hook failed. The requested edit was skipped.");
         }
-        let (exit, text) = harness::scoped_execute(
+        let browser = crate::probe::approve(command).await?;
+        let (exit, text) = harness::execute_granted(
             command,
             cwd,
             scratch,
             Some(std::time::Duration::from_secs(seconds)),
             extra,
+            browser,
         )?;
         (exit.code(), exit.to_string(), text)
     };
@@ -786,7 +788,7 @@ impl Api {
                                 } else {
                                     activity::approve_web_command(cmd).await?;
                                 }
-                            } else {
+                            } else if !local || !crate::probe::needs_approval(cmd) {
                                 activity::approve_web_command(cmd).await?;
                             }
                             if journal::stale(revision, false)? {

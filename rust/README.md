@@ -271,6 +271,12 @@ to reopen it with its history and workspace. Archiving the last open tab
 creates a blank session. Master, running tasks and active terminals are protected.
 **Clear** erases the current history. Archiving keeps it.
 
+The header tracks cumulative local and cloud tokens for this session, or the
+latest batch in Vibe Shell. Select the meter for input, output and call counts.
+An estimated USD total appears only when every reported cloud call has a known
+price. It uses standard token rates including cached input and excludes extra
+charges such as tools. See the [OpenAI price table](https://developers.openai.com/api/docs/pricing).
+
 The owner's `sessions.sqlite` stores session IDs, titles, folders, selection order
 and archive status per provider and project. On first use, Supercode imports
 `sessions.jsonl` once and keeps the original file as a backup.
@@ -835,6 +841,18 @@ Python and curl in the execution environment.
 /service-test {"start":"exec python3 -m http.server 8099 --bind 127.0.0.1","ready":"curl -fsS http://127.0.0.1:8099","check":"python3 -m unittest"}
 /ui-probe {"url":"http://127.0.0.1:8099","steps":[{"action":"click","selector":"button"},{"action":"expect","selector":"main","value":"Saved"}]}
 ```
+
+For a PR walkthrough, add `"video":true` to a local `/ui-probe` request.
+Supercode asks before recording the test page in a disposable browser context
+and writes a uniquely named H.264 MP4 in the project after a successful probe.
+Install FFmpeg with libx264 on PATH. Recordings are silent and limited to 128 MiB.
+Web sessions also save a private copy in Album under `#demo`. Open Supercode
+through your remote server address to copy a link usable by browsers signed
+in as the same owner. Use test data. Review the file
+before sharing it. No recording is published or merged automatically.
+With `"browserCache":true`, the one-time approval also allows the command
+to read the default Playwright browser cache on macOS or Linux.
+The project still needs the Playwright package.
 
 The browser probe requires Playwright and Chromium accessible inside the
 project sandbox. Optional start and ready fields have the same meaning

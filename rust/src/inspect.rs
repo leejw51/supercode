@@ -53,7 +53,7 @@ fn cost(s: &Session) -> Result<String> {
     let db = &s.library.db;
     let cwd = &s.library.cwd;
     let mut split = usage::Split::default();
-    split.add(db, &[s.id], cwd)?;
+    split.add(db, &[s.id], Some(cwd))?;
     let data = split.view(usage::dashboard(db, s.id, cwd)?);
     let mut out = String::from("Session usage by provider type • estimated cost");
     for name in ["local", "cloud", "unknown", "task"] {

@@ -85,6 +85,7 @@ pub fn action(name: &str) -> &'static str {
         "switch-session",
         "rename-session",
         "clear-session",
+        "session-usage",
         "session-manager",
         "archive-session",
         "restore-session",

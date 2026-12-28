@@ -2,6 +2,7 @@
 set -euo pipefail
 bin="$PWD/target/debug/supercode"
 root=$(mktemp -d)
+browser_cache="$HOME/Library/Caches/ms-playwright"
 export HOME="$root"
 export SUPERCODE_BIND=127.0.0.1:18943
 unset SUPERCODE_ORIGIN SUPERCODE_TLS OPENAI_API_KEY
@@ -9,6 +10,11 @@ trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>
 "$bin" init
 echo KEEP=1 > "$root/.supercode/.env"
 mkdir "$root/demo"
+if [[ ${SUPERCODE_TEST_MP4:-} == 1 ]]; then
+  mkdir -p "$root/demo/node_modules" "$root/Library/Caches/ms-playwright"
+  cp -R node_modules/playwright node_modules/playwright-core "$root/demo/node_modules/"
+  cp -cR "$browser_cache"/webkit-* "$browser_cache"/chromium_headless_shell-* "$browser_cache"/ffmpeg-* "$root/Library/Caches/ms-playwright/"
+fi
 echo sample > "$root/demo/sample.txt"
 (
   cd "$root/demo"

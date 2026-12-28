@@ -9,13 +9,26 @@ async function probe(browser, spec) {
     target.password
   )
     throw Error('Expected a loopback URL')
-  const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false })
+  const recording = spec.video === true
+  const context = await browser.newContext({
+    serviceWorkers: 'block',
+    acceptDownloads: false,
+    ...(recording && {
+      viewport: { width: 1280, height: 800 },
+      recordVideo: {
+        dir: require('node:path').dirname(process.env.SUPERCODE_VIDEO),
+        size: { width: 1280, height: 800 },
+      },
+    }),
+  })
+  let video
   try {
     await context.route('**/*', (route) =>
       new URL(route.request().url()).origin === target.origin ? route.continue() : route.abort(),
     )
     await context.routeWebSocket('**/*', (ws) => ws.close())
     const page = await context.newPage()
+    video = page.video()
     page.setDefaultTimeout(5000)
     const problems = []
     const trace = []
@@ -44,6 +57,7 @@ async function probe(browser, spec) {
     })
     const response = await page.goto(target.href)
     if (!response?.ok()) throw Error('Navigation failed')
+    if (recording) await page.waitForTimeout(650)
     let assertions = 0
     for (const [index, step] of spec.steps.entries()) {
       const started = Date.now()
@@ -94,11 +108,13 @@ async function probe(browser, spec) {
       }
       if (pendingDialog) throw Error('Missing dialog at step ' + (index + 1))
       if (problems.length) throw Error(problems.slice(0, 4).join(', ') + ' at step ' + (index + 1))
+      if (recording) await page.waitForTimeout(500)
       if (spec.trace === true)
         trace.push({ step: index + 1, action: step.action, ms: Date.now() - started })
     }
     if (!assertions || problems.length)
       throw Error(problems.slice(0, 4).join(', ') || 'Missing assertion')
+    if (recording) await page.waitForTimeout(700)
     if (process.env.SUPERCODE_SCREENSHOT)
       await page.screenshot({ path: process.env.SUPERCODE_SCREENSHOT })
     return (
@@ -109,6 +125,31 @@ async function probe(browser, spec) {
     )
   } finally {
     await context.close()
+    if (video) {
+      const file = await video.path()
+      require('node:child_process').execFileSync('ffmpeg', [
+        '-nostdin',
+        '-v',
+        'error',
+        '-i',
+        file,
+        '-an',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'fast',
+        '-crf',
+        '19',
+        '-pix_fmt',
+        'yuv420p',
+        '-movflags',
+        '+faststart',
+        '-f',
+        'mp4',
+        '-y',
+        process.env.SUPERCODE_VIDEO,
+      ])
+    }
   }
 }
 module.exports = probe
