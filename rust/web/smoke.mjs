@@ -36,6 +36,8 @@ for (const action of [
   'album',
   'album-tag',
   'run-result',
+  'revise-context',
+  'vibe-revise',
   'logs',
   'capture',
   'rename-tab',
@@ -74,6 +76,21 @@ assert.equal((await post('search', { kind: 'note', q: '#서버' })).total, 1)
 assert((await post('state')).noteTags.Test.includes('#日本語'))
 assert.equal((await post('state')).notes.Test, 'Example note')
 assert.equal((await post('run', { input: '!cat sample.txt' })).output.trim(), 'sample')
+const prior = await post('state')
+const revisionTarget = {
+  session: prior.active, provider: prior.provider, index: prior.rows[0][3],
+  revision: prior.revision, operation: 'rewind',
+}
+await post('run', { input: '!echo obsolete-draft' })
+await post('revise-context', revisionTarget, 400)
+const latestHistory = await post('state')
+assert.equal(latestHistory.rows.length, prior.rows.length + 3)
+await post('revise-context', {
+  ...revisionTarget, index: latestHistory.rows[prior.rows.length][3], revision: latestHistory.revision,
+})
+assert.deepEqual((await post('state')).rows, prior.rows)
+assert.equal((await post('search', { q: 'obsolete', kind: 'prompt' })).total, 0)
+console.log('PASS stale edit rejected and session prefix restored')
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 const { id } = await post('upload', { name: 'welcome.png', caption: 'landing mockup', data: png })

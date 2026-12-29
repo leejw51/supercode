@@ -3,6 +3,7 @@ mod artifact;
 pub(crate) mod budget;
 mod coordination;
 mod handoff;
+mod history;
 pub(crate) mod profiles;
 use crate::program::run_only;
 use crate::{Provider, ssh, workspace::Workspace};
@@ -273,14 +274,31 @@ pub fn handle_with_provider(
                 let version: i64 =
                     db.query_row("SELECT version FROM scrollback_epoch", [], |row| row.get(0))?;
                 let offset = if v["version"] == version { offset } else { 0 };
-                let mut stmt=db.prepare("SELECT body FROM scrollback WHERE stream='master' ORDER BY seq LIMIT 100 OFFSET ?1")?;
+                let mut stmt=db.prepare("SELECT seq,body FROM scrollback WHERE stream='master' ORDER BY seq LIMIT 100 OFFSET ?1")?;
                 let lines = stmt
-                    .query_map([offset], |row| row.get::<_, String>(0))?
+                    .query_map([offset], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
-                result["history"] = json!(lines);
+                result["history"] = json!(lines.iter().map(|r| &r.1).collect::<Vec<_>>());
+                result["sequences"] = json!(lines.iter().map(|r| r.0).collect::<Vec<_>>());
+                result["latest"] = json!(db.query_row(
+                    "SELECT coalesce(max(seq),0) FROM scrollback WHERE stream='master'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?);
                 result["version"] = json!(version);
             }
             return Ok(result);
+        }
+        Some("vibe-revise") => {
+            ensure!(
+                !runs.contains_key(&file),
+                "Stop the running batch before editing"
+            );
+            history::revise(&dir, &file, v)?;
+            LAST.lock().unwrap().remove(&file);
+            return Ok(json!({}));
         }
         Some(action @ ("vibe-clear" | "vibe-clear-master" | "vibe-clear-node")) => {
             ensure!(
@@ -1313,6 +1331,7 @@ async fn worker(
         .context("Missing queue directory")?
         .to_owned();
     let mut session = node_session(&dir, &t.id)?;
+    session.batch = Some(b.group.clone());
     b.mark(&t.id, "thinking", 0)?;
     let answer = api
         .turn_in(

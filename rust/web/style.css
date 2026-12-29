@@ -3348,7 +3348,7 @@ body,
   right: 37px;
   font-size: 10px;
 }
-#vibe .vsRecall {
+#vibe .vsHistoryAction {
   float: right;
   min-height: 0;
   width: 23px;
@@ -3361,7 +3361,7 @@ body,
   font-size: 15px;
   border-radius: 6px;
 }
-#vibe .vsRecall:hover {
+#vibe .vsHistoryAction:hover {
   background: #265653;
 }
 .vsPrevious {
@@ -4299,4 +4299,45 @@ body,
 }
 .engineTimes tbody td:nth-child(2) {
   color: var(--mint);
+}
+.contextActions { display:flex; float:right; gap:4px; }
+.contextActions button { color:var(--muted); background:transparent; font-size:12px; padding:3px 6px; min-height:24px; }
+.contextActions button:hover { color:var(--ink); background:#729ead22; }
+.contextActions .contextRemove:hover, .contextConfirm { color:#ffad9b; }
+.contextDialog { width:min(440px,92vw); padding:24px; border-radius:18px; }
+.contextDialog pre { white-space:pre-wrap; max-height:25vh; overflow:auto; color:var(--muted); }
+.contextDialog p { line-height:1.55; }
+button.copied::after { content:' ✓'; color:#62ffd6; }
+
+#historyTools {
+  display: none;
+  gap: 3px;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 11px;
+  padding: 3px;
+}
+body:has(#desk:not([hidden]) :is(#console:not([hidden]), #ssh:not([hidden]) #vibe:not([hidden]))) #historyTools {
+  display: flex;
+}
+#historyTools button {
+  min-height: 30px;
+  padding: 4px 9px;
+  color: var(--mint);
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  font-size: 12px;
+}
+#historyTools button:hover {
+  background: #69e7bf20;
+}
+@media (max-width: 1100px) {
+  header:has(#historyTools) .brand { font-size: 0; gap: 0; }
+}
+@media (max-width: 700px) {
+  #historyTools { margin-bottom: 16px; gap: 0; padding: 1px; }
+  #historyTools button { padding: 2px 5px; font-size: 11px; }
+  header:has(#historyTools) { gap: 4px; padding-inline: 5px; }
 }

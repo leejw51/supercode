@@ -13,6 +13,7 @@ pub struct Session {
     pub library: Library,
     path: Option<PathBuf>,
     pub id: i64,
+    pub batch: Option<String>,
     pub items: Vec<Value>,
     pub server: crate::pty::Server,
 }
@@ -106,6 +107,97 @@ impl Library {
     }
 }
 
+pub(crate) fn remove_events(
+    tx: &rusqlite::Transaction,
+    id: i64,
+    items: &[Value],
+    selected: impl Fn(usize, &Value) -> bool,
+) -> Result<()> {
+    let events = tx
+        .prepare("SELECT rowid FROM events WHERE session=? ORDER BY rowid")?
+        .query_map([id], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    ensure!(
+        events.len() == items.len(),
+        "History changed. Reload first."
+    );
+    // Match the order of library::index, retaining IDs and tags on untouched records.
+    let mut records: std::collections::HashMap<String, std::collections::VecDeque<i64>> =
+        Default::default();
+    {
+        let mut query = tx.prepare("SELECT kind,id FROM records WHERE session=? ORDER BY id")?;
+        let mut rows = query.query([id])?;
+        while let Some(r) = rows.next()? {
+            records.entry(r.get(0)?).or_default().push_back(r.get(1)?);
+        }
+    }
+    let mut first = items.len();
+    for (i, item) in items.iter().enumerate() {
+        let remove = selected(i, item) || (item["type"] == "checkpoint" && i >= first);
+        let mut record = |kind: &str| -> Result<()> {
+            let id = records
+                .get_mut(kind)
+                .and_then(|q| q.pop_front())
+                .context("History index changed. Reload first.")?;
+            if remove {
+                tx.execute("DELETE FROM records WHERE id=?", [id])?;
+            }
+            Ok(())
+        };
+        if item["role"] == "user" {
+            record("prompt")?;
+            if let Some(parts) = item["content"].as_array() {
+                for _ in parts.iter().filter(|v| {
+                    v["image_url"]
+                        .as_str()
+                        .is_some_and(|url| url.contains(";base64,"))
+                }) {
+                    record("image")?;
+                }
+            }
+        } else {
+            match item["type"].as_str() {
+                Some("function_call") if item["name"] == "ask_user" => record("question")?,
+                Some("function_call") => record("command")?,
+                Some("function_call_output") => record("output")?,
+                Some("message") => record("answer")?,
+                _ => {}
+            }
+        }
+        if remove {
+            first = first.min(i);
+            tx.execute("DELETE FROM events WHERE rowid=?", [events[i]])?;
+        }
+    }
+    if first == items.len() {
+        return Ok(());
+    }
+    // Recovery uses event offsets. Preserve metering but retire affected goals.
+    let goal = items[..=first]
+        .iter()
+        .rposition(|r| r["role"] == "user")
+        .unwrap_or(0) as i64;
+    tx.execute(
+        "DELETE FROM agent_progress WHERE session=? AND goal>=? AND kind!='usage'",
+        (id, goal),
+    )?;
+    tx.execute(
+        "UPDATE agent_progress SET goal=-id WHERE session=? AND goal>=? AND kind='usage'",
+        (id, goal),
+    )?;
+    Ok(())
+}
+
+pub(crate) fn packed_items(tx: &rusqlite::Transaction, id: i64) -> Result<Vec<Value>> {
+    let mut query = tx.prepare("SELECT data FROM events WHERE session=? ORDER BY rowid")?;
+    let mut rows = query.query([id])?;
+    let mut items = Vec::new();
+    while let Some(r) = rows.next()? {
+        items.push(unpack(r.get_ref(0)?.as_blob()?)?.1);
+    }
+    Ok(items)
+}
+
 impl Session {
     pub fn by_id(dir: PathBuf, cwd: &str, id: i64) -> Result<Self> {
         let library = Library::open(&dir, cwd)?;
@@ -121,6 +213,7 @@ impl Session {
             library,
             path: Some(dir.join(format!("{id}.jsonl"))),
             id,
+            batch: None,
             items: vec![],
             server: Default::default(),
         })
@@ -152,6 +245,7 @@ impl Session {
             library,
             path: export.then(|| dir.join(format!("{id}.jsonl"))),
             id,
+            batch: None,
             items: vec![],
             server: Default::default(),
         };
@@ -179,6 +273,9 @@ impl Session {
             if self.path.is_some() {
                 writeln!(lines, "{}", json!({"time":time,"item":item}))?;
             }
+            if let Some(batch) = &self.batch {
+                item["_sc_batch"] = json!(batch);
+            }
             let bytes = pack(time, &item)?;
             tx.execute("INSERT INTO events VALUES (?,?)", (self.id, bytes))?;
             tx.execute(
@@ -195,6 +292,34 @@ impl Session {
         }
         crate::platform::append(path)?.write_all(&lines)?;
         Ok(())
+    }
+
+    pub fn revision(&self) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        self.items.hash(&mut hash);
+        format!("{:016x}", hash.finish())
+    }
+
+    // Drop stale summaries and keep every surviving tool exchange paired.
+    pub fn revise(&mut self, index: usize, rewind: bool) -> Result<()> {
+        let target = self.items.get(index).context("Missing history item")?;
+        ensure!(!rewind || target["role"] == "user", "Select a user prompt");
+        let tx = self
+            .library
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        remove_events(&tx, self.id, &self.items, |i, item| {
+            let paired = target["call_id"].is_string()
+                && item["call_id"] == target["call_id"]
+                && matches!(
+                    item["type"].as_str(),
+                    Some("function_call" | "function_call_output")
+                );
+            i == index || (rewind && i >= index) || paired
+        })?;
+        tx.commit()?;
+        self.export()
     }
 
     pub fn clear_history(&mut self) -> Result<()> {
@@ -239,6 +364,9 @@ impl Session {
             let (time, mut item) = unpack(row.get_ref(0)?.as_blob()?)?;
             if let Some(file) = &mut file {
                 writeln!(file, "{}", json!({"time":time,"item":item}))?;
+            }
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("_sc_batch");
             }
             files::images(&self.library.db, &mut item, true)?;
             self.items.push(item);

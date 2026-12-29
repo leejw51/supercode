@@ -390,6 +390,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             | "vibe-stop"
             | "vibe-clear"
             | "vibe-clear-node"
+            | "vibe-revise"
             | "vibe-clear-master"
     ) {
         let owner = app.auth.lock().unwrap().workspace();
@@ -551,6 +552,9 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                 .is_none_or(|name| name == hub.provider.name()),
             "Provider changed. Refresh before sending."
         );
+        if action == "revise-context" {
+            return hub.revise_context(&v);
+        }
         if action == "clear-session" {
             let id = v["session"].as_i64().context("missing session")?;
             anyhow::ensure!(v["provider"] == hub.provider.name(), "Missing or changed provider");
@@ -700,7 +704,9 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
                 if let Ok(mut agent) = guard {
                     let session=&mut agent.session;
                     state["server"]=json!(session.server.snapshot(&session.library.cwd)?);
-                    state["rows"] = agent.history()["rows"].take();
+                    let mut history = agent.history();
+                    state["rows"] = history["rows"].take();
+                    state["revision"] = history["revision"].take();
                     state["notes"] = json!(agent.session.library.notes()?);
                     state["noteTags"] = json!(agent.session.library.note_tags()?);
                 } else {

@@ -2739,3 +2739,77 @@ async fn run_only_returns_failure_without_retrying_or_repairing() -> Result<()> 
     assert_eq!(mock.join().unwrap()?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn context_rewind_preserves_prefix_and_files() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let mut s = store::Session::open(dir.into(), "workspace", false)?;
+    std::fs::write(dir.join("project.rs"), "kept")?;
+    s.items = vec![
+        json!({"role":"user","content":"first"}),
+        json!({"type":"message","role":"assistant","content":[{"text":"answer"}]}),
+        json!({"role":"user","content":[{"text":"second"},{"image_url":format!("data:image/png;base64,{PNG}")}]}),
+        json!({"type":"function_call","name":"bash","call_id":"pair","arguments":"{}"}),
+        json!({"type":"function_call_output","call_id":"pair","output":"output"}),
+        json!({"type":"checkpoint","text":"obsolete"}),
+        json!({"role":"user","content":"last"}),
+    ];
+    s.save(0)?;
+    let revision = s.revision();
+    let before = s.items.clone();
+    assert!(s.revise(1, true).is_err());
+    s.revise(4, false)?;
+    assert_ne!(revision, s.revision());
+    assert_eq!(s.items.len(), 4);
+    assert_eq!(s.items[3], before[6]);
+    assert_eq!(s.items[2], before[2]);
+    s.revise(2, true)?;
+    let reopened = store::Session::open(dir.into(), "workspace", true)?;
+    assert_eq!(reopened.items, before[..2]);
+    assert_eq!(std::fs::read_to_string(dir.join("project.rs"))?, "kept");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(format!("{}.jsonl", s.id)))?
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(
+        s.library.db.query_row(
+            "SELECT count(*) FROM records WHERE session=?",
+            [s.id],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn context_next_request_uses_only_retained_turns() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut session =
+        store::Session::open(temp.path().into(), temp.path().to_str().unwrap(), false)?;
+    session.items = vec![
+        json!({"role":"user","content":"retained-question"}),
+        reply("retained-answer"),
+        json!({"role":"user","content":"discarded-question"}),
+        reply("discarded-answer"),
+    ];
+    session.save(0)?;
+    session.revise(2, true)?;
+    let (api, mock) = scripted_model(vec![reply("Done")])?;
+    api.turn(&mut session, "replacement-question", &vec![])
+        .await?;
+    let requests = mock.join().unwrap()?;
+    let sent = requests[0]["input"].to_string();
+    for text in [
+        "retained-question",
+        "retained-answer",
+        "replacement-question",
+    ] {
+        assert!(sent.contains(text));
+    }
+    assert!(!sent.contains("discarded-"));
+    Ok(())
+}

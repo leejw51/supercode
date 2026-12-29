@@ -51,8 +51,9 @@ impl Agent {
             .session
             .items
             .iter()
-            .filter_map(|item| {
-                if item["role"] == "user" {
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let mut row = if item["role"] == "user" {
                     let content = &item["content"];
                     if let Some(parts) = content.as_array() {
                         Some(json!([
@@ -86,10 +87,16 @@ impl Agent {
                     Some(json!(["agent", item["content"][0]["text"]]))
                 } else {
                     None
+                }?;
+                let fields = row.as_array_mut()?;
+                if fields.len() == 2 {
+                    fields.push(json!([]));
                 }
+                fields.push(json!(index));
+                Some(row)
             })
             .collect();
-        json!({"cwd":self.session.library.cwd,"provider":self.provider.name(),"local":self.provider==crate::Provider::Ollama,"rows":rows})
+        json!({"revision":self.session.revision(),"cwd":self.session.library.cwd,"provider":self.provider.name(),"local":self.provider==crate::Provider::Ollama,"rows":rows})
     }
     pub async fn run(&mut self, input: &str, images: &Images) -> Result<(bool, String)> {
         let input = input.trim();

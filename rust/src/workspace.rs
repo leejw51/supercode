@@ -679,6 +679,45 @@ impl Hub {
         self.insert(s);
         Ok(())
     }
+    pub fn revise_context(&mut self, v: &Value) -> Result<Value> {
+        let id = v["session"].as_i64().context("Missing session")?;
+        anyhow::ensure!(
+            v["provider"] == self.provider.name(),
+            "Missing or changed provider"
+        );
+        self.base(id)?;
+        anyhow::ensure!(
+            !self.terminals.active(id),
+            "Stop the terminal before editing history"
+        );
+        let live = self.get(id)?;
+        let mut agent = live.try_lock().context("Session busy")?;
+        let history = agent.history();
+        anyhow::ensure!(
+            v["revision"] == history["revision"],
+            "History changed. Reload first."
+        );
+        let index = v["index"].as_u64().context("Missing message")?;
+        anyhow::ensure!(
+            history["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r[3] == index),
+            "Missing message"
+        );
+        let rewind = match v["operation"].as_str() {
+            Some("rewind") => true,
+            Some("remove") => false,
+            _ => anyhow::bail!("Invalid operation"),
+        };
+        agent.session.revise(index as usize, rewind)?;
+        agent.api = None;
+        self.web_requests.remove(&id);
+        self.web_results.remove(&id);
+        Ok(json!({"ok":true}))
+    }
+
     pub fn clear_history(&mut self, id: i64) -> Result<()> {
         self.base(id)?;
         ensure!(

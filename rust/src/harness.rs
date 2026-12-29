@@ -247,7 +247,7 @@ pub fn run_approved(
         bash(command, &session.library.cwd)?
     };
     let start = session.items.len();
-    let id = format!("call_shell_{start}");
+    let id = format!("call_shell_{:032x}", rand::random::<u128>());
     session.items.push(json!({"role":"user","content":input}));
     session
         .items

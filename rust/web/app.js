@@ -476,7 +476,107 @@ function recordingLink(container, path) {
   }
   container.append(copy)
 }
-function row(kind, body, images = []) {
+window.copyContext = async (button, value) => {
+  if (!value) return
+  if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(value)
+  else {
+    const field = document.createElement('textarea')
+    field.value = value
+    document.body.append(field)
+    field.select()
+    try {
+      if (!document.execCommand('copy')) throw Error('Clipboard unavailable')
+    } finally {
+      field.remove()
+    }
+  }
+  button.classList.add('copied')
+  setTimeout(() => button.classList.remove('copied'), 1200)
+}
+
+window.confirmContext = (editing, scope, preview) =>
+  new Promise((resolve) => {
+    const ko = document.documentElement.lang === 'ko'
+    const dialog = document.createElement('dialog')
+    dialog.className = 'contextDialog'
+    const title = document.createElement('h2')
+    title.id = 'contextTitle'
+    dialog.setAttribute('aria-labelledby', title.id)
+    title.textContent = editing
+      ? ko
+        ? '이 질문부터 다시 시작할까요?'
+        : 'Edit from here?'
+      : ko
+        ? '기록을 삭제할까요?'
+        : 'Remove from context?'
+    const quote = document.createElement('pre')
+    quote.textContent = String(preview || '').slice(0, 240)
+    const description = document.createElement('p')
+    description.textContent =
+      (editing
+        ? ko
+          ? '이 질문과 이후 대화를 삭제하고 원문을 입력창에 복원합니다. 작성 중인 초안은 교체됩니다.'
+          : 'This prompt and all later turns will be removed. The original prompt will replace your draft.'
+        : {
+            master: ko
+              ? '이 작업과 연결된 노드 대화를 삭제합니다.'
+              : 'Remove this Master turn and its node context.',
+            tool: ko
+              ? '명령과 출력이 함께 삭제됩니다.'
+              : 'The command and its output will be removed together.',
+            message: ko ? '이 메시지만 삭제합니다.' : 'Only this message will be removed.',
+          }[scope]) +
+      (ko ? ' 프로젝트 파일은 그대로 유지됩니다.' : ' Project files stay unchanged.')
+    const actions = document.createElement('div')
+    actions.className = 'row'
+    const cancel = document.createElement('button')
+    cancel.className = 'contextCancel'
+    cancel.textContent = ko ? '취소' : 'Cancel'
+    cancel.onclick = () => dialog.close()
+    const apply = document.createElement('button')
+    apply.className = 'contextConfirm'
+    apply.textContent = editing ? (ko ? '수정하기' : 'Edit from here') : ko ? '삭제' : 'Remove'
+    apply.onclick = () => dialog.close('yes')
+    actions.append(cancel, apply)
+    dialog.append(title, quote, description, actions)
+    dialog.onclose = () => {
+      dialog.remove()
+      resolve(dialog.returnValue === 'yes')
+    }
+    document.body.append(dialog)
+    dialog.showModal()
+  })
+
+async function reviseMessage(ref, editing) {
+  const { session, provider, index, revision, body, images, kind } = ref
+  const current = () => session === activeSession && provider === activeProvider
+  if (
+    !(await window.confirmContext(
+      editing,
+      ['command', 'shell'].includes(kind) ? 'tool' : 'message',
+      body,
+    ))
+  )
+    return
+  if (!current() || pendingRuns.has(session)) return
+  await api('revise-context', {
+    session,
+    provider,
+    index,
+    revision,
+    operation: editing ? 'rewind' : 'remove',
+  })
+  if (!current()) return
+  if (editing) {
+    $('input').value = body
+    attachments = images.slice()
+    thumbnails()
+    $('input').focus()
+  }
+  await refresh(session)
+}
+
+function row(kind, body, images = [], ref, turn) {
   const el = document.createElement('article'),
     title = document.createElement('div'),
     text = document.createElement('pre')
@@ -484,6 +584,28 @@ function row(kind, body, images = []) {
   title.className = 'who'
   title.textContent = { user: 'YOU', shell: 'OUTPUT', command: 'BASH', agent: 'SUPERCODE' }[kind]
   text.textContent = body || 'No output'
+  el.historyItem = { role: kind, content: String(body ?? '') }
+  if (ref) {
+    const actions = document.createElement('div')
+    actions.className = 'contextActions'
+    const ko = document.documentElement.lang === 'ko'
+    function add(name, label, handler) {
+      const button = document.createElement('button')
+      button.className = name
+      button.textContent = label
+      button.onclick = () => handler(button).catch(warn)
+      actions.append(button)
+    }
+    add('contextCopy', ko ? '복사' : 'Copy', (button) => window.copyContext(button, body))
+    if (turn)
+      add(
+        'contextEdit',
+        ref === turn ? (ko ? '수정' : 'Edit') : ko ? '질문 수정' : 'Edit prompt',
+        () => reviseMessage(turn, true),
+      )
+    add('contextRemove', ko ? '삭제' : 'Remove', () => reviseMessage(ref, false))
+    el.append(actions)
+  }
   el.append(title, text)
   for (const url of images) {
     const image = new Image()
@@ -647,7 +769,22 @@ async function refresh(session = activeSession) {
     $('log').replaceChildren()
     if (data.busy) row('agent', 'Working…')
     else if (!data.rows.length) window.welcomePanel()
-    for (const entry of data.rows) row(...entry)
+    let turn
+    for (const [kind, body, images = [], index] of data.rows) {
+      const ref = data.busy
+        ? null
+        : {
+            kind,
+            body,
+            images,
+            index,
+            provider: data.provider,
+            session: data.active,
+            revision: data.revision,
+          }
+      if (kind === 'user') turn = ref
+      row(kind, body, images, ref, turn)
+    }
   }
   showServer(data.server)
   notes = data.notes
@@ -1254,6 +1391,41 @@ bind('manageSessions', async () => {
   window.slideIn(dialog)
 })
 let renaming, editingSession
+// Export the current visible transcript only. Never serialize session state or credentials.
+function transcript() {
+  const master = !$('vibe').hidden && !$('ssh').hidden
+  const history = master ? $('vibeHistory') : $('log')
+  if (master && history.dataset.loading === 'true') throw Error('History is still loading')
+  const rows = Array.from(history.children, (el) => {
+    if (!master) return el.historyItem
+    const text = el.dataset.text
+    if (!text) return
+    return text.startsWith('❯ ')
+      ? { role: 'user', content: text.slice(2) }
+      : { role: 'status', content: text }
+  }).filter(Boolean)
+  if (!rows.length) throw Error(document.documentElement.lang === 'ko' ? '기록이 없습니다' : 'No history yet')
+  return { rows, name: master ? 'master' : 'session-' + activeSession }
+}
+bind('copySession', () => {
+  const { rows } = transcript()
+  const labels = { user: 'YOU', command: 'BASH', shell: 'OUTPUT', agent: 'SUPERCODE', status: 'MASTER' }
+  const text = rows.map(({ role, content }) => labels[role] + '\n' + content).join('\n\n')
+  return window.copyContext($('copySession'), text)
+})
+bind('saveSession', () => {
+  const { rows, name } = transcript()
+  const file = new Blob(rows.map((row) => JSON.stringify(row) + '\n'), {
+    type: 'application/x-ndjson;charset=utf-8',
+  })
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(file)
+  link.download = 'supercode-' + name + '.jsonl'
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+})
 bind('clearSession', async () => {
   const session = activeSession
   const provider = activeProvider

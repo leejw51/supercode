@@ -18,6 +18,10 @@ fn Header() -> impl IntoView {
                 <strong id="meterPrice" hidden=true></strong>
                 <span class="meterTrack" aria-hidden="true"><i></i></span>
             </button>
+            <div id="historyTools" role="group" aria-label="Export history">
+                <button id="copySession" title="Copy history as plain text">"Copy"</button>
+                <button id="saveSession" title="Save history as JSONL">"Save"</button>
+            </div>
             <dialog id="meterDetails" class="sheet" aria-labelledby="meterHeading">
                 <div class="sessionHeadingRow">
                     <h2 id="meterHeading"></h2>

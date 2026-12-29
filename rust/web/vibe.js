@@ -24,6 +24,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     run = $('vibeRun'),
     notice = $('vibeNotice')
   const history = $('vibeHistory')
+  let latest = 0
   let version = 0
   const springs = new WeakMap()
   // Impulse response of an underdamped spring, sampled at 60 Hz.
@@ -1191,23 +1192,50 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       updateMaster()
     }
   }
-  function historyEntry(text) {
+  function historyEntry(text, seq) {
     if (text.startsWith('❯ ')) {
       const entry = node('div', 'vsPrevious')
-      const edit = node('button', 'vsRecall', '✎')
-      edit.title = korean() ? '입력창에서 수정' : 'Edit in prompt'
-      edit.setAttribute('aria-label', edit.title)
-      edit.onclick = () => {
-        goal.value = text.slice(2)
-        goal.focus()
-        goal.setSelectionRange(goal.value.length, goal.value.length)
+      const prompt = text.slice(2)
+      async function revise(editing) {
+        const request = { seq, version, latest, operation: editing ? 'rewind' : 'remove' }
+        if (busy || !$('vibeStop').hidden)
+          throw Error(korean() ? '작업 완료 후 수정하세요' : 'Wait for the current task to finish')
+        if (!(await window.confirmContext(editing, 'master', prompt)) || !entry.isConnected) return
+        await api('vibe-revise', request)
+        if (editing) {
+          goal.value = prompt
+          goal.focus()
+          goal.setSelectionRange(prompt.length, prompt.length)
+        }
+        await poll()
       }
-      entry.append(edit, text)
+      function action(cls, icon, title, fn) {
+        const button = node('button', 'vsHistoryAction ' + cls, icon)
+        button.title = title
+        button.setAttribute('aria-label', title)
+        button.onclick = (e) => {
+          e.stopPropagation()
+          fn(button).catch(warn)
+        }
+        entry.append(button)
+      }
+      action('vsPromptRemove', '×', korean() ? '삭제' : 'Remove', () => revise(false))
+      action('vsRecall', '✎', korean() ? '수정' : 'Edit', () => revise(true))
+      action('vsPromptCopy', '⧉', korean() ? '복사' : 'Copy', (button) =>
+        window.copyContext(button, prompt),
+      )
+      entry.append(text)
       return entry
     }
     const result = /^(Complete|Failed|Stopped) · (\d+\/\d+) (verified|finished)$/.exec(text)
     const title = result && { Complete: '완료', Failed: '실패', Stopped: '중단됨' }[result[1]]
-    return node('div', '', korean() && result ? title + ' · ' + result[2] + (result[3] === 'finished' ? ' 완료' : ' 검증 완료') : text)
+    return node(
+      'div',
+      '',
+      korean() && result
+        ? title + ' · ' + result[2] + (result[3] === 'finished' ? ' 완료' : ' 검증 완료')
+        : text,
+    )
   }
   $('vibeStop').onclick = () => api('vibe-stop').then(poll).catch(warn)
   // Jump to a worker without taking over its keyboard or interrupting replay.
@@ -1418,9 +1446,15 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       if (data.history?.length) {
         const follow = history.scrollHeight - history.clientHeight - history.scrollTop < 10
         history.hidden = false
-        for (const text of data.history) history.append(historyEntry(text))
+        for (const [i, text] of data.history.entries()) {
+          const entry = historyEntry(text, data.sequences[i])
+          entry.dataset.text = text
+          history.append(entry)
+        }
         if (follow) history.scrollTop = history.scrollHeight
       }
+      latest = data.latest
+      history.dataset.loading = String(data.history?.length === 100)
       $('vibeStop').hidden = !data.running
       $('vibeQuick').disabled = busy || data.running
       updateOutcome(data)
