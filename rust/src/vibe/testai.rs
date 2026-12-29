@@ -155,3 +155,79 @@ async fn repair() -> Result<()> {
     );
     Ok(())
 }
+
+// Use the production CLI here. The unit-test binary deliberately disables Advisor.
+#[tokio::test]
+#[ignore = "Mac-only make compareai. May incur API charges."]
+async fn compare_cli() -> Result<()> {
+    use std::{env, path::PathBuf};
+    ensure!(
+        cfg!(target_os = "macos")
+            && env::var_os("CI").is_none()
+            && env::var_os("GITHUB_ACTIONS").is_none()
+            && env::var("SUPERCODE_AGENT_NETWORK").as_deref() == Ok("deny")
+            && env::var("SUPERCODE_MAX_TASK_USD").as_deref() == Ok("0.05"),
+        "Local comparison policy required"
+    );
+    let case = env::var("SUPERCODE_TESTAI")?;
+    let (provider, history) = match case.as_str() {
+        "local-cli" | "hybrid-cli" => ("ollama", "local/history.db"),
+        "cloud-cli" => ("openai", "history.db"),
+        _ => bail!("Use make compareai"),
+    };
+    let home = PathBuf::from(env::var("HOME")?).canonicalize()?;
+    ensure!(
+        home == PathBuf::from(env::var("TMPDIR")?).canonicalize()?
+            && home.starts_with("/private/tmp"),
+        "Expected isolated home"
+    );
+    let project = home.join("project");
+    std::fs::create_dir(&project)?;
+    large::seed(&project)?;
+    println!("Stage: {case} production CLI");
+    let started = std::time::Instant::now();
+    let exit = tokio::process::Command::new(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/supercode"),
+    )
+    .args(["run", "--provider", provider, large::TASK])
+    .current_dir(&project)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .kill_on_drop(true)
+    .status()
+    .await?;
+    let elapsed = started.elapsed().as_secs_f32();
+    ensure!(exit.success(), "CLI task failed");
+    println!("Stage: hidden oracle");
+    let scratch = tempfile::tempdir()?;
+    let (code, out) = crate::harness::agent_execute(
+        large::PROBE,
+        project.to_str().context("project")?,
+        &scratch,
+        Some(Duration::from_secs(10)),
+    )?;
+    ensure!(code.success(), "Independent probe failed");
+    large::check(&project, &out)?;
+    let db = rusqlite::Connection::open_with_flags(
+        home.join(".supercode").join(history),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let usage: Value = serde_json::from_str(&db.query_row(
+        "SELECT detail FROM agent_progress WHERE kind='usage' ORDER BY id DESC LIMIT 1",
+        [],
+        |r| r.get::<_, String>(0),
+    )?)?;
+    let advice: i64 = db.query_row(
+        "SELECT count(*) FROM agent_progress WHERE kind='advisor_reply'",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        usage["calls"].as_u64().unwrap_or_default() > 0 && (case == "hybrid-cli" || advice == 0)
+    );
+    println!(
+        "PASS {case} • {} calls • {} tokens • USD {} • {advice} advisor replies • {elapsed:.1}s",
+        usage["calls"], usage["tokens"], usage["usd"]
+    );
+    Ok(())
+}

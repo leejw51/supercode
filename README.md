@@ -178,6 +178,18 @@ In a local terminal use the same commands without the node number.
 [Run the Mac-only live model tests](rust/README.md#local-mac-acceptance-tests)
 with `make testai`. Two of the four cases incur OpenAI charges.
 
+On macOS or Linux, run `supercode background --local "your task"` to get a job ID and
+`supercode follow ID` to replay and follow its output. Use this for unattended tasks.
+The worker has no interactive input. Closing the viewer leaves it running.
+Output stays in a private file under `~/.supercode/jobs/` and can contain project data.
+
+In Master, use `/retry` for failed or interrupted independent jobs in the latest batch.
+Use `/retry 02` for the latest unfinished assignment on the terminal currently numbered 02.
+Retry prepares a prompt for review before sending. Jobs with dependencies require a new plan.
+A verified dependency can offer one small source file from the project root (up to 8 KiB,
+Python 3 on both nodes). Review its contents and destination before approving. The receiving
+agent can read the copy using its selected model. Existing files are never replaced.
+
 **Choose who works on your goal**
 
 | Master selection | Example prompt | What happens |

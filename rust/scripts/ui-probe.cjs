@@ -57,6 +57,8 @@ async function probe(browser, spec) {
     })
     const response = await page.goto(target.href)
     if (!response?.ok()) throw Error('Navigation failed')
+    if (!/^(text\/html|application\/xhtml\+xml)(?:;|$)/i.test(response.headers()['content-type'] || ''))
+      throw Error('Expected an HTML document. Check Content-Type and server rendering.')
     if (recording) await page.waitForTimeout(650)
     let assertions = 0
     for (const [index, step] of spec.steps.entries()) {

@@ -10,7 +10,23 @@ pub fn glimmer(provider: crate::Provider, model: &str) -> bool {
 // Keep the system prefix stable across calls for Ollama's prompt cache.
 // The progress hint is transient and never part of the saved conversation.
 pub fn plan_step(input: &mut Vec<Value>, progress: &str) -> &'static str {
-    // Only compact rejected scripts. Preserve real edits, evidence and tool IDs.
+    // Compress only old, confirmed writes in this request copy. Keep the last
+    // two actions intact for immediate repair and all tool results for review.
+    let mut successes = std::collections::HashSet::new();
+    for row in input
+        .iter()
+        .rev()
+        .filter(|r| r["type"] == "function_call_output")
+        .skip(2)
+    {
+        if row["output"]
+            .as_str()
+            .is_some_and(|v| v.lines().next() == Some("exit status: 0"))
+            && let Some(id) = row["call_id"].as_str()
+        {
+            successes.insert(id.to_owned());
+        }
+    }
     let blocked: std::collections::HashSet<String> = input
         .iter()
         .filter(|row| {
@@ -24,22 +40,28 @@ pub fn plan_step(input: &mut Vec<Value>, progress: &str) -> &'static str {
     for row in input.iter_mut() {
         if row["type"] == "function_call"
             && row["name"] == "bash"
-            && row["call_id"]
-                .as_str()
-                .is_some_and(|id| blocked.contains(id))
+            && let Some(id) = row["call_id"].as_str()
+            && (blocked.contains(id) || successes.contains(id))
             && let Some(raw) = row["arguments"].as_str().filter(|v| v.len() > 1024)
             && let Ok(mut args) = serde_json::from_str::<Value>(raw)
             && args["command"].is_string()
         {
-            args["command"] =
-                json!("# Script omitted: blocked before execution. No changes applied.");
+            if blocked.contains(id) {
+                args["command"] =
+                    json!("# Script omitted: blocked before execution. No changes applied.");
+            } else if args["phase"] == "edit" && args["command"].as_str().unwrap().len() > 4096 {
+                args["command"] =
+                    json!("# Large successful edit omitted. Read current files for exact source.");
+            } else {
+                continue;
+            }
             row["arguments"] = json!(args.to_string());
         }
     }
     if !progress.is_empty() {
         input.push(json!({"role":"user","content":format!("Supercode progress (workflow hint only): {progress}")}));
     }
-    "Be efficient. Use one Bash script per coherent step. Batch related source writes in one edit. Write service Makefiles separately. Safety checks cover the entire script including heredocs. Do not generate rm, unlink or cleanup commands (even for PID files). Handle stale PIDs by checking process identity. Combine independent inspections. Verify with one fail-fast script (set -euo pipefail), including relevant tests and a complete user flow where applicable. Avoid repeated reads. Keep output concise. Use a unique database per test or SQLite :memory: for repeatable tests. Use fresh test paths, never delete artifacts or retry blocked cleanup. For service Makefiles capture the PID in the same shell as launch. Stop only your own verified test service. Once the requested behavior is demonstrated, answer immediately."
+    "Be efficient. Use one Bash script per coherent step. Batch related source writes in one edit. Write service Makefiles separately. Safety checks cover the entire script including heredocs. Do not generate rm, unlink or cleanup commands (even for PID files). Handle stale PIDs by checking process identity. Combine independent inspections. Verify with one fail-fast script (set -euo pipefail), including relevant tests and a complete user flow where applicable. Avoid repeated reads. Keep output concise. Use a unique database per test or SQLite :memory: for repeatable tests. Use fresh test paths, never delete artifacts or retry blocked cleanup. For service Makefiles capture the PID in the same shell as launch. Use cargo build before launching a binary, cargo test alone may not produce it. Stop only your own verified test service by PID, never pkill or killall. Once the requested behavior is demonstrated, answer immediately."
 }
 
 pub fn request(body: &Value) -> Result<Value> {
@@ -256,4 +278,19 @@ fn glimmer_skips_only_rejected_scripts_in_parallel_batches() {
         serde_json::from_str::<Value>(compact).unwrap()["summary"],
         "Write files"
     );
+}
+
+#[test]
+fn glimmer_retains_recent_and_failed_edits() {
+    let mut rows = Vec::new();
+    for (i, status) in [0, 1, 0, 0].into_iter().enumerate() {
+        let args = json!({"command":"x".repeat(5000),"phase":"edit","summary":"Write main.rs"});
+        rows.push(json!({"type":"function_call","name":"bash","arguments":args.to_string(),"call_id":i.to_string()}));
+        rows.push(json!({"type":"function_call_output","call_id":i.to_string(),"output":format!("exit status: {status}\n")}));
+    }
+    let saved = rows.clone();
+    plan_step(&mut rows, "");
+    assert_eq!(rows[1..], saved[1..]);
+    let args = rows[0]["arguments"].as_str().unwrap();
+    assert!(args.len() < 200 && args.contains("main.rs"));
 }

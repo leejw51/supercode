@@ -166,3 +166,90 @@ mod tests {
         assert!(!ready(tx.subscribe(), &[1, 4, 5]).await);
     }
 }
+
+// Retry the latest batch, or the latest task on a specific connected terminal.
+// Never transfer approval, dependency state or a command to a different GUID.
+pub(super) fn retry(
+    db: &rusqlite::Connection,
+    goal: &str,
+    list: &[Value],
+) -> Result<Option<HashMap<u64, String>>> {
+    let mut words = goal.split_whitespace();
+    if words.next() != Some("/retry") {
+        return Ok(None);
+    }
+    let only = words.next().map(str::parse::<u64>).transpose()?;
+    ensure!(
+        words.next().is_none() && only.is_none_or(|n| (1..=64).contains(&n)),
+        "Use /retry or /retry 02"
+    );
+    let mut tasks = HashMap::new();
+    let mut query=db.prepare("SELECT j.state,j.prerequisites,j.integration,n.assignment,
+          EXISTS(SELECT 1 FROM jobs child JOIN json_each(child.prerequisites) edge
+                 WHERE child.batch=j.batch AND edge.value=j.slot)
+        FROM jobs j
+        LEFT JOIN node_context n USING(batch,terminal)
+        WHERE j.terminal=?1 AND j.state!='idle' AND (?2 OR j.batch=(SELECT batch FROM jobs ORDER BY rowid DESC LIMIT 1))
+        ORDER BY j.rowid DESC LIMIT 1")?;
+    for (i, item) in list.iter().enumerate() {
+        let slot = item["slot"].as_u64().unwrap_or(i as u64 + 1);
+        if only.is_some_and(|n| n != slot) {
+            continue;
+        }
+        let mut rows = query.query(params![item["id"].as_str(), only.is_some()])?;
+        let Some(row) = rows.next()? else { continue };
+        if !matches!(
+            row.get::<_, String>(0)?.as_str(),
+            "failed" | "interrupted" | "review required"
+        ) {
+            continue;
+        }
+        ensure!(
+            row.get::<_, String>(1)? == "[]"
+                && !row.get::<_, bool>(2)?
+                && !row.get::<_, bool>(4)?,
+            "Node {slot:02} requires a new dependency plan"
+        );
+        let Some(task) = row.get::<_, Option<String>>(3)? else {
+            continue;
+        };
+        ensure!(
+            !task.ends_with(super::handoff::EXPORT),
+            "Create a new handoff plan for node {slot:02}"
+        );
+        ensure!(tasks.insert(slot, task).is_none(), "Duplicate node");
+    }
+    ensure!(
+        !tasks.is_empty(),
+        "No unfinished independent task on the selected connected nodes"
+    );
+    Ok(Some(tasks))
+}
+
+#[test]
+fn retry_follows_identity_and_skips_finished_nodes() -> Result<()> {
+    use serde_json::json;
+    let dir = tempfile::tempdir()?;
+    let db = open(&dir.path().join("queue.sqlite"))?;
+    let list = [json!({"id":"a","slot":2}), json!({"id":"b","slot":1})];
+    for (id, state) in [("a", "interrupted"), ("b", "verified")] {
+        db.execute(
+            "INSERT INTO jobs(batch,terminal,state) VALUES('g',?1,?2)",
+            params![id, state],
+        )?;
+        db.execute(
+            "INSERT INTO node_context(batch,terminal,assignment) VALUES('g',?1,?1)",
+            [id],
+        )?;
+    }
+    assert_eq!(
+        retry(&db, "/retry", &list)?.unwrap(),
+        HashMap::from([(2, "a".into())])
+    );
+    assert!(retry(&db, "/retry 01", &list).is_err());
+    assert!(retry(&db, "/retry 02", &list)?.is_some());
+    db.execute("UPDATE jobs SET prerequisites='[1]' WHERE terminal='a'", [])?;
+    assert!(retry(&db, "/retry 02", &list).is_err());
+    assert!(retry(&db, "run", &list)?.is_none());
+    Ok(())
+}

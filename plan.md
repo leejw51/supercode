@@ -4,6 +4,27 @@ Supercode takes a task from a selected folder through implementation, debugging 
 
 The [feature inventory](docs/features.md) defines acceptance tests for 21 workstreams. All remain open for at least one scenario. The offline inventory check maps 350 in-scope module names across nine roots. This measures planning coverage only.
 
+## Glimmer implementation and verification
+
+- Glimmer keeps recent calls, failure diagnostics and tool IDs. Older successful large writes are shortened in the model request. SQLite retains the full records.
+- For a full-stack web implementation, require a successful HTML response or browser assertion after the final edit. Reject plain text in the browser probe. Check the actual workflow separately. Missing evidence triggers targeted retries and can trigger an enabled Advisor.
+- In a disposable Rust and SQLite quiz project, the local model completed in 221 seconds with 14 calls and 144,472 tokens. Three generated tests passed. Mobile WebKit submitted four answers and SQLite retained the score after restart. The earlier run used 29 calls in 303 seconds and returned plain text.
+- Local Mac benchmark commands stay outside CI. `make benchai` uses Glimmer over Bash and SSH. `make compareai` runs the same generated repository and hidden checks in three CLI modes. It requires an exported OpenAI key. The hybrid case uses a temporary private settings file. The USD 0.05 estimate check runs before requests and cannot cap the final response cost.
+
+| Single run on the 1,028-file fixture | Calls | Tokens | Seconds | Estimated USD |
+| --- | ---: | ---: | ---: | ---: |
+| Glimmer via Bash | 5 | 19,623 | 17.8 | 0 |
+| Glimmer via isolated SSH | 5 | 24,142 | 23.0 | 0 |
+| CLI Glimmer | 5 | 20,363 | 22.1 | 0 |
+| CLI hybrid, no advice needed | 5 | 30,863 | 26.2 | 0 |
+| CLI OpenAI gpt-5.4-mini | 5 | 15,780 | 9.2 | 0.0097 |
+| Glimmer via Bash, repeat | 6 | 36,889 | 43.5 | 0 |
+| Glimmer via isolated SSH, repeat | 5 | 19,783 | 19.0 | 0 |
+
+All seven runs passed. These measurements cover a targeted three-module change. Repeat with multiple seeds, a real repository and a forced advisor recovery before drawing broader conclusions.
+
+The browser suite covers a stopped worker, resubmission on that GUID alone, reconnect and Quick Start. Master accepts `/retry` and `/retry 02` for independent work. Failed inventory reads get one automatic retry. Mutating commands require reconciliation. Dependency graphs and handoff approvals are never automatically replayed. The Unix CLI supports `background` and `follow`. Web parallel work uses the request ID and background result channel.
+
 ## Coding agent capability review
 
 Existing workflows cover planning, review, skills, project notes, snapshot
@@ -39,8 +60,8 @@ standalone Cargo build cannot clear a failed behavior check in the same turn.
 
 | Capability | Implemented | Further validation and work |
 | --- | --- | --- |
-| Worker handoff | Verified, approved JSON between dependent SSH workers with a central record per edge | File artifacts and restart recovery for in-flight plans |
-| Background tasks | Inspect and restart a selected local worker by task and worker number, cancel via web | Detached CLI jobs and live follow after a process restart |
+| Worker handoff | Approved JSON or a single source artifact up to 8 KiB between dependent SSH workers, with central receipts | Resume multi-node dependency graphs with renewed approvals |
+| Background tasks | Inspect and restart a selected local worker by task and worker number, cancel via web | Unix background and follow are implemented. Add cross-platform supervision and exit status reporting |
 | Questions | Scoped web and desktop choices, live reconnect, durable question and answer events | Restore pending questions across backend restarts |
 | Context and budgets | Per-model history thresholds, approximate tokens, saved tool output paging, shared batch request limits and metered usage | Model-specific tokenizers and strict prepayment for estimated charges |
 | Workspace recovery | Filtered worker drafts after edit calls, explicit selective recovery, conflict paths and undo | Recovery for commands interrupted before a snapshot |
@@ -50,7 +71,7 @@ standalone Cargo build cannot clear a failed behavior check in the same turn.
 
 | Priority | Tracking issue | Current scope |
 | --- | --- | --- |
-| P0 | [Master coordination](https://github.com/leejw51/supercode/issues/1) | Gate dependencies and run a final integration check. Approved JSON handoff is available. Next, support file artifacts. |
+| P0 | [Master coordination](https://github.com/leejw51/supercode/issues/1) | Gate dependencies and run a final integration check. Approved JSON handoff is available. File handoff and independent retries are available. Restore dependent work safely after interruption. |
 | P1 | [Context and memory](https://github.com/leejw51/supercode/issues/2) | Model-aware budgets, compaction and bounded retrieval |
 | P2 | [Background workers](https://github.com/leejw51/supercode/issues/3) | Child tasks, follow-ups and cancellation |
 | P3 | [Recovery](https://github.com/leejw51/supercode/issues/4) | Reconcile interrupted work before retry or reassignment |

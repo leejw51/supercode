@@ -81,6 +81,17 @@ pub enum Mode {
         #[command(flatten)]
         input: Input,
     },
+    /// Run one unattended task and print its private log ID
+    #[cfg(unix)]
+    Background {
+        #[command(flatten)]
+        agent: Agent,
+        #[arg(required = true, trailing_var_arg = true)]
+        words: Vec<String>,
+    },
+    /// Replay a background log and follow until the worker exits
+    #[cfg(unix)]
+    Follow { id: String },
     /// Generate an original image in the current directory (provider charges may apply)
     GenerateImage { prompt: String },
     /// Search and browse saved project records, newest first

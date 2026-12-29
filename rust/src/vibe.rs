@@ -1,4 +1,5 @@
 // Scheduling and per-account scrollback share a private SQLite database.
+mod artifact;
 pub(crate) mod budget;
 mod coordination;
 mod handoff;
@@ -357,7 +358,10 @@ pub fn handle_with_provider(
     let direct = if quick {
         HashMap::new()
     } else {
-        numbered_tasks(&goal)?
+        match coordination::retry(&db, &goal, list)? {
+            Some(assignments) => assignments,
+            None => numbered_tasks(&goal)?,
+        }
     };
     let repeat = if quick {
         None
@@ -615,7 +619,7 @@ async fn exchange(
     Ok((code, out, err))
 }
 
-const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the natural-language goal in any language. Decide which available nodes should work. Respect explicit node numbers. Use each slot's platform, tools and project markers to match tasks to existing work and compatible machines. Treat missing metadata as unknown. Markers indicate presence only. Never assume two slots share files. For 'each' or 'all', use every available project. For independent tasks distribute work without duplication. Each worker has its own isolated project. Return only {"tasks":["specific assignment for the first slot",null]} with exactly one entry per supplied slot in order, using null for unused nodes. Do not return commands. Optional dependencies are pairs [dependent slot, prerequisite slot] using supplied slot numbers. For example, "dependencies":[[3,1],[3,2]] waits for both 1 and 2 to verify before 3. Omit dependencies for independent work. Avoid cycles and idle slots. Dependencies only enforce ordering. No files are transferred. Only when one task needs a small non-sensitive JSON result from another, also list that dependency in handoffs, for example "handoffs":[[3,1]]. An approved handoff shares up to 512 bytes. Specify what data the sender should produce and how the recipient uses it. For a shared goal with an end-to-end check available on one project, assign that slot the specific final integration test and include "integration": its slot number. It automatically waits for all other assigned nodes. Omit integration for unrelated projects or independent runs. Never assume access to other nodes or their files."#;
+const PLANNER: &str = r#"You coordinate independent SSH projects. Understand the natural-language goal in any language. Decide which available nodes should work. Respect explicit node numbers. Use each slot's platform, tools and project markers to match tasks to existing work and compatible machines. Treat missing metadata as unknown. Markers indicate presence only. Never assume two slots share files. For 'each' or 'all', use every available project. For independent tasks distribute work without duplication. Each worker has its own isolated project. Return only {"tasks":["specific assignment for the first slot",null]} with exactly one entry per supplied slot in order, using null for unused nodes. Do not return commands. Optional dependencies are pairs [dependent slot, prerequisite slot] using supplied slot numbers. For example, "dependencies":[[3,1],[3,2]] waits for both 1 and 2 to verify before 3. Omit dependencies for independent work. Avoid cycles and idle slots. Dependencies only enforce ordering. For a small source file (one project-root file up to 8192 bytes, Python 3 required, explicit approval, destination must not exist) or non-sensitive JSON result needed from another task, also list that dependency in handoffs, for example "handoffs":[[3,1]]. An approved JSON handoff shares up to 512 bytes. Specify the exact filename for file handoffs. Specify what data the sender should produce and how the recipient uses it. For a shared goal with an end-to-end check available on one project, assign that slot the specific final integration test and include "integration": its slot number. It automatically waits for all other assigned nodes. Omit integration for unrelated projects or independent runs. Never assume access to other nodes or their files."#;
 
 async fn local_model(client: &reqwest::Client) -> Result<(String, String)> {
     let preferred = Provider::Ollama.model();
@@ -906,11 +910,18 @@ fn profile_labels(raw: &str) -> Value {
 }
 
 async fn project_profile(file: &std::path::Path, group: &str, t: &Target) -> Result<Value> {
-    let (code, raw) = timeout(
-        Duration::from_secs(10),
-        probe_project(t, &profile_command()),
-    )
-    .await??;
+    // Only the fixed inventory is safe to repeat after losing an SSH response.
+    // Never replay an edit, publication, or user command here.
+    let command = profile_command();
+    let inspect = || timeout(Duration::from_secs(10), probe_project(t, &command));
+    let (code, raw) = match inspect().await {
+        Ok(Ok(result)) => result,
+        _ => {
+            ensure!(!t.channel.stop.is_cancelled(), "SSH disconnected");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            inspect().await??
+        }
+    };
     ensure!(code == 0, "Project inventory unavailable");
     let mut profile = profile_labels(&raw);
     let db = open(file)?;
@@ -1035,6 +1046,13 @@ async fn dispatch_selected(
         routes = handoff::routes(&plan, &graph)?;
         tasks
     };
+    let endpoints = Arc::new(
+        targets
+            .iter()
+            .cloned()
+            .map(|t| (t.id.clone(), t))
+            .collect::<HashMap<_, _>>(),
+    );
     let exporters: HashSet<u64> = routes.values().flatten().copied().collect();
     batch.save_plan(&targets, &assignments, &graph, integration)?;
     let (outcomes, _) = tokio::sync::watch::channel(HashMap::new());
@@ -1043,6 +1061,7 @@ async fn dispatch_selected(
         let Some(assignment) = assignment else {
             continue;
         };
+        let endpoints = endpoints.clone();
         let sources = routes.remove(&target.slot).unwrap_or_default();
         let read_only = crate::project::mode(&assignment).is_some();
         let exporting = exporters.contains(&target.slot);
@@ -1055,7 +1074,7 @@ async fn dispatch_selected(
                 if let Some(index) = target.quick {
                     return quick_worker(&b, &c, &target, index).await;
                 }
-                let inbox = b.inbox(&target.id, &sources).await?;
+                let inbox = b.inbox(&target.id, &sources, &endpoints).await?;
                 let mut target = target.clone();
                 if !inbox.is_empty() {
                     let profile = target.profile.get_or_insert_with(|| json!({}));
@@ -1423,11 +1442,30 @@ async fn worker(
         (Some(profile), None)
     };
     t.channel.sync_idle_folder();
+    let recovery;
+    let master = if goal.split_whitespace().next() == Some("/retry") {
+        let original = open(&b.file)?
+            .query_row(
+                "SELECT m.goal FROM jobs j JOIN master_goals m USING(batch)
+            WHERE j.terminal=?1 AND j.state!='idle' AND m.goal NOT LIKE '/retry%'
+            ORDER BY j.rowid DESC LIMIT 1",
+                [&t.id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        recovery = format!(
+            "Retry after interruption or failure. Inspect current state first. Keep completed work, never replay uncertain side effects, and use no advisor. Original Master request:\n{original}"
+        );
+        recovery.as_str()
+    } else {
+        goal
+    };
     let mut shell = RemoteShell {
         batch: b,
         target: t,
         assignment,
-        master: goal,
+        master,
         profile,
         launchers,
         check: "other".into(),
@@ -1867,9 +1905,14 @@ mod tests {
                 [&t.id],
             )?;
             batch.verified(&t.id, t.slot as i64, "other")?;
+            assert_eq!(
+                execute(t, "printf %s \"$CARGO_NET_OFFLINE\"").await?,
+                (0, "true".to_string())
+            );
             let (code, out) = execute(t, "echo diagnostic >&2; exit 17").await?;
             assert_eq!((code, out.trim()), (17, "diagnostic"));
         }
+        artifact::exercise(&batch, &targets[0], &targets[1]).await?;
         let t = &targets[0];
         let work = home.join(t.cwd.trim_start_matches('/'));
         let extra = home.join("shared");

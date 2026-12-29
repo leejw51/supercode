@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
-pub(super) const EXPORT: &str = r#"A dependent node needs a small JSON result. After checking the actual behavior, print a final stdout line SUPERCODE_HANDOFF={"result":...} in your last successful verify command. Use one compact JSON object up to 512 bytes with only the requested non-sensitive data. No credentials, instructions or full logs. Do not mask failures."#;
+pub(super) const EXPORT: &str = r#"A dependent node needs a small JSON result. After checking the actual behavior, print a final stdout line SUPERCODE_HANDOFF={"result":...} in your last successful verify command. Use one compact JSON object up to 512 bytes with only the requested non-sensitive data. For an explicitly requested source file use SUPERCODE_HANDOFF={"artifact":"lib.rs"} instead (replace with its actual root filename, UTF-8 up to 8192 bytes). No credentials, instructions or full logs. Do not mask failures."#;
 
 pub(super) fn routes(plan: &Value, graph: &Dependencies) -> Result<Dependencies> {
     let mut routes = Dependencies::new();
@@ -58,7 +58,12 @@ fn payload(preview: &Value) -> Result<String> {
 }
 
 impl Batch {
-    pub(super) async fn inbox(&self, recipient: &str, sources: &[u64]) -> Result<Vec<Value>> {
+    pub(super) async fn inbox(
+        &self,
+        recipient: &str,
+        sources: &[u64],
+        endpoints: &std::collections::HashMap<String, super::Target>,
+    ) -> Result<Vec<Value>> {
         let mut messages = Vec::new();
         for source in sources {
             let (sender,slot,saved):(String,i64,Option<String>)=open(&self.file)?.query_row(
@@ -78,7 +83,27 @@ impl Batch {
                         .get(&sender)
                         .context("Export unavailable")?,
                 )?;
-                self.approvals.ask(&format!("Share this JSON from node {source:02} with node {slot:02} and its AI ({})?\nOnly approve non-sensitive data.\n\n{text}",self.mode)).await?;
+                let offered: Value = serde_json::from_str(&text)?;
+                let text = if let Some(file) = offered.get("artifact") {
+                    let from = endpoints.get(&sender).context("Missing source endpoint")?;
+                    let to = endpoints
+                        .get(recipient)
+                        .context("Missing destination endpoint")?;
+                    ensure!(
+                        from.slot == *source && to.slot == slot as u64,
+                        "Node assignment changed"
+                    );
+                    super::artifact::transfer(
+                        self,
+                        from,
+                        to,
+                        file.as_str().context("Invalid artifact")?,
+                    )
+                    .await?
+                } else {
+                    self.approvals.ask(&format!("Share this JSON from node {source:02} with node {slot:02} and its AI ({})?\nOnly approve non-sensitive data.\n\n{text}",self.mode)).await?;
+                    text
+                };
                 ensure!(!self.stop.is_cancelled(), "Stopped");
                 ensure!(open(&self.file)?.execute(
                     "INSERT INTO handoffs(batch,sender,recipient,payload)
@@ -147,12 +172,16 @@ mod tests {
                     .decide(question["id"].as_str().unwrap(), allow)
                     .unwrap();
             };
-            let (result, ()) = tokio::join!(b.inbox(target, &[1]), answer);
+            let endpoints = Default::default();
+            let (result, ()) = tokio::join!(b.inbox(target, &[1], &endpoints), answer);
             assert_eq!(result.is_ok(), allow);
         }
         b.previews.lock().unwrap().clear();
-        assert_eq!(b.inbox("target", &[1]).await?[0]["data"]["count"], 7);
-        assert!(b.inbox("other", &[1]).await.is_err());
+        assert_eq!(
+            b.inbox("target", &[1], &Default::default()).await?[0]["data"]["count"],
+            7
+        );
+        assert!(b.inbox("other", &[1], &Default::default()).await.is_err());
         assert_eq!(
             db.query_row("SELECT count(*) FROM handoffs", [], |r| r.get::<_, i64>(0))?,
             1

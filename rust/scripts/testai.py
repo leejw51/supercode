@@ -15,8 +15,11 @@ if (
 ):
     raise SystemExit("testai requires a local Mac outside CI.")
 parser = argparse.ArgumentParser()
-parser.add_argument("--benchmark", action="store_true")
-benchmark = parser.parse_args().benchmark
+options = parser.add_mutually_exclusive_group()
+options.add_argument("--benchmark", action="store_true")
+options.add_argument("--compare", action="store_true")
+args = parser.parse_args()
+benchmark = args.benchmark
 key = "" if benchmark else os.environ.get("OPENAI_API_KEY", "").strip()
 if not benchmark and not key:
     raise SystemExit("Export OPENAI_API_KEY for the two billable test cases.")
@@ -46,8 +49,10 @@ artifacts = (json.loads(line) for line in build.stdout.splitlines())
     and item["profile"]["test"]
 ]
 providers = ("bench",) if benchmark else ("glimmer", "openai")
+if args.compare:
+    providers = ("local", "hybrid", "cloud")
 for provider in providers:
-    for mode in ("local", "ssh"):
+    for mode in (("cli",) if args.compare else ("local", "ssh")):
         print(f"Testing {provider} / {mode}", flush=True)
         with tempfile.TemporaryDirectory(dir="/private/tmp") as home:
             env = dict(
@@ -68,12 +73,30 @@ for provider in providers:
                     SUPERCODE_MAX_REQUESTS="7",
                     SUPERCODE_MAX_TASK_USD="0.05",
                 )
+            if args.compare:
+                env.update(
+                    SUPERCODE_MAX_REQUESTS="8" if provider == "cloud" else "24",
+                    SUPERCODE_MAX_TASK_USD="0.05",
+                    OPENAI_MODEL="gpt-5.4-mini",
+                )
+                if provider == "cloud":
+                    env["OPENAI_API_KEY"] = key
+                if provider == "hybrid":
+                    env["SUPERCODE_ADVISOR"] = "on"
+                    # Automatic Advisor reads only saved credentials. This private
+                    # throwaway home is outside the sandboxed project.
+                    config = Path(home) / ".supercode"
+                    config.mkdir(mode=0o700)
+                    settings = config / "settings.jsonl"
+                    settings.touch(mode=0o600)
+                    settings.write_text(json.dumps(["OPENAI_API_KEY", key]) + "\n")
+            test = "compare_cli" if args.compare else "repair"
             result = subprocess.run(
                 [
                     binary,
                     "--ignored",
                     "--exact",
-                    "vibe::tests::testai::repair",
+                    f"vibe::tests::testai::{test}",
                     "--nocapture",
                 ],
                 env=env,

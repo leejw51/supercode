@@ -8,6 +8,8 @@ mod advisor;
 mod album;
 mod audit;
 mod auth;
+#[cfg(unix)]
+mod background;
 mod checkpoint;
 mod cli;
 mod code_preview;
@@ -51,6 +53,7 @@ mod stream;
 mod terminal;
 mod vibe;
 mod web;
+mod web_check;
 mod workspace;
 mod event_capnp {
     include!(concat!(env!("OUT_DIR"), "/event_capnp.rs"));
@@ -385,6 +388,10 @@ async fn run(mode: Mode, choice: Option<Provider>) -> Result<()> {
             return Ok(());
         }
         Mode::Server(_) => unreachable!(),
+        #[cfg(unix)]
+        Mode::Background { agent, words } => return background::launch(agent, choice, words),
+        #[cfg(unix)]
+        Mode::Follow { id } => return background::follow(&id).await,
         Mode::Run { agent, input } => (agent, input),
     };
     let local = Provider::selected(agent.local, choice).await?;

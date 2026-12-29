@@ -673,7 +673,7 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             hub.web_results.remove(&id);
             if let Some(request) = v["requestId"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()) {
                 hub.web_requests.insert(id, request);
-                if v["background"] == true && v["input"].as_str().is_some_and(|s| !s.trim_start().starts_with(['/', '!'])) {
+                if v["background"] == true && v["input"].as_str().is_some_and(|s| !s.trim_start().starts_with(['/', '!']) || s.split_whitespace().next() == Some("/parallel")) {
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     hub.web_results.insert(id, rx);
                     reply = Some(tx);

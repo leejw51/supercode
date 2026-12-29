@@ -15,7 +15,7 @@ const assert = require('node:assert')
     const probe = require('./ui-probe.cjs')
     let broken = true
     const server = require('node:http').createServer((req, res) => {
-      res.setHeader('Content-Type', 'text/html')
+      res.setHeader('Content-Type', req.url === '/plain' ? 'text/plain' : 'text/html')
       if (req.url === '/frames') return res.end('<iframe src="/form"></iframe>')
       if (req.url === '/form')
         return res.end(`
@@ -37,6 +37,7 @@ const assert = require('node:assert')
         ],
       }
       await assert.rejects(probe(browser, { ...spec, url: 'https://example.invalid' }), /loopback/)
+      await assert.rejects(probe(browser, { ...spec, url: spec.url + '/plain' }), /HTML document/)
       await assert.rejects(probe(browser, spec), /Timeout/)
       broken = false
       assert.match(await probe(browser, spec), /PASS 1/)
@@ -862,8 +863,13 @@ const assert = require('node:assert')
         } while (finished.running && Date.now() < deadline)
         assert.equal(finished.running, false)
         assert(finished.usage.attempts > 0 && finished.usage.reported.tokens > 0)
-        await p.waitForSelector('#vibeUsage:visible')
-        assert.match(await p.innerText('#vibeUsage'), /tokens|토큰/)
+        await p.waitForSelector('#tokenMeter:visible')
+        await p.waitForFunction(({ local, cloud }) => {
+          const label = document.querySelector('#tokenMeter').getAttribute('aria-label') || ''
+          return /Latest batch|최근 배치/.test(label) &&
+            label.includes(' ' + local.tokens + ' · ') &&
+            label.includes(' ' + cloud.tokens)
+        }, finished.usage.sources)
         assert.equal(finished.batch, waiting.batch)
         const result = finished.rows.find(r => r.slot === 2)
         assert.equal(result.state, stop ? 'blocked' : 'verified')
@@ -904,6 +910,23 @@ const assert = require('node:assert')
       assert.equal(await p.locator('.vsNode[data-phase]').count(), 2)
       await p.waitForSelector('.vsProgress:visible, .vsWaiting', { state: 'hidden' })
       console.log('PASS explicit routing without idle workers')
+      await p.fill('#vibeGoal', '01: check routing\n02: check routing')
+      await p.click('#vibeRun')
+      await p.waitForFunction(async () => {
+        const v = await api('vibe-status')
+        return v.running && v.rows.some(r => r.slot === 2 && r.state === 'thinking')
+      })
+      await p.evaluate(id => api('vibe-stop', { id }), four[1])
+      await p.click('.vsRetry:visible')
+      assert.equal(await p.inputValue('#vibeGoal'), '/retry 02')
+      await p.click('#vibeRun')
+      await p.waitForFunction(async id => {
+        const v = await api('vibe-status')
+        return !v.running && v.rows.length === 1 && v.rows[0].id === id && v.rows[0].state === 'verified'
+      }, four[1], { timeout: 16000 })
+      await p.selectOption('#vibeNotice', '')
+      const retried = await p.evaluate(() => api('vibe-status'))
+      console.log('PASS retry only interrupted node 02')
       await p.evaluate(async (ids) => {
         for (const id of ids) await api('disconnect', { id })
       }, four)
@@ -940,7 +963,7 @@ const assert = require('node:assert')
       await p.click('#vibeQuick')
       for (let i = 0; i < 3; i++) {
         await p.waitForSelector('#sshPrompt[open]')
-        assert.equal((await p.evaluate(() => api('vibe-status'))).batch, routed.batch)
+        assert.equal((await p.evaluate(() => api('vibe-status'))).batch, retried.batch)
         await approveGridLogin()
       }
       console.log('PASS Offline reconnect and Quick Start authentication before dispatch')

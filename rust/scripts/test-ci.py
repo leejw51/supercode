@@ -31,7 +31,14 @@ class OfflineCI(unittest.TestCase):
 
     def test_live_targets_are_blocked(self):
         for flag in ["CI", "GITHUB_ACTIONS"]:
-            for target in ["test-agent-live", "test-phonebook-live", "test-model-openai"]:
+            for target in [
+                "test-agent-live",
+                "test-phonebook-live",
+                "test-model-openai",
+                "testai",
+                "benchai",
+                "compareai",
+            ]:
                 with self.subTest(flag=flag, target=target):
                     result = subprocess.run(
                         ["make", "-n", target],

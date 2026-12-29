@@ -39,7 +39,8 @@ fn inspect(script: &str, depth: u8) -> Result<()> {
             ]
             .iter()
             .any(|op| compact.contains(op)),
-            "{BLOCKED}"
+            "{BLOCKED} File removal in script on logical line {}. Nothing ran. Omit cleanup and deletion even in generated test files. For SQLite use a new path such as 'test-' + uuid.uuid4().hex + '.db' per test run.",
+            index + 1
         );
         let spaced = line.replace([';', '|', '&', '(', ')', '`'], " ; ");
         let words = shell_words::split(&spaced)
@@ -76,6 +77,7 @@ fn inspect(script: &str, depth: u8) -> Result<()> {
                 let harmful = match exe {
                     "rm" | "rmdir" | "unlink" | "shred" | "truncate" | "srm" | "mkfs"
                     | "diskutil" => true,
+                    "pkill" | "killall" => true,
                     "dd" => rest.iter().any(|s| s.starts_with("of=")),
                     "find" => {
                         has("-delete")
@@ -139,6 +141,13 @@ fn inspect(script: &str, depth: u8) -> Result<()> {
 }
 
 #[test]
+fn protect_unrelated_services() {
+    assert!(check("nohup /usr/bin/pkill -f target/debug/app").is_err());
+    assert!(check("make build && killall app").is_err());
+    assert!(check("kill -TERM \"$pid\"").is_ok());
+}
+
+#[test]
 fn check_compound_commands_and_probe_scripts() {
     for cmd in [
         "echo ok && /bin/rm -rf .",
@@ -186,4 +195,18 @@ fn blocked_batch_reports_location_without_echoing_data() {
         .to_string();
     assert!(msg.contains("logical line 3"));
     assert!(!msg.contains("private-name"));
+}
+
+#[test]
+fn blocked_test_cleanup_offers_a_fresh_database_without_exposing_names() {
+    let reason = check("cat > tests.py <<'PY'\nif os.path.exists(db): os.remove(private_name)\nPY")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        reason.starts_with(BLOCKED)
+            && reason.contains("logical line 2")
+            && reason.contains("uuid.uuid4")
+    );
+    assert!(!reason.contains("private_name"));
+    check("cat > tests.py <<'PY'\nimport uuid\ndb='test-' + uuid.uuid4().hex + '.db'\nPY").unwrap();
 }

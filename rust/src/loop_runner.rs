@@ -384,6 +384,7 @@ impl Api {
             && task::implementation(request);
         let mut task = task::Task::new(request, &session.items);
         task.pinned = objective.is_some();
+        task.web.offline_ssh = !local;
         let review =
             !local || objective.is_some() || recovery.is_some() || task::implementation(prompt);
         let start = session.items.len();
@@ -578,6 +579,13 @@ impl Api {
                         body["tools"][0]["description"] = json!(
                             "Execute Bash in this SSH project. Each call starts at the project root. Output is a bounded text preview. Use available project tools directly."
                         );
+                    }
+                    if task.web.required && mode.is_none() {
+                        body["instructions"] = json!(format!(
+                            "{}\n{}",
+                            body["instructions"].as_str().unwrap(),
+                            task.web.guide()
+                        ));
                     }
                     if empty && !task.used_bash() {
                         body["instructions"] = json!(format!(

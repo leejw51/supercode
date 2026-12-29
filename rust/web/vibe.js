@@ -985,7 +985,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     const draft = goal.value.trim() || 'run'
     const numbered = /^\s*(?:node|노드)?\s*\d+(?:\s*[,，]\s*\d+)*\s*[:：]/im.test(draft)
     const text =
-      chosen && targets.length && !numbered
+      chosen && targets.length && !numbered && !/^\/retry(?:\s|$)/.test(draft)
         ? String(targets[0].slot).padStart(2, '0') + ': ' + draft
         : draft
     if (busy || !targets.length) return
@@ -1229,7 +1229,9 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
   const outcome = $('vibeStatus')
   const jump = node('button', 'vsJump')
   jump.hidden = true
-  strip.before(jump)
+  const retry = node('button', 'vsRetry')
+  retry.hidden = true
+  strip.before(jump, retry)
   const meter = node('div', 'vsMeter')
   meter.setAttribute('aria-hidden', 'true')
   meter.append(node('div', ''))
@@ -1239,6 +1241,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     const answered = rows.some((r) => r.state === 'answered')
     const done = rows.filter((r) => r.state === 'verified' || r.state === 'answered').length
     meter.hidden = !cards.size || !rows.length
+    retry.hidden = true
     if (meter.hidden) delete outcome.dataset.result
     if (meter.hidden) {
       jump.hidden = true
@@ -1287,6 +1290,21 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     jump.title = ko ? phaseNames[problem.state] : problem.state
     jump.setAttribute('aria-label', text + ' · ' + jump.title)
     jump.onclick = () => frameNode(card.button)
+    if (!data.running && !problem.integration && !problem.prerequisites?.length &&
+        !rows.some(r => r.prerequisites?.includes(problem.slot)) &&
+        ['failed', 'interrupted'].includes(problem.state) && available().some(t => t.id === problem.id)) {
+      retry.hidden = false
+      retry.textContent = ko ? '↻ 재시도' : '↻ Retry'
+      retry.title = ko ? '이 노드의 재시도 명령 입력' : 'Prepare retry for this node'
+      retry.onclick = () => {
+        const target = available().find(t => t.id === problem.id)
+        if (!target || busy || goal.value.trim()) return goal.focus()
+        notice.value = target.id
+        updateMaster()
+        goal.value = '/retry ' + String(target.slot).padStart(2, '0')
+        goal.focus({ preventScroll: true })
+      }
+    }
   }
   function updateStrip(rows) {
     const states = new Map(rows.filter((r) => r.state !== 'idle').map((r) => [r.id, r.state]))
