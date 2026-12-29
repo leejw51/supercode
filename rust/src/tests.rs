@@ -463,7 +463,7 @@ pub(crate) fn scripted_model(
             } else {
                 (
                     "200 OK",
-                    json!({"status":"completed","usage":{"input_tokens":20,"output_tokens":5},"output":[output]}),
+                    json!({"status":"completed","usage":{"input_tokens":20,"output_tokens":5},"output":output.get("mock_calls").cloned().unwrap_or_else(||json!([output]))}),
                 )
             };
             let response = response.to_string();
@@ -1186,7 +1186,11 @@ async fn interrupted_turn_restores_goal_progress_and_usage() -> Result<()> {
 
 #[test]
 fn make_defaults_respect_user_overrides() -> Result<()> {
-    let remote = harness::instructions(Provider::Ollama, "ssh://private", true)?;
+    let remote = harness::instructions(
+        Provider::Ollama,
+        "ssh://private",
+        crate::executor::Capabilities::ISOLATED,
+    )?;
     assert!(remote.contains("Choose tools, commands"));
     for unavailable in [
         "$SUPERCODE",
@@ -1197,7 +1201,7 @@ fn make_defaults_respect_user_overrides() -> Result<()> {
     ] {
         assert!(!remote.contains(unavailable), "{unavailable}");
     }
-    let prompt = harness::instructions(Provider::Openai, ".", false)?;
+    let prompt = harness::instructions(Provider::Openai, ".", crate::executor::Capabilities::HOST)?;
     for instructions in [&prompt, &remote] {
         assert!(instructions.contains("implement the UI in Rust too"));
         assert!(instructions.contains("Keep TLS verification enabled"));
@@ -2641,5 +2645,97 @@ async fn custom_server_tool_background_port() -> Result<()> {
     assert_eq!(s.server.snapshot(cwd)?.unwrap()["port"], port);
     s.server.handle(cwd, "/server stop").await?;
     assert!(s.server.snapshot(cwd)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn glimmer_run_skips_test_and_finishes_on_program_output() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().to_str().unwrap();
+    std::fs::write(
+        dir.path().join("Makefile"),
+        "test:\n\t@touch unwanted\nrun:\n\t@echo demo-ok\n",
+    )?;
+    let mut s = store::Session::open(dir.path().into(), cwd, false)?;
+    let (mut api, mock) = scripted_model(vec![
+        step("t", "verify", "make test"),
+        step("r", "verify", "make run"),
+    ])?;
+    api.model = "muse-glimmer-1.5:30b".into();
+    api.turn(&mut s, "run", &vec![]).await?;
+    assert_eq!(mock.join().unwrap()?.len(), 2);
+    assert!(!dir.path().join("unwanted").exists());
+    assert!(
+        s.items
+            .iter()
+            .any(|v| v["output"].as_str().is_some_and(|o| o.contains("demo-ok")))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn glimmer_batch_stops_on_failure_and_preserves_call_pairs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = store::Session::open(dir.path().into(), dir.path().to_str().unwrap(), false)?;
+    let (mut api, mock) = scripted_model(vec![
+        json!({"mock_calls":[step("one","edit","printf first > marker"),step("two","verify","false"),step("three","edit","printf wrong > marker")]}),
+        step("fixed", "verify", "test $(cat marker) = first"),
+        reply("Verified"),
+        reply("DONE"),
+    ])?;
+    api.model = "muse-glimmer-1.5:30b".into();
+    api.turn(&mut s, "write first in marker and check", &vec![])
+        .await?;
+    let requests = mock.join().unwrap()?;
+    assert_eq!(requests[0]["parallel_tool_calls"], true);
+    let results: Vec<_> = requests[1]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["type"] == "function_call_output")
+        .collect();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[2]["call_id"], "three");
+    assert!(results[2]["output"].as_str().unwrap().contains("Skipped"));
+    assert_eq!(std::fs::read_to_string(dir.path().join("marker"))?, "first");
+    Ok(())
+}
+
+#[test]
+fn matching_diagnostics_require_new_strategy_without_cloud_on_first_failure() -> Result<()> {
+    let mut t = task::Task::new("fix compiler error", &[]);
+    for i in 0..2 {
+        t.command(&format!("make test CASE={i}"))?;
+        t.result(
+            "call",
+            "verify",
+            false,
+            "error[E0308]: mismatched types",
+            false,
+        );
+        assert_eq!(t.advice_reason().is_some(), i == 1);
+    }
+    let mut notes = vec![];
+    t.feedback(&mut notes);
+    assert!(
+        notes[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Change approach")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_only_returns_failure_without_retrying_or_repairing() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path().join("work");
+    std::fs::create_dir(&work)?;
+    std::fs::write(work.join("demo.sh"), "echo failed; exit 7")?;
+    let mut session = store::Session::open(tmp.path().join("db"), work.to_str().unwrap(), false)?;
+    let (api, mock) = scripted_model(vec![step("run", "verify", "bash demo.sh")])?;
+    let answer = api.turn(&mut session, "run", &vec![]).await?;
+    assert!(answer.contains("status 7"), "{answer}");
+    assert_eq!(mock.join().unwrap()?.len(), 1);
     Ok(())
 }

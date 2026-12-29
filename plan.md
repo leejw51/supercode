@@ -4,6 +4,39 @@ Supercode takes a task from a selected folder through implementation, debugging 
 
 The [feature inventory](docs/features.md) defines acceptance tests for 21 workstreams. All remain open for at least one scenario. The offline inventory check maps 350 in-scope module names across nine roots. This measures planning coverage only.
 
+## Super mode design
+
+Give the model maximum freedom within the user's permissions. Keep the harness small and shared across local Bash and Bash over SSH. The model chooses the relevant projects, tools, commands, implementation strategy and verification steps from the goal and available context. The harness supplies execution, history, cancellation, resource limits and permission enforcement. Preserve explicit targets, workspace isolation and credential protection.
+
+## Agent performance and reliability
+
+- [x] Keep full SQLite history per session and SSH node. Compare overlapping plain cat and sed reads in the model request. Refresh the source before comparing so manual changes are visible.
+- [x] Accept batched Glimmer actions. Execute in order and check each command separately. Stop the batch on failure and preserve the tool response IDs.
+- [x] Detect repeated diagnostics and guide repair. Request an early summary for verified web builds while retaining final review. Skip redundant follow-up checks for recognized run-only launches.
+- [x] Bound concurrent Glimmer inference to two requests per process. Release the slot while Bash or SSH works. Keep automatic advice gated by repeated difficulty and cloud settings.
+- [x] Persist an offline Cargo home inside each SSH project. Never mount the host Cargo home or its credentials. A fresh offline node still needs vendored dependencies or an available system library.
+- [x] Show completed AI, queue and command times, usage, cached input share and repeats for the latest turn per worker. Cache share uses provider token counts. Master planning and browser overhead are outside worker totals.
+- [ ] Benchmark multiple fresh and warm runs per workflow. Track correct browser submissions and data after restart separately from agent completion. Measure four-node throughput and queue delay before changing concurrency defaults.
+
+### Shared coding engine
+
+- [x] Route local sessions, SSH assignments and Quick Start through the same turn, model tool schema, history compaction, repair, verification and completion loop. Quick Start supplies exercise prompts only. Bundled solutions are test fixtures.
+- [x] Keep project reads and command execution behind the workspace interface. Never use controller paths for SSH edits. Expose the actual sandbox capabilities, including network, managed services and host file access. A successful offline handler check does not demonstrate browser operation.
+- [x] Replay the same seven model responses over local Bash and isolated OpenSSH. Compare commands, tool schema, review steps and generated files. Keep the elapsed times diagnostic, without a CI speed threshold.
+- [x] Skip planning for one SSH node. For multiple candidates let the selected model match the request to project inventory and recent assignment history by GUID. Preserve explicit targets.
+- [ ] Repeat the full Rust and SQLite web benchmark with multiple samples. Compare browser submissions after restart, retry counts and inference time separately from SSH overhead.
+
+### Single-node quiz after shared execution changes
+
+One local Glimmer run per path with Advisor disabled. WebKit submission to completion took 291.8 s locally (24 calls) and 243.2 s over isolated loopback SSH (17 calls). Before bypassing single-node planning, SSH took 533.6 s (33 calls including planning). Generated implementations differed. Both scored 5/5, 0/5 and 2/5 with SQLite persistence after restart. The SSH app passed in Chromium but WebKit navigation sometimes timed out.
+
+### Earlier single-node quiz benchmark
+
+One fresh WebKit run per mode with local Glimmer and cloud advice disabled. Time to UI completion was 291 s for local Bash (17 model calls, 268 s inference, 22 s Bash) and about 667 s for isolated loopback SSH (42 worker calls, 652 s inference, 9 s commands). The SSH run includes a rejected command and retries. The generated apps used different stacks. This is a diagnostic sample, not a throughput guarantee.
+
+- Local scoring and SQLite restart checks passed. SSH handler tests passed but an independent WebKit POST lost its connection. The generated server stopped reading at the header boundary.
+- [ ] Verify split HTTP requests through an in-memory transport in offline mode and distinguish handler-only results from browser coverage. Repeat both runs after the new database path and HTTP guidance.
+
 ## Glimmer implementation and verification
 
 - Glimmer keeps recent calls, failure diagnostics and tool IDs. Older successful large writes are shortened in the model request. SQLite retains the full records.

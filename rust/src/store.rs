@@ -66,6 +66,7 @@ impl Library {
                 id INTEGER PRIMARY KEY, session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
                 cwd TEXT NOT NULL, goal INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch()),
                 kind TEXT NOT NULL, detail TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS progress_engine ON agent_progress(id) WHERE kind='engine';
              CREATE INDEX IF NOT EXISTS progress_session ON agent_progress(session,cwd,id);",
             "CREATE TABLE IF NOT EXISTS edit_hooks(
                 session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,

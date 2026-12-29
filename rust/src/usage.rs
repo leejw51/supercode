@@ -413,6 +413,10 @@ pub fn project(
         if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_progress')",[],|r|r.get::<_,bool>(0))? {continue;}
         if selected == provider && ids.contains(&id) {
             task = dashboard(&db, id, &base)?;
+            if task.is_object() {
+                task["performance"] =
+                    serde_json::json!(crate::efficiency::performance(&db, Some(id), Some(&base))?);
+            }
         }
         split.add(&db, &ids, Some(&base))?;
     }

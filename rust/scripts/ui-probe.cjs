@@ -86,6 +86,12 @@ async function probe(browser, spec) {
             if (typeof step.value !== 'boolean') throw Error('Expected boolean')
             await locator.setChecked(step.value)
             break
+          case 'checked':
+            await locator.waitFor({ state: 'visible' })
+            if (typeof step.value !== 'boolean' || (await locator.isChecked()) !== step.value)
+              throw Error('Selection mismatch')
+            assertions++
+            break
           case 'expect':
             if (typeof step.value !== 'string' || !step.value.trim())
               throw Error('Expected visible text')
@@ -105,7 +111,7 @@ async function probe(browser, spec) {
             throw Error('Unsupported browser action')
         }
       } catch (e) {
-        const reason = e.name === 'TimeoutError' ? 'Timeout' : 'Action failed'
+        const reason = e.name === 'TimeoutError' ? 'Timeout' : step.action === 'checked' ? 'Selection mismatch. Check radio group names' : 'Action failed'
         throw Error(reason + ' at step ' + (index + 1))
       }
       if (pendingDialog) throw Error('Missing dialog at step ' + (index + 1))

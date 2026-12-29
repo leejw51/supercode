@@ -90,6 +90,51 @@ function renderRows(target, rows) {
 let usageVersion = 0
 function watchUsage() {
   const version = ++usageVersion
+  const performancePanel = element('section', '', 'panel engineTimes')
+  performancePanel.id = 'engineTimes'
+  $('engineTimes')?.remove()
+  $('metrics').before(performancePanel)
+  const ko = document.documentElement.lang === 'ko'
+  const timing = { coding: [], shell: [] }
+  const updateTiming = (mode, entries = []) => {
+    timing[mode] = entries
+    const rows = [...timing.coding, ...timing.shell]
+    performancePanel.hidden = !rows.length
+    if (!rows.length) return
+    const table = document.createElement('table')
+    const head = table.createTHead().insertRow()
+    for (const title of ko
+      ? ['실행 위치', 'AI 응답', '대기열', 'Bash', '호출', '토큰', '입력 캐시', '반복']
+      : ['Worker', 'AI time', 'Queue', 'Bash', 'Calls', 'Tokens', 'Cached input', 'Repeats']) {
+      head.append(element('th', title))
+    }
+    const seconds = (n) => (n / 1000).toFixed(2) + 's'
+    const body = table.createTBody()
+    for (const item of rows) {
+      const row = body.insertRow()
+      const label =
+        item.slot == null ? 'Vibe Coding' : 'SSH · ' + String(item.slot).padStart(2, '0')
+      row.append(element('th', label))
+      for (const value of [
+        seconds(item.ai),
+        seconds(item.queue),
+        seconds(item.bash),
+        item.calls,
+        count(item.tokens),
+        item.cache == null ? '—' : item.cache.toFixed(1) + '%',
+        item.repeats,
+      ]) {
+        row.insertCell().textContent = value
+      }
+    }
+    const heading = element(
+      'div',
+      ko ? '최근 실행 · 완료된 단계 기준' : 'Latest run per worker · completed steps',
+      'eyebrow',
+    )
+    performancePanel.replaceChildren(heading, table)
+  }
+  performancePanel.hidden = true
   const count = (n) => (n == null ? '—' : n.toLocaleString())
   const render = (id, u, fallback) => {
     if (document.documentElement.lang === 'ko') {
@@ -181,12 +226,16 @@ function watchUsage() {
         api('vibe-status', { summaryOnly: true })
           .then((batch) => {
             if (!current()) return
+            updateTiming('shell', batch.performance)
             summary.hidden = !batch.hasBatch
             summary.textContent = batch.summary
             summary.dataset.running = String(batch.running)
           })
           .catch(() => {
-            if (current()) summary.hidden = true
+            if (current()) {
+              summary.hidden = true
+              updateTiming('shell')
+            }
           })
           .finally(() => {
             pending = false
@@ -194,9 +243,13 @@ function watchUsage() {
       }
       const u = await api('task-usage', { session, provider })
       if (!current()) return
+      updateTiming('coding', u?.task?.performance)
       show(u, 'No token usage reported')
     } catch {
-      if (current()) show(null, 'Token usage unavailable')
+      if (current()) {
+        updateTiming('coding')
+        show(null, 'Token usage unavailable')
+      }
     } finally {
       if (version === usageVersion) setTimeout(update, 2000)
     }

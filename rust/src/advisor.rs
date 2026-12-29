@@ -135,7 +135,7 @@ pub async fn automatic(
     reason: &'static str,
     remote: Option<(&BatchAdvice, &str)>,
 ) -> Result<Option<String>> {
-    if !config()["enabled"].as_bool().unwrap_or(false) {
+    if !allowed() || !config()["enabled"].as_bool().unwrap_or(false) {
         return Ok(None);
     }
     let Some(text) = automatic_brief(request, reason, remote) else {

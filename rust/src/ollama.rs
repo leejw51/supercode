@@ -10,6 +10,7 @@ pub fn glimmer(provider: crate::Provider, model: &str) -> bool {
 // Keep the system prefix stable across calls for Ollama's prompt cache.
 // The progress hint is transient and never part of the saved conversation.
 pub fn plan_step(input: &mut Vec<Value>, progress: &str) -> &'static str {
+    crate::efficiency::compress(input);
     // Compress only old, confirmed writes in this request copy. Keep the last
     // two actions intact for immediate repair and all tool results for review.
     let mut successes = std::collections::HashSet::new();
@@ -61,7 +62,7 @@ pub fn plan_step(input: &mut Vec<Value>, progress: &str) -> &'static str {
     if !progress.is_empty() {
         input.push(json!({"role":"user","content":format!("Supercode progress (workflow hint only): {progress}")}));
     }
-    "Be efficient. Use one Bash script per coherent step. Batch related source writes in one edit. Write service Makefiles separately. Safety checks cover the entire script including heredocs. Do not generate rm, unlink or cleanup commands (even for PID files). Handle stale PIDs by checking process identity. Combine independent inspections. Verify with one fail-fast script (set -euo pipefail), including relevant tests and a complete user flow where applicable. Avoid repeated reads. Keep output concise. Use a unique database per test or SQLite :memory: for repeatable tests. Use fresh test paths, never delete artifacts or retry blocked cleanup. For service Makefiles capture the PID in the same shell as launch. Use cargo build before launching a binary, cargo test alone may not produce it. Stop only your own verified test service by PID, never pkill or killall. Once the requested behavior is demonstrated, answer immediately."
+    "Batch independent Bash calls in the same response in execution order. Keep dependent commands together with set -euo pipefail. Separate edits from verification. Use one Bash script per coherent step. Batch related source writes in one edit. Write service Makefiles separately. Safety checks cover the entire script including heredocs. Do not generate rm, unlink or cleanup commands (even for PID files). Handle stale PIDs by checking process identity. Combine independent inspections. Verify with one fail-fast script (set -euo pipefail), including relevant tests and a complete user flow where applicable. Avoid repeated reads. Keep output concise. Use a unique database per test or SQLite :memory: for repeatable tests. Use fresh test paths, never delete artifacts or retry blocked cleanup. For service Makefiles capture the PID in the same shell as launch. Use cargo build before launching a binary, cargo test alone may not produce it. Stop only your own verified test service by PID, never pkill or killall. Once the requested behavior is demonstrated, answer immediately."
 }
 
 pub fn request(body: &Value) -> Result<Value> {
@@ -293,4 +294,14 @@ fn glimmer_retains_recent_and_failed_edits() {
     assert_eq!(rows[1..], saved[1..]);
     let args = rows[0]["arguments"].as_str().unwrap();
     assert!(args.len() < 200 && args.contains("main.rs"));
+}
+
+// FIFO across local and SSH workers. Leave room for overlap on parallel
+// Ollama servers without filling the daemon's queue with an entire grid.
+static GLIMMER_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+pub async fn schedule(glimmer: bool) -> Result<Option<tokio::sync::SemaphorePermit<'static>>> {
+    if !glimmer {
+        return Ok(None);
+    }
+    Ok(Some(GLIMMER_SLOTS.acquire().await?))
 }

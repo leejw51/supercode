@@ -13,6 +13,7 @@ mod background;
 mod checkpoint;
 mod cli;
 mod code_preview;
+mod executor;
 mod hooks;
 mod images;
 mod journal;
@@ -23,6 +24,7 @@ mod ollama;
 mod platform;
 mod privacy;
 mod probe;
+mod program;
 mod project;
 mod provider;
 mod pty;
@@ -33,6 +35,7 @@ use cli::Mode;
 use provider::Provider;
 mod desktop;
 mod edit;
+mod efficiency;
 mod files;
 mod generation;
 mod harness;
@@ -174,7 +177,12 @@ impl Api {
             Provider::Ollama => Some("local:ollama"),
             _ => None,
         };
+        let queued = std::time::Instant::now();
         let _batch_gate = vibe::budget::gate().await?;
+        let _local_slot = ollama::schedule(ollama::glimmer(self.provider, &self.model)).await?;
+        ensure!(!activity::cancelled(), "Cancelled");
+        let queue_ms = queued.elapsed().as_millis();
+        let inference = std::time::Instant::now();
         let response = if once {
             journal::reserve(price_model)?;
             req.send().await?
@@ -190,6 +198,10 @@ impl Api {
             return Ok(json!({"overflow":true}));
         }
         let mut data = stream::read(response).await?;
+        journal::record(
+            "timing",
+            json!({"ai_ms":inference.elapsed().as_millis(),"queue_ms":queue_ms}),
+        )?;
         if native && status.is_success() {
             data = ollama::response(&data, body.get("format").is_some())?;
         }

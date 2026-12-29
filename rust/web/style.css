@@ -4263,3 +4263,31 @@ body,
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+#dashboard .engineTimes {
+  overflow: auto;
+  max-height: 340px;
+  margin-top: 14px;
+}
+.engineTimes table {
+  width: 100%;
+  margin-top: 10px;
+  font: 13px var(--mono, monospace);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  border-spacing: 0;
+}
+.engineTimes :is(th, td) {
+  padding: 9px 8px;
+  text-align: right;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.engineTimes th:first-child {
+  text-align: left;
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+}
+.engineTimes tbody td:nth-child(2) {
+  color: var(--mint);
+}

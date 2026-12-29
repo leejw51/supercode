@@ -2,19 +2,31 @@
 #[derive(Default)]
 pub struct WebCheck {
     pub required: bool,
-    pub offline_ssh: bool,
+    pub offline: bool,
     pub served: bool,
     pub browser: bool,
     pub gaps: usize,
 }
-pub const GUIDE: &str = "For this web app verify the FINAL running HTML page, not just /health. Axum: return Html<String> (String serves plain text), use a compatible router version, test SQL with actual rows. Write meaningful repeatable tests, never placeholders. Prefer /ui-probe with interaction and visible assertion if available. Otherwise verify via HTTP: print the real Content-Type: text/html header (curl -fsS -D - ...), check form controls, exercise an actual submission and check persisted results. Use a temporary database. Use set -euo pipefail. Check /server logs separately on empty responses. Report any missing browser coverage.";
+const FORMS: &str = "For repeated form fields use a distinct radio group per independent question and parse those same fields on the server. Verify simultaneous selections from actual rendered controls before submission. Test correct and incorrect inputs. Use real tests, no placeholder assertions.";
+const GUIDE: &str = "Verify the final HTML page and submission, including actual persisted data. Use meaningful tests. Prefer a browser with interaction and a visible assertion if available. Otherwise print the actual GET response Content-Type: text/html and exercise POST. Keep test databases and files in fresh relative paths in the project. For custom HTTP servers, test split reads and read all Content-Length bytes before processing. Report precisely which checks ran.";
 impl WebCheck {
-    pub fn guide(&self) -> &'static str {
-        if self.offline_ssh {
-            "This SSH sandbox has no network, including loopback, and a fresh HOME on each command. Do not fetch dependencies, launch a listener for tests, use curl, or run a browser here. For new Rust projects use std only unless dependencies are already vendored. For SQLite use the installed sqlite3 CLI with safe binding or link system libsqlite3 directly. Keep the actual runnable server. For each test run use a unique SQLite file in the project (Python uuid.uuid4().hex), never delete or clean up test files. Test its real HTTP handler without sockets, e.g. a --stdio mode using the identical request handler and a make test script piping GET and POST requests through it. Print the actual response Content-Type: text/html header, assert rendered controls, submission and persisted rows. Use cargo test --offline or rustc. Report offline coverage honestly, never claim browser or live HTTP validation."
+    pub fn form_guidance(&self) -> &'static str {
+        FORMS
+    }
+    pub fn verification_hint(&self) -> &'static str {
+        if self.offline {
+            "No network. Print the GET handler's actual Content-Type: text/html on its own line in the existing test. Run with uncaptured output. Check controls, POST and stored data without a listener."
         } else {
-            GUIDE
+            "Verify the running page with browser assertions or print the real Content-Type: text/html header via curl -fsS -D - and check controls, POST and stored data."
         }
+    }
+    pub fn guide(&self) -> String {
+        let transport = if self.offline {
+            "This environment has no network, even loopback. Exercise the same HTTP handler in process with GET and POST using a memory stream, without sockets or stdin. Use installed tools and offline dependencies. For Rust use cargo test --offline -- --nocapture."
+        } else {
+            "Use /ui-probe if available or a bounded HTTP request such as curl -fsS -D - against the running app."
+        };
+        format!("{GUIDE} {transport}")
     }
     pub fn new(goal: &str) -> Self {
         let frontend = ["frontend", "front-end", "front end", "프론트"]
@@ -78,13 +90,19 @@ impl WebCheck {
             self.browser = true;
             self.served = true;
         }
-        if (self.offline_ssh
+        if (self.offline
             && (cmd.contains("--stdio") || cmd.contains("cargo test") || cmd.contains("./"))
             || cmd.contains("curl ")
             || cmd.contains("http://")
             || cmd.contains("make test")
             || cmd.contains("python"))
             && output.lines().any(|line| {
+                // Offline handler tests often identify the request before the header.
+                let line = if self.offline {
+                    line.trim().strip_prefix("GET / ").unwrap_or(line)
+                } else {
+                    line
+                };
                 line.split_once(':').is_some_and(|(key, value)| {
                     key.trim().eq_ignore_ascii_case("content-type")
                         && value
@@ -154,7 +172,7 @@ fn glimmer_web_verification_nudges_and_advice() -> anyhow::Result<()> {
 #[test]
 fn ssh_web_uses_real_handler_without_sockets() {
     let mut w = WebCheck::new("write backend frontend for quiz in rust use sqlite");
-    w.offline_ssh = true;
+    w.offline = true;
     assert!(w.guide().contains("no network"));
     w.observe(
         "verify",
@@ -172,4 +190,23 @@ fn ssh_web_uses_real_handler_without_sockets() {
     assert!(w.served && !w.browser);
     w.observe("verify", "make test", false, "Content-Type: text/html");
     assert!(!w.served);
+}
+
+#[test]
+fn offline_handler_header_with_request_prefix() {
+    let mut check = WebCheck::new("build a web app");
+    let cmd = "cargo test --offline -- --nocapture";
+    let log =
+        "running 1 test\nGET / Content-Type: text/html\ntest browse_create_submit_persist ... ok";
+    check.observe("verify", cmd, true, log);
+    assert!(!check.served);
+    check.offline = true;
+    check.observe("verify", cmd, false, log);
+    assert!(!check.served);
+    check.observe("verify", cmd, true, "GET / Content-Type: text/plain");
+    assert!(!check.served);
+    check.observe("verify", cmd, true, log);
+    assert!(check.served && !check.browser);
+    check.observe("edit", "patch", true, "");
+    assert!(!check.served);
 }

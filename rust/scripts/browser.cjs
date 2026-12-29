@@ -23,6 +23,8 @@ const assert = require('node:assert')
         <input type="checkbox" aria-label="Enable">
         <button onclick="if (confirm('Save?') && document.querySelector('input').checked) this.textContent='Saved'">Apply</button>
       `)
+      if (req.url === '/radio')
+        return res.end('<input id="a" type="radio" name="group"><input id="b" type="radio" name="group">')
       res.end(
         `<button onclick="document.querySelector('span').textContent='${broken ? 'wrong' : 'moved'}'">Go</button><span>ready</span>`,
       )
@@ -41,6 +43,14 @@ const assert = require('node:assert')
       await assert.rejects(probe(browser, spec), /Timeout/)
       broken = false
       assert.match(await probe(browser, spec), /PASS 1/)
+      const radios = { url: spec.url + '/radio', steps: [
+        { action: 'check', selector: '#a', value: true },
+        { action: 'check', selector: '#b', value: true },
+        { action: 'checked', selector: '#a', value: true },
+      ] }
+      await assert.rejects(probe(browser, radios), /Selection mismatch/)
+      radios.steps[2].value = false
+      assert.match(await probe(browser, radios), /PASS 1/)
       const framed = {
         url: spec.url + '/frames',
         trace: true,
@@ -188,6 +198,7 @@ const assert = require('node:assert')
       assert((await p.inputValue('#noteTags')).includes('#한글'))
       await p.click('#overview')
       await p.waitForSelector('#metrics .metric')
+      assert.equal(await p.locator('#engineTimes').count(), 1)
       await p.waitForSelector('#taskTokens:text("No token usage reported")')
       for (const id of ['local', 'cloud'])
         await p.waitForSelector('#' + id + 'Tokens:text("0 tokens")')
@@ -203,12 +214,13 @@ const assert = require('node:assert')
           cost: 'USD 0.10 · KRW 130 · HKD 0.78',
         })
         return route.fulfill({
-          json: { task: usage(90), local: usage(60), cloud: usage(30), unknown: usage(20) },
+          json: { task: { ...usage(90), performance: [{slot:null,ai:1230,queue:0,bash:100,calls:1,tokens:90,cache:20,repeats:1}] }, local: usage(60), cloud: usage(30), unknown: usage(20) },
         })
       })
       await p.click('#reloadStats')
       await p.waitForSelector('#taskTokens:text("90 tokens")')
       await p.waitForSelector('#taskTokens:text("180 tokens")')
+      await p.waitForSelector('#engineTimes td:text("1.23s")')
       assert.equal(await p.textContent('#localTokens'), '120 tokens')
       assert.equal(await p.textContent('#cloudTokens'), '60 tokens')
       assert.match(await p.textContent('#cloudCost'), /USD.*KRW.*HKD/)
@@ -219,7 +231,7 @@ const assert = require('node:assert')
       assert.equal(await p.textContent('#cloudShare'), '33%')
       assert(await p.locator('#dashboard').evaluate(el => el.scrollWidth <= el.clientWidth))
       const report = await p.evaluate(() => api('vibe-status', { summaryOnly: true }))
-      assert.deepEqual(Object.keys(report).sort(), ['hasBatch', 'running', 'summary'])
+      assert.deepEqual(Object.keys(report).sort(), ['hasBatch', 'performance', 'running', 'summary'])
       await p.emulateMedia({ reducedMotion: 'reduce' })
       assert(await p.isHidden('#flux'))
       await p.emulateMedia({ reducedMotion: 'no-preference' })
@@ -650,14 +662,20 @@ const assert = require('node:assert')
           if (body.instructions.includes('Integration check: Test node 2')) {
             integrationInbox = body.instructions.includes('"approved_results":[{"data":{"items":7},"source":1}]')
           }
-          if (repair) command = 'make fix'
+          const quick = body.instructions.includes('Implement and run this Rust 2021 demo.')
+          if (quick) {
+            command = !last || last.output.includes('error[E0425]')
+              ? 'printf demo > solution.rs && printf demo > main.rs && printf demo > Makefile'
+              : 'make test && make'
+          }
+          else if (repair) command = 'make fix'
           else if (runProject) {
             assert(body.instructions.includes('Available launchers:'))
             command = JSON.stringify(body.input.at(-1)).includes('Run only.') ? './demo' : 'cargo test'
           }
           else if (cargo) command = 'cargo test'
           else if (missing) command = 'rustc hello.rs -o hello && ./hello'
-          const phase = repair ? 'edit' : 'verify'
+          const phase = repair || command.includes('> solution.rs') ? 'edit' : 'verify'
           phases.push(phase)
           output = {
             type: 'function_call',
@@ -684,6 +702,10 @@ const assert = require('node:assert')
               tasks: item.slots.map((s, i) => (i < 2 ? 'Test node ' + s.slot : null)),
             }
           : { source: '// ' + item.assignment + '\nfn main() {}' }
+        if (item.goal === 'run') {
+          assert(item.slots.every(s => s.history.length && s.history[0].task))
+          plan.tasks = item.slots.map(s => s.history[0].previous_batch ? 'run' : null)
+        }
         if (item.goal?.startsWith('Ordered checks')) {
           plan.tasks[2] = 'Test node 3'
           plan.integration = 2
@@ -1160,6 +1182,7 @@ const assert = require('node:assert')
       let pair
       do {
         pair = await p.evaluate(() => api('vibe-status'))
+        pair.rows = pair.rows.filter(r => r.state !== 'idle')
         if (pair.batch !== explicit.batch && !pair.running &&
             pair.rows.length === 2 && pair.rows.every(r => r.state === 'verified')) break
         await p.waitForTimeout(100)
