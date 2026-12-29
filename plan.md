@@ -30,6 +30,15 @@ Give the model maximum freedom within the user's permissions. Keep the harness s
 
 One local Glimmer run per path with Advisor disabled. WebKit submission to completion took 291.8 s locally (24 calls) and 243.2 s over isolated loopback SSH (17 calls). Before bypassing single-node planning, SSH took 533.6 s (33 calls including planning). Generated implementations differed. Both scored 5/5, 0/5 and 2/5 with SQLite persistence after restart. The SSH app passed in Chromium but WebKit navigation sometimes timed out.
 
+OpenAI GPT-6.2-sol ran the same Rust and SQLite quiz prompt once per path. Times cover WebKit submission through agent completion. The separate browser checks are excluded.
+
+| Mode | Elapsed | AI time | Bash time | Calls | Tokens | Estimated USD |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Vibe Coding | 122.6 s | 105.1 s | 16.0 s | 14 | 142,788 | 0.265 |
+| Vibe Shell (loopback SSH) | 111.1 s | 105.9 s | 3.9 s | 9 | 87,529 | 0.174 |
+
+Both generated apps scored 3/3, 0/3 and 1/3 in Chromium and WebKit and retained all attempts after restart. The browser checks used isolated local copies, including a separate offline build of the SSH project. Different implementations and single samples limit conclusions about relative speed.
+
 ### Earlier single-node quiz benchmark
 
 One fresh WebKit run per mode with local Glimmer and cloud advice disabled. Time to UI completion was 291 s for local Bash (17 model calls, 268 s inference, 22 s Bash) and about 667 s for isolated loopback SSH (42 worker calls, 652 s inference, 9 s commands). The SSH run includes a rejected command and retries. The generated apps used different stacks. This is a diagnostic sample, not a throughput guarantee.
