@@ -92,7 +92,9 @@ await post('login', await proof(wallet))
 assert.equal((await post('challenge')).setup, false)
 console.log('Web authentication, replay rejection, project notes and Bash passed')
 const settings = await post('settings')
-assert.equal(settings.providers.length, 5)
+assert.deepEqual(settings.providers.map(p => p.name).sort(), [
+  'claude', 'claude-cli', 'codex-cli', 'gemini', 'grok', 'grok-cli', 'ollama', 'openai',
+])
 assert.equal(settings.active, 'ollama')
 assert.equal(settings.advisor.enabled, true)
 assert.equal(settings.askExternal, true)
