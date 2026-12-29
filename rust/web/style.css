@@ -809,10 +809,19 @@ nav .active:before {
 }
 #providers {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 9px;
   margin: 28px 0 16px;
 }
+#cliSetup {
+  margin: 12px 0 18px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+#cliSetup code { color: var(--mint); font: 14px var(--mono); }
+#cliSetup .row { flex-wrap: wrap; justify-content: space-between; }
+#cliResult:empty { display: none; }
 #providers button {
   text-align: left;
   min-width: 0;

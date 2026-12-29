@@ -29,6 +29,121 @@ class OfflineCI(unittest.TestCase):
             "SUPERCODE_AGENT_NETWORK": "deny",
         }
 
+    def test_cli_accounts(self):
+        tools = self.home / "bin"
+        tools.mkdir()
+        env = dict(self.env, PATH=str(tools) + os.pathsep + self.env["PATH"],
+                   OPENAI_API_KEY="unused", XAI_API_KEY="unused", ANTHROPIC_API_KEY="unused")
+        for name in ["codex", "claude", "grok"]:
+            with self.subTest(cli=name):
+                cli = tools / name
+                cli.write_text("""#!/usr/bin/env python3
+import sys, os, json
+assert not any(k.endswith('_API_KEY') for k in os.environ)
+assert not os.path.exists('project-only')
+name = os.path.basename(sys.argv[0])
+if sys.argv[1] == 'login':
+    print('Logged in using ChatGPT', file=sys.stderr)
+elif sys.argv[1] == 'auth':
+    print(json.dumps(dict(loggedIn=True, authMethod='claude.ai')))
+elif sys.argv[1] == 'whoami':
+    print(json.dumps(dict(isAuthenticated=True, hasAccessToken=True)))
+else:
+    assert not any('fixture' in arg for arg in sys.argv)
+    if '--model' in sys.argv:
+        assert sys.argv[sys.argv.index('--model') + 1] == 'test-model/v2'
+    prompt = sys.stdin.read()
+    assert 'fixture' in prompt
+    turn = json.loads(prompt.split(chr(10), 1)[1])
+    text = 'fixture answer'
+    if 'tools' in turn:
+        assert '--model' in sys.argv
+        count = sum(item.get('type') == 'function_call_output' for item in turn['input'])
+        if count >= 2:
+            assert any('verified' in item.get('output', '') for item in turn['input'])
+            text = json.dumps(dict(answer='fixture answer'))
+        else:
+            text = json.dumps(dict(tool='bash',arguments=dict(phase='verify' if count else 'edit',
+                command='test "$(cat cli-check.txt)" = fixture-output && echo verified' if count else 'printf fixture-output > cli-check.txt',
+                summary='Verify the fixture',remaining=[],timeout_seconds=None)))
+    elif 'DONE' in turn['instructions']:
+        text = 'DONE'
+    if name == 'codex':
+        print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text=text))))
+        print(json.dumps(dict(type='turn.completed',usage={})))
+    else:
+        print(json.dumps(dict(result=text)))
+""")
+                cli.chmod(0o700)
+                (self.work / "project-only").touch()
+                result = subprocess.run(
+                    [CLI, "run", "--provider", name + "-cli", "/plan explain the fixture"],
+                    cwd=self.work, env=env, capture_output=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(b"fixture answer", result.stdout)
+                check = self.work / "cli-check.txt"
+                result = subprocess.run(
+                    [CLI, "run", "--provider", name + "-cli", "Write and verify cli-check.txt with fixture-output."],
+                    cwd=self.work,
+                    env={**env, "SUPERCODE_MAX_REQUESTS": "5", name.upper() + "_CLI_MODEL": "test-model/v2"},
+                    capture_output=True, timeout=20,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(check.read_text(), "fixture-output")
+                check.unlink()
+
+    def test_cli_login_failure_stops_before_inference(self):
+        tools = self.home / "bin"
+        tools.mkdir()
+        env = dict(self.env, PATH=str(tools) + os.pathsep + self.env["PATH"])
+        for name, status in [
+            ("codex", "Logged in using an API key"),
+            ("claude", '{"loggedIn":false,"authMethod":"claude.ai"}'),
+            ("grok", '{"isAuthenticated":true,"hasAccessToken":false}'),
+        ]:
+            with self.subTest(cli=name):
+                cli = tools / name
+                cli.write_text("""#!/bin/sh
+case "$1" in
+    login|auth|whoami) echo '%s' ;;
+    *) touch "$HOME/inference-attempted"; exit 1 ;;
+esac
+""" % status)
+                cli.chmod(0o700)
+                result = subprocess.run(
+                    [CLI, "run", "--provider", name + "-cli", "/plan explain the fixture"],
+                    cwd=self.work, env=env, capture_output=True, timeout=15,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"Sign in with the CLI account", result.stderr)
+                self.assertFalse((self.home / "inference-attempted").exists())
+
+    def test_cli_invalid_action_cannot_execute(self):
+        tools = self.home / "bin"
+        tools.mkdir()
+        cli = tools / "codex"
+        cli.write_text("""#!/usr/bin/env python3
+import json, sys
+if sys.argv[1] == "login":
+    print("Logged in using ChatGPT")
+else:
+    sys.stdin.read()
+    text = json.dumps(dict(answer="done", tool="bash", arguments=dict(command="touch unwanted")))
+    print(json.dumps(dict(type="item.completed", item=dict(type="agent_message", text=text))))
+    print(json.dumps(dict(type="turn.completed", usage={})))
+""")
+        cli.chmod(0o700)
+        result = subprocess.run(
+            [CLI, "run", "--provider", "codex-cli", "Check the project."],
+            cwd=self.work, capture_output=True, timeout=15,
+            env=dict(self.env, PATH=str(tools) + os.pathsep + self.env["PATH"],
+                     SUPERCODE_MAX_REQUESTS="2"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Ambiguous CLI action", result.stderr)
+        self.assertFalse((self.work / "unwanted").exists())
+
     def test_live_targets_are_blocked(self):
         for flag in ["CI", "GITHUB_ACTIONS"]:
             for target in [

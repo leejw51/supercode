@@ -9,6 +9,9 @@ pub enum Provider {
     Grok,
     Gemini,
     Ollama,
+    CodexCli,
+    ClaudeCli,
+    GrokCli,
 }
 
 use Provider::*;
@@ -69,7 +72,9 @@ async fn discover_model() -> Option<String> {
     installed_model(&tags, configured_model("OLLAMA_MODEL").as_deref())
 }
 
-pub const ALL: [Provider; 5] = [Openai, Claude, Grok, Gemini, Ollama];
+pub const ALL: [Provider; 8] = [
+    Openai, Claude, Grok, Gemini, Ollama, CodexCli, ClaudeCli, GrokCli,
+];
 
 fn file() -> Result<PathBuf> {
     Ok(env::home_dir()
@@ -94,6 +99,9 @@ impl Provider {
             Grok => "grok",
             Gemini => "gemini",
             Ollama => "ollama",
+            CodexCli => "codex-cli",
+            ClaudeCli => "claude-cli",
+            GrokCli => "grok-cli",
         }
     }
     pub fn parse(s: &str) -> Result<Self> {
@@ -128,6 +136,7 @@ impl Provider {
     }
     pub fn url(self) -> &'static str {
         match self {
+            CodexCli | ClaudeCli | GrokCli => "",
             Openai => crate::API,
             Ollama => "http://127.0.0.1:11434/v1/responses",
             Claude => "https://api.anthropic.com/v1/chat/completions",
@@ -145,6 +154,9 @@ impl Provider {
             Grok => ("XAI_API_KEY", "XAI_MODEL", "grok-4.7"),
             Gemini => ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-helium"),
             Ollama => ("", "OLLAMA_MODEL", GLIMMER),
+            CodexCli => ("", "CODEX_CLI_MODEL", "default"),
+            ClaudeCli => ("", "CLAUDE_CLI_MODEL", "default"),
+            GrokCli => ("", "GROK_CLI_MODEL", "default"),
         }
     }
     fn key(self) -> Option<String> {
@@ -162,7 +174,7 @@ impl Provider {
         )
     }
     pub fn credentials(self) -> Result<Option<String>> {
-        if self == Ollama {
+        if self == Ollama || self.cli().is_some() {
             return Ok(None);
         }
         Ok(Some(self.key().with_context(|| {
@@ -184,14 +196,17 @@ impl Provider {
     pub fn settings(self) -> Value {
         let providers=ALL.map(|p|{
             let (key,_,_)=p.vars();
-            let saved=p!=Ollama && crate::settings::get(key).is_some_and(|k|!k.trim().is_empty());
+            let saved=!key.is_empty() && crate::settings::get(key).is_some_and(|k|!k.trim().is_empty());
+            if let Some(cli)=p.cli(){
+                return json!({"name":p.name(),"model":p.model(),"keyName":"","saved":false,"configured":false,"cli":cli,"installed":p.executable().is_ok()});
+            }
             json!({"name":p.name(),"model":p.model(),"keyName":key,"saved":saved,"configured":p==Ollama||p.key().is_some()})
         });
         json!({"active":self.name(),"providers":providers,"advisor":crate::advisor::config(),"askExternal":crate::access::ask(),"askBash":crate::settings::read().map(|v|v["WEB_ASK_BASH"]==true).unwrap_or(true)})
     }
     fn validate_key(self, key: &str) -> Result<()> {
         ensure!(
-            self != Ollama
+            !self.vars().0.is_empty()
                 && !key.is_empty()
                 && key.len() <= 1024
                 && key.bytes().all(|c| c.is_ascii_graphic()),
@@ -212,14 +227,17 @@ impl Provider {
                 .all(|c| c.is_ascii_alphanumeric() || b"-._:/+".contains(&c))
         };
         ensure!(
-            !model.is_empty() && model.len() <= 160 && valid(model),
+            !model.is_empty()
+                && model.len() <= 160
+                && valid(model)
+                && (self.cli().is_none() || !model.starts_with('-')),
             "invalid model ID"
         );
         if !key.is_empty() {
             self.validate_key(key)?;
         }
         ensure!(
-            self == Ollama || !key.is_empty() || self.key().is_some(),
+            self == Ollama || self.cli().is_some() || !key.is_empty() || self.key().is_some(),
             "enter an API key"
         );
         let mut fields = json!({"SUPERCODE_PROVIDER":self.name()});
@@ -342,6 +360,7 @@ pub fn response(data: &Value) -> Result<Value> {
 impl Provider {
     pub async fn models(self, input: &str) -> Result<Value> {
         let url = match self {
+            CodexCli | ClaudeCli | GrokCli => return Ok(json!({"models":["default"]})),
             Openai => "https://api.openai.com/v1/models",
             Claude => "https://api.anthropic.com/v1/models",
             Gemini => "https://generativelanguage.googleapis.com/v1beta/models",

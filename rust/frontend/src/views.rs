@@ -685,6 +685,13 @@ fn Settings() -> impl IntoView {
                 </div>
                 <p id="keyHelp" class="small">
                 </p>
+                <div id="cliSetup" hidden=true>
+                    <div class="row">
+                        <code id="cliLogin"></code>
+                        <button id="checkCli" type="button">"Check login"</button>
+                    </div>
+                    <p id="cliResult" class="small" role="status"></p>
+                </div>
                 <div id="localPresets" hidden=true>
                     <fieldset id="advisorSettings">
                         <legend>"Advisor mode"</legend>
@@ -695,12 +702,15 @@ fn Settings() -> impl IntoView {
                             <option value="claude">"Claude"</option>
                             <option value="gemini">"Gemini"</option>
                             <option value="grok">"Grok"</option>
+                            <option value="codex-cli">"Codex CLI"</option>
+                            <option value="claude-cli">"Claude Code CLI"</option>
+                            <option value="grok-cli">"Grok CLI"</option>
                         </select>
                         <label id="advisorModelField" hidden=true>"Advisor model"
                             <input id="advisorModel" maxlength="160" autocomplete="off" spellcheck="false"/>
                         </label>
                         <p id="advisorHint" class="small"></p>
-                        <p class="small">"After repeated failures, all Vibe Shell nodes share one paid consultation per Master request. Automatic advice sends only predefined stack and error labels with a saved key. In local coding, /advisor TASK sends your task text. Omit secrets."</p>
+                        <p class="small">"After repeated failures, all Vibe Shell nodes share one consultation per Master request. Automatic advice sends only predefined stack and error labels using the selected account or saved key. In local coding, /advisor TASK sends your task text. Omit secrets."</p>
                     </fieldset>
                     <label for="localPreset">"Ollama presets"</label>
                     <select id="localPreset">

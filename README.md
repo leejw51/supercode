@@ -81,6 +81,20 @@ On macOS or Linux, set `SUPERCODE_WORK` in the repository root’s ignored `.env
 
 Supervisor restarts unexpected exits. Logs are under `.supercode/run/`. Existing sessions can restore their saved folders. If another server is using the default port, choose a free one with `SUPERCODE_BIND=127.0.0.1:18743 make start`.
 
+## Use a signed-in CLI
+
+Install the official CLI on the machine running Supercode. Sign in with your own account in its terminal. Use a personal host, since web users with access to that host can consume its account allowance.
+
+| Setup option | Host login | Terminal provider |
+| --- | --- | --- |
+| Codex CLI | `codex login` | `codex-cli` |
+| Claude Code CLI | `claude auth login` | `claude-cli` |
+| Grok CLI | `grok login` | `grok-cli` |
+
+In **Setup**, select the CLI, choose **Check login**, then **Save & activate**. Leave the model ID at `default` to use the CLI default or enter a supported ID. A successful account check does not guarantee quota or model access. You can also choose a CLI as the cloud advisor under Ollama. From a terminal, try `supercode run --provider codex-cli "Explain this project"`.
+
+These text-only providers invoke the installed CLI with a fresh working directory and pass the task context on standard input. Supercode handles Bash commands, approvals and SSH. The CLI manages its own credentials. Supercode does not pass API keys to the CLI or retry failed CLI requests through its API providers. The vendor receives cloud requests. Plan limits, additional charges and vendor retention policies may apply. Reported tokens are counted without an API price estimate.
+
 ## Quick start with OpenAI
 
 ### What to prepare

@@ -6,6 +6,9 @@ const names = {
   grok: 'Grok',
   gemini: 'Gemini',
   ollama: 'Ollama',
+  'codex-cli': 'Codex CLI',
+  'claude-cli': 'Claude Code CLI',
+  'grok-cli': 'Grok CLI',
 }
 let notes = {},
   noteTags = {},
@@ -987,6 +990,8 @@ function showSettings(settings, chosen = settings.active) {
     $('advisorModel').value = item?.model || ''
     $('advisorHint').textContent = !item
       ? ''
+      : item.cli
+        ? 'Uses the signed-in ' + names[item.name] + ' account on this host. Plan limits apply.'
       : item.saved
         ? 'Uses the saved ' + names[item.name] + ' key.'
         : 'Choose ' + names[item.name] + ' above and save its key first.'
@@ -1010,6 +1015,8 @@ function showSettings(settings, chosen = settings.active) {
     state.textContent =
       item.name === settings.active
         ? 'Active'
+        : item.cli
+          ? item.installed ? 'Installed' : 'Not found'
         : item.name === 'ollama'
           ? 'Local'
           : item.configured
@@ -1032,6 +1039,19 @@ function showSettings(settings, chosen = settings.active) {
       $('keyName').textContent = item.keyName
       $('secret').placeholder = item.configured ? 'Leave blank to keep saved key' : 'Paste API key'
       $('providerTitle').textContent = names[selected]
+      $('cliSetup').hidden = !item.cli
+      $('loadModels').hidden = !!item.cli
+      $('cliResult').textContent = ''
+      if (item.cli) {
+        const ko = document.documentElement.lang === 'ko'
+        $('cliLogin').textContent = item.cli === 'claude' ? 'claude auth login' : item.cli + ' login'
+        $('keyStatus').textContent = item.installed ? 'CLI · Installed' : 'CLI · Not found'
+        $('keyHelp').textContent = ko
+          ? 'Supercode 서버에서 아래 명령으로 로그인 후 확인하세요. 모델 ID를 default로 두면 CLI 기본 모델을 사용합니다. 텍스트가 클라우드로 전송되며 구독 한도 또는 추가 요금이 적용될 수 있습니다. API 키로 자동 전환하지 않습니다.'
+          : 'Sign in on the Supercode host with the command below. Keep default for the CLI’s model. Text goes to the cloud and plan limits or extra charges may apply. No API key fallback.'
+        $('checkCli').textContent = ko ? '로그인 확인' : 'Check login'
+        return
+      }
       $('keyStatus').textContent = !item.keyName
         ? 'Local'
         : item.configured
@@ -1047,6 +1067,20 @@ function showSettings(settings, chosen = settings.active) {
   for (const b of $('providers').children)
     if (!b.hasAttribute('aria-pressed')) b.setAttribute('aria-pressed', 'false')
 }
+bind('checkCli', async () => {
+  const provider = selected
+  const ko = document.documentElement.lang === 'ko'
+  $('cliResult').textContent = ko ? '로그인 확인 중…' : 'Checking login…'
+  try {
+    await api('cli-status', { provider })
+    if (provider === selected) {
+      $('keyStatus').textContent = ko ? '로그인됨' : 'Signed in'
+      $('cliResult').textContent = ko ? '연결 확인 완료' : 'CLI account connected'
+    }
+  } catch (e) {
+    if (provider === selected) $('cliResult').textContent = e.message
+  }
+})
 bind('setup', async () => {
   const settings = await api('settings')
   tab('setup')

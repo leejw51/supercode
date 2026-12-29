@@ -33,6 +33,7 @@ mod usage;
 use clap::Parser;
 use cli::Mode;
 use provider::Provider;
+mod cli_model;
 mod desktop;
 mod edit;
 mod efficiency;
@@ -112,7 +113,13 @@ impl Api {
         crate::terminal::log(format!(
             "{} · {}",
             provider.name(),
-            if h3 { "HTTP/3" } else { "HTTP" }
+            if provider.cli().is_some() {
+                "CLI"
+            } else if h3 {
+                "HTTP/3"
+            } else {
+                "HTTP"
+            }
         ));
         Ok(Self {
             provider,
@@ -132,6 +139,9 @@ impl Api {
             body["instructions"] = json!(format!("{}\n{instructions}", privacy::RULE));
         }
         privacy::prepare_model_request(&mut body, self.key.as_deref())?;
+        if self.provider.cli().is_some() {
+            return cli_model::complete(self.provider, &self.model, &body).await;
+        }
         if ollama::glimmer(self.provider, &self.model) {
             body["reasoning"] = json!({"effort":"low"});
         }

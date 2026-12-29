@@ -450,9 +450,13 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             Err(_) => StatusCode::BAD_REQUEST.into_response(),
         };
     }
-    if action == "models" {
+    if matches!(action, "models" | "cli-status") {
         let result = async {
             let provider = crate::Provider::parse(v["provider"].as_str().context("provider")?)?;
+            if action == "cli-status" {
+                provider.check_login().await?;
+                return Ok(json!({"signedIn":true}));
+            }
             provider.models(v["key"].as_str().unwrap_or("")).await
         }
         .await;
@@ -514,6 +518,13 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
         };
     }
     let result: Result<Value> = async {
+        // Host authentication can take seconds. Do not block other sessions.
+        if action == "configure" {
+            let p = crate::Provider::parse(v["provider"].as_str().context("missing provider")?)?;
+            if p.cli().is_some() {
+                p.check_login().await?;
+            }
+        }
         let mut hub = app.agent.lock().await;
         if !hub.attached() {
             let owner = app.auth.lock().unwrap().workspace()?.context("no owner")?;

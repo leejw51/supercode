@@ -220,7 +220,7 @@ async fn consult_inner(prompt: &str, auto: bool, batch: Option<&BatchAdvice>) ->
     );
     let api = Api {
         provider: p,
-        key: if auto {
+        key: if auto && p.cli().is_none() {
             Some(
                 data[p.vars().0]
                     .as_str()
@@ -249,7 +249,7 @@ async fn ask(api: &Api, prompt: &str, batch: Option<&BatchAdvice>) -> Result<Str
         "Already consulted for this goal"
     );
     activity::show(format!(
-        "💡 Consulting {} · one paid request",
+        "💡 Consulting {} · one request",
         api.provider.name()
     ));
     let _flight = batch.map(|budget| {
