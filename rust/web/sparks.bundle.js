@@ -4410,9 +4410,16 @@ void main() {
       return fract((p3.x+p3.y)*p3.z);
     }
     void main(){
-      float seed=hash(floor(vUv*29.));
+      vec2 cell=floor(vUv*36.);
+      float seed=hash(cell);
+      float drift=hash(cell.yx+17.);
+      // Each fragment follows a curved path into the file or lifts away from it.
+      float distanceToEdge=mix(1.-progress,progress,removing);
+      vec2 flow=vec2(sin(seed*6.28+progress*3.14)*.11,.28*(.3+drift));
+      vec2 source=vUv-flow*distanceToEdge*distanceToEdge;
+      float grain=1.-smoothstep(.08,.44,length(fract(vUv*36.)-.5));
       float t=mix(progress,1.-progress,removing);
-      vec2 uv=vUv-vec2(.0,removing*progress*progress*seed*.24);
+      vec2 uv=source;
       vec4 pixel=texture2D(art,uv);
       float wave=dot(uv,vec2(.38,.62))+.16*(seed-.5);
       float edge=t*1.34-.17-wave;
@@ -4420,7 +4427,9 @@ void main() {
       float light=1.-smoothstep(.0,.13,abs(edge));
       vec3 glow=mix(vec3(.51,1.,.88),vec3(1.,.68,.58),removing);
       vec3 color=mix(pixel.rgb,glow,light);
-      gl_FragColor=vec4(color,pixel.a*reveal);
+      float sparks=grain*smoothstep(.48,.96,seed)*sin(progress*3.14159);
+      float rim=exp(-abs(edge)*52.);
+      gl_FragColor=vec4(color+glow*(rim*.55+sparks*.7),pixel.a*max(reveal,sparks));
     }`});return e.add(new Ce(new Vn(2,2),a)),(o,l,c,h)=>{if(!s.has(l.src)){let m=new be(l);m.needsUpdate=!0,s.set(l.src,m)}r.art.value=s.get(l.src),r.progress.value=c,r.removing.value=Number(h),t.render(e,n),o.clearRect(0,0,120,120),o.drawImage(i,0,0)}}window.drawFileEffect=(i,t,e,n)=>(nl??=ig(),nl?(nl(i,t,e,n),!0):!1);})();
 /*! Bundled license information:
 

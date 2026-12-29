@@ -989,9 +989,10 @@ $('send').onclick = async () => {
         $('log').scrollTop = $('log').scrollHeight
       }
     }
-    if (result.ok) window.celebrate($('send'))
-    else if (result.output === 'Cancelled') row('agent', 'Cancelled')
-    else warn(Error('Command failed. See Bash output.'))
+    if (!result.ok) {
+      if (result.output === 'Cancelled') row('agent', 'Cancelled')
+      else warn(Error('Command failed. See Bash output.'))
+    }
   } catch (e) {
     if (session !== activeSession) return
     if (provider !== activeProvider) return

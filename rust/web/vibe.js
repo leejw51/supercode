@@ -14,7 +14,7 @@ const node = (tag, cls, text = '') => {
 }
 const guid = (id) => id.replace(/^(........)(....)(....)(....)(.*)$/, '$1-$2-$3-$4-$5')
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder, autoConnect) {
+export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder, autoConnect, closeNode) {
   const view = $('vibeView'),
     page = $('vibe'),
     world = node('div', 'vsWorld')
@@ -661,14 +661,41 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       const erase = node('button', 'vsErase')
       eraseButton(
         erase,
-        (korean() ? '터미널 기록 지우기' : 'Clear terminal history') + ' · ' + (i + 1),
+        (korean() ? '노드 삭제' : 'Delete node') + ' · ' + (i + 1),
       )
       erase.style.left = x + 174 + 'px'
       erase.style.top = y + 5 + 'px'
-      erase.onclick = (e) => {
+      erase.onclick = async (e) => {
+        if ((dragged && e.detail) || busy || !$('vibeStop').hidden) return
+        if (!(await confirmClear('delete', card.prompt.slice(0, 2)))) return
+        if (tabs.get(t.id) !== t || busy || !$('vibeStop').hidden) return
+        busy = true
+        try {
+          await closeNode(t)
+          if (notice.value === t.id) notice.value = ''
+          if (selected === t) selected = null
+          if (focusId === t.id) focusId = null
+          if (group) group = group.filter((id) => id !== t.id)
+          if (!group?.length) group = null
+          refresh()
+          schedule()
+          await poll()
+        } catch (error) {
+          warn(error)
+        } finally {
+          busy = false
+          updateMaster()
+        }
+      }
+      const clear = node('button', 'vsNodeClear', 'CLEAR')
+      clear.title = (korean() ? '노드 컨텍스트 삭제' : 'Clear node context') + ' · ' + (i + 1)
+      clear.setAttribute('aria-label', clear.title)
+      clear.style.left = x + 201 + 'px'
+      clear.style.top = y + 240 + 'px'
+      clear.onclick = (e) => {
         if (!dragged || !e.detail) clearHistory('node', card)
       }
-      world.append(button, erase, copy, expand)
+      world.append(button, erase, copy, expand, clear)
       const stand = node('div', 'vsStand')
       stand.style.left = x + 84 + 'px'
       stand.style.top = y + 263 + 'px'
@@ -709,6 +736,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
         wire,
         originalPath: path,
         erase,
+        clear,
         parts: [
           [button, 0, 0],
           [stand, 84, 263],
@@ -716,6 +744,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           [copy, 201, 5],
           [expand, 229, 5],
           [stop, 201, 240],
+          [clear, 201, 240],
         ],
         stop,
         prompt: String(i + 1).padStart(2, '0') + '> ',
@@ -907,7 +936,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     if (
       master.contains(e.target) ||
       $('workerStrip').contains(e.target) ||
-      e.target.closest('.vsJump, .vsErase, #vibeConfirm')
+      e.target.closest('.vsJump, .vsErase, .vsNodeClear, #vibeConfirm')
     )
       return
     if (framed && !framed.contains(e.target) && !inline?.host.contains(e.target)) frameNode()
@@ -1148,7 +1177,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     }
   }
   const clearMaster = $('vibeMasterClear')
-  eraseButton(clearMaster, korean() ? '마스터 기록 지우기' : 'Clear Master history')
+  clearMaster.textContent = 'CLEAR'
+  clearMaster.title = korean() ? '마스터 기록 지우기' : 'Clear Master history'
   clearMaster.onclick = () => clearHistory('master')
   $('vibeClear').onclick = () => clearHistory('all')
   function forgetOutput(t) {
@@ -1437,7 +1467,10 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       $('vibeClear').disabled = busy || data.running
       clearMaster.disabled = busy || data.running
       clearMaster.hidden = !history.childElementCount && !data.history?.length
-      for (const card of cards.values()) card.erase.disabled = busy || data.running
+      for (const card of cards.values()) {
+        card.erase.disabled = busy || data.running
+        card.clear.hidden = busy || data.running
+      }
       const configured = $('status').dataset.aiMode
       const mode = data.mode || configured
       const inference =

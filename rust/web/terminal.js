@@ -461,6 +461,7 @@ const vibe = vibeShell(
   (t) => {
     if (!t.admin && !t.ws) connect(t, false, true)
   },
+  closeNode,
 )
 window.showVibe = () => vibe.show(active)
 window.hideVibe = () => {
@@ -818,15 +819,19 @@ el('vibeCloseAll').onclick = async () => {
     el('vibeCloseAll').disabled = !tabs.size
   }
 }
+async function closeNode(t) {
+  await api('close-tab', { id: t.id })
+  if (tabs.get(t.id) !== t) return
+  disconnect(t)
+  tabs.delete(t.id)
+  if (active === t) active = tabs.values().next().value
+  render()
+  el('vibeCloseAll').disabled = !tabs.size
+}
 el('closeTab').onclick = async () => {
-  const t = active
-  if (!t) return
+  if (!active) return
   try {
-    await api('close-tab', { id: t.id })
-    disconnect(t)
-    tabs.delete(t.id)
-    active = tabs.values().next().value
-    render()
+    await closeNode(active)
     focus()
   } catch (e) {
     warn(e)

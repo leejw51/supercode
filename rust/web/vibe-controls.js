@@ -87,9 +87,14 @@ export function confirmClear(scope, number) {
             '대화, 명령어와 출력, AI 작업 기록 및 세션 사용량을 삭제합니다. 되돌릴 수 없습니다.',
             '기록 지우기',
           ],
+          delete: [
+            number + '번 노드를 삭제할까요?',
+            '이 노드의 SSH 세션을 닫고 목록에서 제거합니다. 실행 중인 프로그램이 중단될 수 있습니다.',
+            '노드 삭제',
+          ],
           node: [
             '노드 ' + number + ' 기록을 지울까요?',
-            '이 터미널의 화면과 저장된 출력 기록을 지웁니다. 마스터 기록과 AI 작업 기억은 유지됩니다.',
+            '이 노드의 터미널 출력과 AI 컨텍스트를 삭제합니다. 마스터 기록은 유지됩니다.',
             '노드 기록 지우기',
           ],
           master: [
@@ -109,9 +114,14 @@ export function confirmClear(scope, number) {
             'Permanently delete messages, commands, output, AI progress and usage history for this session.',
             'Clear history',
           ],
+          delete: [
+            'Delete node ' + number + '?',
+            'Close this SSH session and remove the node. Running programs may be interrupted.',
+            'Delete node',
+          ],
           node: [
             'Clear node ' + number + ' history?',
-            'Remove this terminal’s screen and saved output. Master history and AI memory stay intact.',
+            'Remove this terminal’s output and AI context. Master history stays intact.',
             'Clear node history',
           ],
           master: [
@@ -129,12 +139,17 @@ export function confirmClear(scope, number) {
   modal.querySelector('.vsScope').textContent =
     scope === 'session'
       ? 'VIBE CODING  /  ' + number
-      : 'VIBE SHELL  /  ' + (scope === 'node' ? 'NODE ' + number : scope.toUpperCase())
+      : 'VIBE SHELL  /  ' +
+        (scope === 'node' || scope === 'delete' ? 'NODE ' + number : scope.toUpperCase())
   $('vibeConfirmTitle').textContent = title
   $('vibeConfirmText').textContent = detail
   modal.querySelector('.vsKept').textContent = ko()
     ? '✓ 파일, 작업 폴더, SSH 연결은 유지됩니다.'
     : '✓ Files, folders and SSH connections are preserved.'
+  if (scope === 'delete')
+    modal.querySelector('.vsKept').textContent = ko()
+      ? '✓ 원격 파일, 작업 폴더와 다른 노드는 유지됩니다.'
+      : '✓ Remote files, folders and other nodes stay intact.'
   if (scope === 'session')
     modal.querySelector('.vsKept').textContent = ko()
       ? '✓ 현재 세션, 작업 폴더, 파일, 노트와 다른 세션은 유지됩니다.'

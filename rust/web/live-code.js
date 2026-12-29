@@ -273,6 +273,84 @@ export function showSteps(log, timeline, complete = false) {
   if (bottom && !live?.paused) log.scrollTop = log.scrollHeight
 }
 
+// Replay only the latest changed lines. The result and execution are already complete.
+function typeEdit(details, body) {
+  if (reduce.matches || document.hidden || !details.open) return
+  const rows = [...body.querySelectorAll('.insert code')].filter((el) => el.textContent.length)
+  if (!rows.length) return
+  const original = rows.map((el) => el.textContent)
+  const total = original.reduce((n, line) => n + line.length, 0)
+  const rate = Math.max(0.136, total / 4100)
+  const caret = node('i', 'liveCaret patchCaret')
+  caret.setAttribute('aria-hidden', 'true')
+  let fx,
+    frame,
+    i = 0,
+    pos = 0,
+    credit = 0,
+    previous = performance.now()
+  try {
+    fx = caretTrail(body, caret, reduce)
+  } catch {
+    /* CSS caret only */
+  }
+  const handlers = new AbortController()
+  function finish() {
+    handlers.abort()
+    cancelAnimationFrame(frame)
+    caret.remove()
+    fx?.stop()
+    for (let j = i; j < rows.length; j++) rows[j].textContent = original[j]
+    for (const row of rows) row.style.removeProperty('min-height')
+    details.classList.remove('typingPatch')
+  }
+  for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart'])
+    details.addEventListener(event, finish, { signal: handlers.signal, passive: true })
+  details.classList.add('typingPatch')
+  const heights = rows.map((row) => row.offsetHeight)
+  rows.forEach((row, j) => {
+    row.style.minHeight = heights[j] + 'px'
+    row.replaceChildren()
+  })
+  const start = previous
+  function step(now) {
+    if (
+      !details.isConnected ||
+      !details.open ||
+      reduce.matches ||
+      document.hidden ||
+      now - start > 5400
+    )
+      return finish()
+    credit += Math.min(50, now - previous) * rate * (0.75 + Math.random() * 0.5)
+    previous = now
+    while (i < rows.length && credit >= 1) {
+      const text = original[i]
+      let end = Math.min(text.length, pos + Math.floor(credit))
+      if (end < text.length && /[\uDC00-\uDFFF]/.test(text[end])) end++
+      credit -= end - pos
+      pos = end
+      const row = rows[i]
+      row.textContent = text.slice(0, pos)
+      row.append(caret)
+      if (pos < text.length) break
+      i++
+      pos = 0
+      credit -= Math.min(4, 240 / rows.length)
+    }
+    if (caret.isConnected && credit < 1) {
+      const offset = caret.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom
+      if (offset > 0) body.scrollTop += offset + 16
+      fx?.pulse()
+    }
+    if (i === rows.length) {
+      handlers.abort()
+      setTimeout(finish, 420)
+    } else frame = requestAnimationFrame(step)
+  }
+  frame = requestAnimationFrame(step)
+}
+
 function showChanges(feed, patches, korean) {
   const previous = feed.querySelector('.edits')
   const key = JSON.stringify(patches)
@@ -324,18 +402,23 @@ function showChanges(feed, patches, korean) {
       node('span', 'plus', '+' + plus),
       node('span', 'minus', '−' + minus),
     )
-    details.append(title, body)
+    const viewport = node('div', 'liveViewport')
+    viewport.append(body)
+    details.append(title, viewport)
     edits.append(details)
   }
   if (edits.lastElementChild) edits.lastElementChild.open = true
   if (previous) previous.replaceWith(edits)
   else feed.append(edits)
-  if (!reduce.matches && edits.lastElementChild)
+  if (!reduce.matches && edits.lastElementChild) {
+    const active = edits.lastElementChild
+    typeEdit(active, active.querySelector('.diffBody'))
     animate(
       edits.lastElementChild,
       { opacity: [0, 1], y: [7, 0] },
       { duration: 0.3, ease: [0.16, 1, 0.3, 1] },
     )
+  }
 }
 
 async function revealIcon(icon, img, remove) {
@@ -399,7 +482,12 @@ function fileEvents(feed, steps, korean, complete) {
     tile.append(icon, text)
     strip.append(tile)
     if (!reduce.matches) {
-      animate(tile, { opacity: [0, 1], y: [4, 0] }, { duration: 0.26 })
+      animate(tile, { opacity: [0, 1], y: [7, 0] }, { duration: 0.36 })
+      animate(
+        icon,
+        { scale: [0.82, 1], rotate: [remove ? 5 : -5, 0] },
+        { type: 'spring', stiffness: 220, damping: 16 },
+      )
       if (visible.indexOf(change) >= visible.length - 4) revealIcon(icon, img, remove)
     }
   }

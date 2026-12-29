@@ -1,5 +1,30 @@
 use super::*;
 
+pub(super) fn clear_node(dir: &std::path::Path, file: &std::path::Path, id: &str) -> Result<()> {
+    let mut library = crate::library::Library::open(&dir.join("agent-history"), "")?;
+    library.db.execute(
+        "ATTACH DATABASE ? AS queue",
+        [file.to_str().context("Invalid queue path")?],
+    )?;
+    let tx = library
+        .db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let key = format!("ssh://{id}");
+    tx.execute("DELETE FROM main.pending_events WHERE event_id IN
+        (SELECT rowid FROM main.events WHERE session IN (SELECT id FROM main.sessions WHERE cwd=?))", [&key])?;
+    for table in ["events", "records", "agent_progress"] {
+        tx.execute(&format!("DELETE FROM main.{table} WHERE session IN (SELECT id FROM main.sessions WHERE cwd=?)"), [&key])?;
+    }
+    tx.execute("DELETE FROM queue.scrollback WHERE stream=?", [id])?;
+    tx.execute("DELETE FROM queue.node_context WHERE terminal=?", [id])?;
+    tx.execute(
+        "DELETE FROM queue.handoffs WHERE sender=?1 OR recipient=?1",
+        [id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 // A Master turn owns a queue batch plus events in each participating node's
 // history. Both databases live under the same account. Commit both or neither.
 pub(super) fn revise(dir: &std::path::Path, file: &std::path::Path, v: &Value) -> Result<()> {
@@ -166,5 +191,41 @@ fn context_master_revises_only_linked_node_turns() -> Result<()> {
             0
         );
     }
+    Ok(())
+}
+
+#[test]
+fn clear_one_node_leaves_peer_and_master_context() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let file = dir.join("queue.sqlite");
+    let db = open(&file)?;
+    db.execute("INSERT INTO master_goals VALUES('batch','goal')", [])?;
+    for id in ["one", "two"] {
+        db.execute(
+            "INSERT INTO jobs(batch,terminal,state) VALUES('batch',?,'verified')",
+            [id],
+        )?;
+        db.execute(
+            "INSERT INTO node_context(batch,terminal,assignment) VALUES('batch',?1,?1)",
+            [id],
+        )?;
+        let mut s = node_session(dir, id)?;
+        s.items.push(json!({"role":"user","content":id}));
+        s.save(0)?;
+    }
+    clear_node(dir, &file, "one")?;
+    assert!(node_session(dir, "one")?.items.is_empty());
+    assert_eq!(node_session(dir, "two")?.items[0]["content"], "two");
+    assert_eq!(
+        db.query_row("SELECT group_concat(terminal) FROM node_context", [], |r| r
+            .get::<_, String>(0))?,
+        "two"
+    );
+    assert_eq!(
+        db.query_row("SELECT goal FROM master_goals", [], |r| r
+            .get::<_, String>(0))?,
+        "goal"
+    );
     Ok(())
 }

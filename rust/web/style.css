@@ -3340,12 +3340,35 @@ body,
   color: #ffc1ad;
   background: #573138;
 }
+/* gridLayout already interpolates positions; only fade control colors. */
+#vibe .vsWorld > button {
+  transition-property: color, background-color, border-color, opacity;
+}
+#vibe .vsNodeClear,
 #vibe #vibeMasterClear {
-  top: 8px;
+  width: 54px;
+  min-height: 0;
+  height: 20px;
+  position: absolute;
+  padding: 0;
+  font: 600 10px/1 var(--mono);
+  color: #b4cad9;
+  border: 1px solid #426072;
+  border-radius: 6px;
+  background: #142332;
+}
+#vibe .vsNode:after {
+  display: none;
+}
+#vibe .vsActivity {
+  padding-right: 60px;
+}
+#vibe #vibeMasterClear {
+  top: 12px;
   right: 8px;
 }
 #vibe .vsMaster:has(#vibeMasterClear:not([hidden])) .vsProgress {
-  right: 37px;
+  right: 68px;
   font-size: 10px;
 }
 #vibe .vsHistoryAction {
@@ -4340,4 +4363,35 @@ body:has(#desk:not([hidden]) :is(#console:not([hidden]), #ssh:not([hidden]) #vib
   #historyTools { margin-bottom: 16px; gap: 0; padding: 1px; }
   #historyTools button { padding: 2px 5px; font-size: 11px; }
   header:has(#historyTools) { gap: 4px; padding-inline: 5px; }
+}
+
+.typingPatch .diffBody {
+  overflow-anchor: none;
+  cursor: pointer;
+}
+.typingPatch .patchCaret {
+  width: 0;
+  border-left: 2px solid #dcfffb;
+  margin-right: -2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .typingPatch summary, .fileEvent {
+    position: relative;
+    overflow: hidden;
+  }
+  .typingPatch summary::after, .fileEvent::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(115deg, transparent 38%, color-mix(in srgb, var(--signal, #6bcfff) 19%, transparent) 49%, transparent 59%);
+    animation: code-sweep 950ms cubic-bezier(.22,.68,.26,1) both;
+  }
+  .fileEvent[data-action='delete']::after {
+    animation-direction: reverse;
+  }
+  @keyframes code-sweep {
+    from { transform: translateX(-80%); }
+    to { transform: translateX(80%); }
+  }
 }

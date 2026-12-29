@@ -20,8 +20,33 @@ const { chromium, webkit } = require('playwright'),
       await p.setContent(
         '<html lang="ko"><body><button id="vibeMode"><span id="vibeModeLabel"></span></button><div id="vibeModeInfo"></div><div id="box" style="position:relative;transform:scale(1)"><div id="master" class="vsMaster" style="position:absolute;left:0px;top:0px;width:264px;height:264px"><button id="vibeMasterZoom">Master</button></div><div class="vsNode" id="node" data-id="test" style="position:absolute;width:264px;height:264px;left:330px;top:0px"><span class="vsHead">Header</span></div><svg><path id="line"/></svg></div></body></html>',
       )
+      await p.addStyleTag({ path: 'web/style.css' })
       await p.addScriptTag({ content: outputFiles[0].text })
       await p.evaluate(() => {
+        document.body.id = 'vibe'
+        box.className = 'vsWorld'
+        box.style.cssText = 'position:fixed;inset:0;z-index:1000'
+        const parts = [[node, 0, 0]]
+        for (const [cls, dx, dy] of [
+          ['vsErase', 174, 5],
+          ['vsCopy', 201, 5],
+          ['vsExpand', 229, 5],
+          ['vsAbort', 201, 240],
+          ['vsNodeClear', 201, 240],
+        ]) {
+          const control = document.createElement('button')
+          control.className = cls
+          control.style.left = 330 + dx + 'px'
+          control.style.top = dy + 'px'
+          box.append(control)
+          parts.push([control, dx, dy])
+        }
+        window.aligned = () =>
+          parts.every(
+            ([el, dx, dy]) =>
+              Math.abs(el.offsetLeft - node.offsetLeft - dx) <= 1 &&
+              Math.abs(el.offsetTop - node.offsetTop - dy) <= 1,
+          )
         const grid = (window.grid = gridLayout(
           master,
           new Map([
@@ -31,7 +56,7 @@ const { chromium, webkit } = require('playwright'),
                 t: { id: 'test' },
                 button: node,
                 wire: line,
-                parts: [[node, 0, 0]],
+                parts,
                 originalPath: 'M0 0L300 30',
               },
             ],
@@ -64,6 +89,7 @@ const { chromium, webkit } = require('playwright'),
       await p.mouse.move(h.x + 4, h.y + 5)
       await p.mouse.down()
       await p.mouse.move(h.x + 54, h.y + 55, { steps: 5 })
+      assert(await p.evaluate(() => aligned()), 'controls lag during drag')
       await p.mouse.up()
       assert.deepEqual(await p.evaluate(() => grid.snapshot(['test'])), { test: [380, 50] })
       await p.evaluate(() => {
@@ -80,6 +106,16 @@ const { chromium, webkit } = require('playwright'),
       assert.deepEqual(await p.evaluate(() => grid.snapshot(['test', 'hidden'])), {
         hidden: [20, 30],
       })
+      assert(
+        await p.evaluate(async () => {
+          while (box.classList.contains('vsArranging')) {
+            await new Promise(requestAnimationFrame)
+            if (!aligned()) return false
+          }
+          return aligned()
+        }),
+        'controls lag during arrange',
+      )
       await p.waitForSelector('.vsArranging', { state: 'detached' })
       assert.equal(await p.evaluate(() => node.offsetLeft), 330)
       await p.emulateMedia({ reducedMotion: 'reduce' })

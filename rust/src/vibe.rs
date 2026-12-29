@@ -317,7 +317,7 @@ pub fn handle_with_provider(
                         )?,
                     "Unknown terminal"
                 );
-                db.execute("DELETE FROM scrollback WHERE stream=?1", [id])?;
+                history::clear_node(&dir, &file, id)?;
                 if let Some(last) = LAST.lock().unwrap().get(&file) {
                     last.previews.lock().unwrap().remove(id);
                 }
