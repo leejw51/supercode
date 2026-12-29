@@ -1714,6 +1714,66 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires local Rust, OpenSSH and a one-time dependency fetch"]
+    async fn ssh_cargo_warm_run() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path().canonicalize()?;
+        let tools = home.join(".rustup/toolchains");
+        std::fs::create_dir_all(&tools)?;
+        let sysroot = std::process::Command::new("rustc")
+            .args(["--print", "sysroot"])
+            .output()?;
+        ensure!(sysroot.status.success(), "Missing Rust toolchain");
+        let stable = tools.join("stable-fixture");
+        std::fs::create_dir(&stable)?;
+        let cloned = std::process::Command::new("/bin/cp")
+            .current_dir(String::from_utf8(sysroot.stdout)?.trim())
+            .args(["-cR", "bin", "lib"])
+            .arg(&stable)
+            .status()?;
+        ensure!(cloned.success(), "Cannot clone isolated toolchain");
+        let transport = TestTransport::start(&home).await?;
+        let id = format!("{:032x}", 1);
+        let t = Target {
+            cwd: format!("/.supercode/user/desktop/vibeshell/{id}"),
+            id,
+            slot: 1,
+            quick: None,
+            profile: None,
+            channel: ssh::Channel::fixture(transport.socket.clone()),
+        };
+        let root = home.join(t.cwd.trim_start_matches('/'));
+        std::fs::create_dir_all(&root)?;
+        crate::platform::seed_cargo_probe(&root)?;
+        // Seed only the registry, never compiled artifacts or host credentials.
+        // The production SSH sandbox stays offline throughout the test.
+        let (status, log) = crate::harness::agent_execute(
+            "cargo fetch",
+            root.to_str().unwrap(),
+            &tempfile::tempdir()?,
+            Some(std::time::Duration::from_secs(120)),
+        )?;
+        ensure!(status.success(), "{log}");
+        std::fs::rename(
+            root.join("target/.supercode-cargo"),
+            root.join(".supercode-cargo"),
+        )?;
+        for i in 0..3 {
+            let started = std::time::Instant::now();
+            let (code, log) = execute(&t, "cargo run --example sort").await?;
+            let count = log.matches("Compiling ").count();
+            println!("SSH run={i} {:?} compiled={count}", started.elapsed());
+            ensure!(code == 0 && log.contains("[-1, 2, 4, 4]"), "{log}");
+            ensure!(
+                (count > 0) == (i == 0) && !log.contains("Downloaded "),
+                "{log}"
+            );
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "Requires OpenSSH, node ssh2 and remote sandbox"]
     async fn isolated_ssh_transport() -> Result<()> {

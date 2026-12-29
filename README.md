@@ -91,7 +91,9 @@ Install the official CLI on the machine running Supercode. Sign in with your own
 | Claude Code CLI | `claude auth login` | `claude-cli` |
 | Grok CLI | `grok login` | `grok-cli` |
 
-In **Setup**, select the CLI, choose **Check login**, then **Save & activate**. Leave the model ID at `default` to use the CLI default or enter a supported ID. A successful account check does not guarantee quota or model access. You can also choose a CLI as the cloud advisor under Ollama. From a terminal, try `supercode run --provider codex-cli "Explain this project"`.
+In **Setup**, select the CLI and choose **Check login**. Codex CLI and Grok CLI automatically list models from the installed CLI. Pick a model or keep `default` to let the CLI choose, then click **Save & activate**. **Load models** refreshes the list. You can also enter an ID manually. A successful account check does not guarantee quota or model access.
+
+Under Ollama, you can choose a CLI as the cloud advisor and select its model separately. From a terminal, try `supercode run --provider codex-cli "Explain this project"`.
 
 These text-only providers invoke the installed CLI with a fresh working directory and pass the task context on standard input. Supercode handles Bash commands, approvals and SSH. The CLI manages its own credentials. Supercode does not pass API keys to the CLI or retry failed CLI requests through its API providers. The vendor receives cloud requests. Plan limits, additional charges and vendor retention policies may apply. Reported tokens are counted without an API price estimate.
 

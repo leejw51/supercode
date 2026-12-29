@@ -22,6 +22,11 @@ case "$(basename "$0") $1" in
   "codex login") echo "Logged in using ChatGPT" >&2 ;;
   "claude auth") echo '{"loggedIn":true,"authMethod":"claude.ai"}' ;;
   "grok whoami") echo '{"isAuthenticated":true,"hasAccessToken":true}' ;;
+  "codex debug")
+    test "$2" = models || exit 1
+    echo '{"models":[{"slug":"codex-demo","visibility":"list"},{"slug":"internal","visibility":"hide"}]}' ;;
+  "grok models")
+    printf 'Available models:\n  - default\n  * grok-demo (default)\n  - grok-other\n' ;;
   "codex exec")
     exec python3 -c '
 import json, sys

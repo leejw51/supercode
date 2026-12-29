@@ -360,7 +360,8 @@ pub fn response(data: &Value) -> Result<Value> {
 impl Provider {
     pub async fn models(self, input: &str) -> Result<Value> {
         let url = match self {
-            CodexCli | ClaudeCli | GrokCli => return Ok(json!({"models":["default"]})),
+            CodexCli | GrokCli => return self.cli_models().await,
+            ClaudeCli => return Ok(json!({"models":["default"]})),
             Openai => "https://api.openai.com/v1/models",
             Claude => "https://api.anthropic.com/v1/models",
             Gemini => "https://generativelanguage.googleapis.com/v1beta/models",

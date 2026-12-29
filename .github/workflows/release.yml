@@ -72,7 +72,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-          cat > notes.md <<EOF
+          gh api "repos/$GH_REPO/contents/docs/releases/$GITHUB_REF_NAME.md?ref=$GITHUB_SHA" \
+            -H 'Accept: application/vnd.github.raw+json' > notes.md
+          test -s notes.md
+          cat >> notes.md <<EOF
+
+          ## Downloads
+
           Choose **Supercode** for desktop or **supercode-cli** for terminal use. Check your download against **SHA256SUMS**.
 
           - macOS 14+ Apple Silicon — signed and notarized app (DMG or ZIP)

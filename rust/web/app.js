@@ -979,12 +979,41 @@ refresh()
   })
 
 let selected
+let modelRequest = 0
+let advisorRequest = 0
+const hasCliCatalog = provider => provider === 'codex-cli' || provider === 'grok-cli'
+async function loadAdvisorModels() {
+  const request = ++advisorRequest
+  const list = $('advisorModels')
+  const provider = $('advisorProvider').value
+  list.hidden = true
+  list.replaceChildren()
+  if (selected !== 'ollama' || !$('advisorEnabled').checked || !hasCliCatalog(provider)) return
+  try {
+    const { models } = await api('models', { provider })
+    if (request !== advisorRequest) return
+    for (const name of models) list.add(new Option(name, name))
+    list.value = $('advisorModel').value
+    list.hidden = !models.length
+  } catch (e) {
+    if (request === advisorRequest) warn(e)
+  }
+}
+$('advisorModels').onchange = () => {
+  $('advisorModel').value = $('advisorModels').value
+}
+$('advisorModel').oninput = () => {
+  $('advisorModels').value = $('advisorModel').value
+}
+$('model').oninput = () => {
+  $('models').value = $('model').value
+}
 function showSettings(settings, chosen = settings.active) {
   $('providers').replaceChildren()
   $('askExternal').checked = settings.askExternal !== false
   $('askBash').checked = settings.askBash === true
   const advisor = $('advisorProvider')
-  advisor.onchange = () => {
+  const updateAdvisor = () => {
     const item = settings.providers.find((p) => p.name === advisor.value)
     $('advisorModelField').hidden = !item
     $('advisorModel').value = item?.model || ''
@@ -998,14 +1027,16 @@ function showSettings(settings, chosen = settings.active) {
   }
   const enabled = $('advisorEnabled')
   enabled.checked = settings.advisor?.enabled === true
-  enabled.onchange = () => {
+  const updateEnabled = () => {
     advisor.disabled = !enabled.checked
     $('advisorModel').disabled = !enabled.checked
     $('advisorHint').hidden = !enabled.checked
   }
-  enabled.onchange()
+  enabled.onchange = () => { updateEnabled(); loadAdvisorModels() }
+  advisor.onchange = () => { updateAdvisor(); loadAdvisorModels() }
+  updateEnabled()
   advisor.value = settings.advisor?.provider || 'openai'
-  advisor.onchange()
+  updateAdvisor()
   if (advisor.value) $('advisorModel').value = settings.advisor.model
   for (const item of settings.providers) {
     const button = document.createElement('button')
@@ -1025,6 +1056,7 @@ function showSettings(settings, chosen = settings.active) {
     button.append(label, state)
     button.onclick = () => {
       selected = item.name
+      loadAdvisorModels()
       resetModels()
       $('replaceKey').disabled = true
       $('keySaved').hidden = true
@@ -1040,7 +1072,7 @@ function showSettings(settings, chosen = settings.active) {
       $('secret').placeholder = item.configured ? 'Leave blank to keep saved key' : 'Paste API key'
       $('providerTitle').textContent = names[selected]
       $('cliSetup').hidden = !item.cli
-      $('loadModels').hidden = !!item.cli
+      $('loadModels').hidden = !!item.cli && !hasCliCatalog(selected)
       $('cliResult').textContent = ''
       if (item.cli) {
         const ko = document.documentElement.lang === 'ko'
@@ -1050,6 +1082,7 @@ function showSettings(settings, chosen = settings.active) {
           ? 'Supercode 서버에서 아래 명령으로 로그인 후 확인하세요. 모델 ID를 default로 두면 CLI 기본 모델을 사용합니다. 텍스트가 클라우드로 전송되며 구독 한도 또는 추가 요금이 적용될 수 있습니다. API 키로 자동 전환하지 않습니다.'
           : 'Sign in on the Supercode host with the command below. Keep default for the CLI’s model. Text goes to the cloud and plan limits or extra charges may apply. No API key fallback.'
         $('checkCli').textContent = ko ? '로그인 확인' : 'Check login'
+        if (item.installed && hasCliCatalog(selected)) loadModels(false)
         return
       }
       $('keyStatus').textContent = !item.keyName
@@ -1076,6 +1109,7 @@ bind('checkCli', async () => {
     if (provider === selected) {
       $('keyStatus').textContent = ko ? '로그인됨' : 'Signed in'
       $('cliResult').textContent = ko ? '연결 확인 완료' : 'CLI account connected'
+      if (hasCliCatalog(provider) && $('models').hidden) loadModels(false)
     }
   } catch (e) {
     if (provider === selected) $('cliResult').textContent = e.message
@@ -1382,7 +1416,9 @@ $('baseFolder').onkeydown = (e) => {
 }
 $('modelQuick').onclick = () => $('setup').click()
 function resetModels() {
+  modelRequest++
   $('models').hidden = true
+  $('models').replaceChildren()
   $('loadModels').setAttribute('aria-expanded', 'false')
   $('modelResult').textContent = ''
 }
@@ -1400,26 +1436,28 @@ $('secret').oninput = () => {
   $('keySaved').hidden = true
   $('replaceKey').disabled = !$('secret').value.trim()
 }
-bind('loadModels', async () => {
+bind('loadModels', () => loadModels(true))
+async function loadModels(focus) {
   const provider = selected,
     key = $('secret').value.trim()
   resetModels()
+  const request = modelRequest
   $('modelResult').textContent = 'Working…'
   try {
     const { models } = await api('models', { provider, key })
-    if (provider !== selected || key !== $('secret').value.trim()) return
+    if (request !== modelRequest || provider !== selected || key !== $('secret').value.trim()) return
     $('models').replaceChildren()
     for (const name of models) $('models').add(new Option(name, name))
     $('models').value = $('model').value
     $('models').hidden = !models.length
     $('loadModels').setAttribute('aria-expanded', String(!!models.length))
     $('modelResult').textContent = models.length ? 'Select model' : 'No models available'
-    if (models.length) $('models').focus()
+    if (focus && models.length) $('models').focus()
   } catch (e) {
-    if (provider === selected && key === $('secret').value.trim())
+    if (request === modelRequest && provider === selected && key === $('secret').value.trim())
       $('modelResult').textContent = e.message
   }
-})
+}
 
 const protocol = performance.getEntriesByType('navigation')[0]?.nextHopProtocol || ''
 $('protocol').textContent = protocol.startsWith('h3')

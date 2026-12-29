@@ -41,6 +41,17 @@ impl Provider {
             .with_context(|| format!("Install {name} on the Supercode host, then check again."))
     }
 
+    pub async fn cli_models(self) -> Result<Value> {
+        let args: &[&str] = match self {
+            CodexCli => &["debug", "models"],
+            GrokCli => &["models"],
+            _ => bail!("CLI model listing unavailable"),
+        };
+        self.check_login().await?;
+        let raw = run(self, args, None, None).await?;
+        catalog(self, &raw)
+    }
+
     pub async fn check_login(self) -> Result<()> {
         let args: &[&str] = match self {
             CodexCli => &["login", "status"],
@@ -55,6 +66,58 @@ impl Provider {
         );
         Ok(())
     }
+}
+
+fn valid_model(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('-')
+        && id.len() <= 160
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-._:/+".contains(&c))
+}
+
+// Return only selectable IDs. CLI output can include account details and instructions.
+fn catalog(provider: Provider, raw: &str) -> Result<Value> {
+    let mut models = vec![String::from("default")];
+    let mut add = |id: &str| {
+        if valid_model(id) && !models.iter().any(|m| m == id) {
+            models.push(id.to_owned());
+        }
+    };
+    match provider {
+        CodexCli => {
+            let data: Value = serde_json::from_str(raw).context("Invalid Codex model catalog")?;
+            for row in data["models"].as_array().context("Missing Codex models")? {
+                if row["visibility"] == "list"
+                    && let Some(id) = row["slug"].as_str()
+                {
+                    add(id);
+                }
+            }
+        }
+        GrokCli => {
+            let lines = raw
+                .lines()
+                .skip_while(|line| line.trim() != "Available models:")
+                .skip(1);
+            for line in lines.map(str::trim).filter(|s| !s.is_empty()) {
+                let mut fields = line.split_whitespace();
+                if !matches!(fields.next(), Some("-" | "*")) {
+                    break;
+                }
+                if let Some(id) = fields.next() {
+                    add(id);
+                }
+            }
+        }
+        _ => bail!("Unsupported catalog"),
+    }
+    ensure!(
+        models.len() > 1,
+        "No CLI models found. Check login and CLI version."
+    );
+    Ok(json!({"models":models}))
 }
 
 fn signed_in(p: Provider, raw: &str) -> bool {
@@ -105,15 +168,7 @@ async fn run(
         env::join_paths(env::split_paths(&path).filter(|d| d.is_absolute()))?,
     );
     if let Some(model) = model.filter(|s| *s != "default") {
-        ensure!(
-            !model.is_empty()
-                && !model.starts_with('-')
-                && model.len() <= 160
-                && model
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-._:/+".contains(&b)),
-            "Invalid CLI model"
-        );
+        ensure!(valid_model(model), "Invalid CLI model");
         cmd.args(["--model", model]);
     }
     if input.is_some() && p == CodexCli {
@@ -123,7 +178,7 @@ async fn run(
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(if status && p == CodexCli {
+        .stderr(if args == ["login", "status"] && p == CodexCli {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -366,6 +421,33 @@ pub async fn complete(p: Provider, model: &str, body: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_selectable_model_ids_reach_setup() -> Result<()> {
+        let raw = r#"{"models":[{"slug":"a","visibility":"list"},{"slug":"hidden","visibility":"hide"},{"slug":"--arg","visibility":"list"},{"slug":"a","visibility":"list"}]}"#;
+        assert_eq!(catalog(CodexCli, raw)?["models"], json!(["default", "a"]));
+        let raw = "Account details\nAvailable models:\n - default\n * a (default)\n - b.2\n - bad@id\nOther:\n - ignore";
+        assert_eq!(
+            catalog(GrokCli, raw)?["models"],
+            json!(["default", "a", "b.2"])
+        );
+        assert!(catalog(CodexCli, r#"{"models":[]}"#).is_err());
+        assert!(catalog(GrokCli, "No models").is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "manual host CLI catalog check"]
+    async fn host_catalogs() -> Result<()> {
+        ensure!(env::var_os("CI").is_none(), "Local only");
+        for p in [CodexCli, GrokCli] {
+            let catalog = p.models("").await?;
+            let ids = catalog["models"].as_array().unwrap();
+            assert_eq!(ids[0], "default");
+            assert!(ids.len() > 1);
+            println!("{}: {} selectable models", p.name(), ids.len() - 1);
+        }
+        Ok(())
+    }
     #[test]
     fn only_account_login() {
         assert!(signed_in(CodexCli, "Logged in using ChatGPT"));

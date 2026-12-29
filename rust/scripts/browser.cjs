@@ -147,13 +147,25 @@ const assert = require('node:assert')
       for (const label of ['Claude Code CLI', 'Grok CLI', 'Codex CLI']) {
         await p.click('#providers button:has-text("' + label + '")')
         assert(await p.isHidden('#secret'))
-        assert(await p.isHidden('#loadModels'))
         assert.equal(await p.inputValue('#model'), 'default')
+        if (label === 'Claude Code CLI') {
+          assert(await p.isHidden('#loadModels'))
+        } else {
+          await p.waitForSelector('#models:visible')
+          const expected = label === 'Grok CLI'
+            ? ['default', 'grok-demo', 'grok-other']
+            : ['default', 'codex-demo']
+          assert.deepEqual(await p.locator('#models option').allTextContents(), expected)
+          await p.selectOption('#models', expected[1])
+          assert.equal(await p.inputValue('#model'), expected[1])
+        }
         await p.click('#checkCli')
         await p.waitForSelector('#keyStatus:text("Signed in")')
       }
       await p.click('#apply')
       await p.waitForSelector('#status:text("Codex CLI")')
+      await p.waitForSelector('#models:visible')
+      assert.equal(await p.inputValue('#models'), 'codex-demo')
       await p.click('#providers button:has-text("OpenAI")')
       await p.click('#apply')
       await p.waitForSelector('#status:text("OpenAI")')
@@ -181,9 +193,13 @@ const assert = require('node:assert')
       assert(await p.isChecked('#advisorEnabled'))
       assert.equal(await p.inputValue('#advisorProvider'), 'openai')
       await p.selectOption('#advisorProvider', 'codex-cli')
+      await p.waitForSelector('#advisorModels:visible')
+      assert.equal(await p.inputValue('#advisorModel'), 'codex-demo')
+      await p.selectOption('#advisorModels', 'default')
       assert.equal(await p.inputValue('#advisorModel'), 'default')
       assert.match(await p.textContent('#advisorHint'), /Codex CLI/)
       await p.selectOption('#advisorProvider', 'openai')
+      assert(await p.isHidden('#advisorModels'))
       assert(await p.isVisible('#advisorModel'))
       assert(await p.inputValue('#advisorModel'))
       await p.uncheck('#advisorEnabled')

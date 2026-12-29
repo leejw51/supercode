@@ -709,6 +709,7 @@ fn Settings() -> impl IntoView {
                         <label id="advisorModelField" hidden=true>"Advisor model"
                             <input id="advisorModel" maxlength="160" autocomplete="off" spellcheck="false"/>
                         </label>
+                        <select id="advisorModels" hidden=true aria-label="Available advisor models"></select>
                         <p id="advisorHint" class="small"></p>
                         <p class="small">"After repeated failures, all Vibe Shell nodes share one consultation per Master request. Automatic advice sends only predefined stack and error labels using the selected account or saved key. In local coding, /advisor TASK sends your task text. Omit secrets."</p>
                     </fieldset>

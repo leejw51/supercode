@@ -100,7 +100,7 @@ pub(crate) fn scoped_bash(
             .or_else(|| std::env::home_dir().map(|p| p.join(".rustup")))
             .unwrap_or_else(|| scratch.to_owned());
         for (name, path) in [
-            ("WORK", root),
+            ("WORK", root.clone()),
             ("TMP", scratch.canonicalize()?),
             ("RUST", rustup.clone()),
         ] {
@@ -205,6 +205,9 @@ pub(crate) fn scoped_bash(
     if let Some(grant) = browser {
         cmd.env("PLAYWRIGHT_BROWSERS_PATH", grant.path());
     }
+    // HOME is disposable. Keep dependency source paths stable across Bash calls
+    // without exposing the host's Cargo credentials or sharing between projects.
+    cmd.env("CARGO_HOME", root.join("target/.supercode-cargo"));
     cmd.env(
         "GIT_CEILING_DIRECTORIES",
         Path::new(cwd).parent().unwrap_or(Path::new(cwd)),
@@ -219,6 +222,95 @@ fn unsupported_sandbox(_: &Path) -> io::Result<Command> {
     Err(io::Error::other(
         "Workspace isolation unavailable. Refusing autonomous shell.",
     ))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn cargo_cache_survives_fresh_shells_only_in_the_same_project() -> io::Result<()> {
+    let work = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let run = |dir: &Path, script: &str| -> io::Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let result = agent_bash(dir.to_str().unwrap(), scratch.path())?
+            .current_dir(dir)
+            .args(["-ec", script])
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(())
+    };
+    run(
+        work.path(),
+        r#"test "$CARGO_HOME" = "$(pwd -P)/target/.supercode-cargo"
+        mkdir -p "$CARGO_HOME"
+        touch "$CARGO_HOME/marker" "$HOME/transient""#,
+    )?;
+    run(
+        work.path(),
+        r#"test -f "$CARGO_HOME/marker" && test ! -e "$HOME/transient""#,
+    )?;
+    run(other.path(), r#"test ! -e "$CARGO_HOME/marker""#)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn seed_cargo_probe(root: &Path) -> anyhow::Result<()> {
+    fs::create_dir(root.join("examples"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "cache-probe"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+"#,
+    )?;
+    fs::write(
+        root.join("examples/sort.rs"),
+        r#"fn main() {
+        let _db = rusqlite::Connection::open_in_memory().unwrap();
+        let mut v = [4, 2, -1, 4]; v.sort(); println!("{v:?}");
+    }"#,
+    )?;
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore = "downloads crates for an isolated Cargo project"]
+fn cargo_warm_run() -> anyhow::Result<()> {
+    let work = tempfile::tempdir()?;
+    let root = work.path();
+    seed_cargo_probe(root)?;
+    let run = "cargo run --example sort";
+    for (i, command) in [run, run, "cargo run --offline --example sort"]
+        .into_iter()
+        .enumerate()
+    {
+        let start = std::time::Instant::now();
+        let (status, log) = crate::harness::agent_execute(
+            command,
+            root.to_str().unwrap(),
+            &tempfile::tempdir()?,
+            Some(std::time::Duration::from_secs(120)),
+        )?;
+        println!(
+            "run={i} {:?} compiled={}",
+            start.elapsed(),
+            log.matches("Compiling ").count()
+        );
+        assert!(status.success() && log.contains("[-1, 2, 4, 4]"), "{log}");
+        if i > 0 {
+            assert!(
+                !log.contains("Compiling ") && !log.contains("Downloaded "),
+                "{log}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "macos"))]
