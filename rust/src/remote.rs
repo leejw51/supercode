@@ -146,11 +146,15 @@ impl Agent {
             let paths = crate::code_preview::PathWatch::start(&self.session.library.cwd, cmd);
             crate::activity::show("Running Bash");
             let grant = crate::probe::approve(cmd).await?;
+            let step = crate::code_preview::begin("verify",cmd);
             let (status, text) = tokio::task::block_in_place(|| {
                 harness::run_approved(&mut self.session, input, cmd, grant)
             })?;
             if let Some(paths) = paths {
-                paths.finish(None, status.success());
+                paths.finish(step.as_ref(), status.success());
+            }
+            if let Some(step)=step{
+                step.finish_output(status.success(), &text);
             }
             return Ok((
                 status.success(),

@@ -4395,3 +4395,131 @@ body:has(#desk:not([hidden]) :is(#console:not([hidden]), #ssh:not([hidden]) #vib
     to { transform: translateX(80%); }
   }
 }
+
+.keyDeck {
+  height: min(21vh, 195px);
+  max-height: 30vw;
+  background: radial-gradient(ellipse at 50% 100%, #1e5266, #070e18 72%);
+}
+.keyStage {
+  position: absolute;
+  pointer-events: none;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(100%, 70vh, 650px);
+  height: auto;
+  mask-image: linear-gradient(transparent, #000 18%, #000 93%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .keyDeck, .keyStage { display:none }
+}
+.fileShard {
+  position:absolute;
+  left:32px;
+  top:50%;
+  width:5px;
+  height:2px;
+  opacity:0;
+  pointer-events:none;
+  background:currentColor;
+  color:#75ffda;
+  box-shadow:0 0 6px;
+}
+.fileEvent[data-action='delete'] .fileShard {color:#ffac85}
+.contextBar .typingPreviewButton {
+  flex: none;
+  color: var(--mint);
+  font: 20px/1 system-ui;
+  padding: 5px;
+}
+.typingPreview {
+  width: min(840px, 96vw);
+  max-height: 92dvh;
+  padding: 14px;
+  background: #09121c;
+  color: #e4edf7;
+  border: 1px solid #285459;
+  border-radius: 18px;
+}
+.typingPreview .row strong { margin-right:auto }
+.typingPreview .workFeed {padding:0;margin:0}
+.typingPreview .diffBody {max-height: min(38dvh, 360px)}
+.typingPreview::backdrop {background:#020811bb;backdrop-filter:blur(5px)}
+.taskKeys {
+  flex:none;
+  width:100%;
+  max-width:920px;
+  margin:0 auto;
+  border-radius:16px;
+  background:radial-gradient(ellipse at bottom, #143848, #080f19 77%);
+  box-shadow:inset 0 0 0 1px #71dbe322;
+}
+.taskKeys .keyDeck {height:min(21dvh,195px,30vw);background:none}
+.taskKeys .keyStage {left:41%;width:min(82%,70dvh,650px)}
+.keyStatus {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:10px;
+  color:#a4e5dc;
+  padding:9px 16px 0;
+  font:12px/18px var(--mono);
+}
+.keyStatus span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.keyPulse {width:6px;height:6px;flex:none;border-radius:50%;background:#72ffd5;box-shadow:0 0 12px #59ffe3}
+@media (max-height:650px) {
+  .taskKeys .keyDeck {height:14dvh}
+  .taskKeys .keyStage {width:min(82%,46dvh)}
+}
+.diffBody > .pendingCode, .liveBody > .pendingCode, .edits > .queuedEdit {display: none}
+.typingPatch .diffBody .insert {animation:none}
+.typingPatch .diffBody .insert:has(.patchCaret) {
+  background:linear-gradient(90deg,#18584b,#10342d);
+}
+.coffeeArt {
+  position:absolute; right:9%; top:calc(50% + 13px); width:min(16%,17dvh);
+  transform:translate(50%,-50%); pointer-events:none;
+  color:#53dbcf;
+}
+.coffeeArt svg {display:block;overflow:visible;animation:coffeeGlow 3s ease-in-out infinite}
+@keyframes coffeeGlow {
+  0%,100% {filter:drop-shadow(0 2px 4px color-mix(in srgb,currentColor 20%,transparent))}
+  50% {filter:drop-shadow(0 2px 11px color-mix(in srgb,currentColor 45%,transparent))}
+}
+.latteHeart {transform-box:fill-box;transform-origin:center;animation:latteFloat 3s ease-in-out infinite}
+@keyframes latteFloat {50% {transform:translateY(-1px) rotate(-5deg)}}
+.taskKeys[data-scene="power"] .coffeeArt {color:#ffbd47}
+.taskKeys[data-scene="power"] .coffeeSteam path {stroke:#ffd261;animation-duration:1s}
+.taskKeys[data-scene="error"] .coffeeArt {color:#ff7259}
+.taskKeys[data-scene="error"] .coffeeSteam path {stroke:#ffac9c;animation-duration:4s}
+.taskKeys[data-scene="coffee"] .keyStatus {color:#ffe0ac}
+.taskKeys[data-scene="coffee"] .keyPulse {background:#ffc46e;box-shadow:0 0 12px #ffb548}
+.coffeeSteam path {
+  stroke:#ffe0b4;
+  stroke-dasharray:26 40;
+  animation:coffeeDrift 2.7s ease-in-out infinite;
+}
+.coffeeSteam path:nth-child(2) {animation-delay:-1.6s}
+.coffeeSteam path:nth-child(3) {animation-delay:-.8s}
+@keyframes coffeeDrift {
+  0%{stroke-dashoffset:27;opacity:0;transform:translateY(5px)}
+  42%{opacity:.93}
+  100%{stroke-dashoffset:-38;opacity:0;transform:translateY(-7px)}
+}
+.keyBeam {position:fixed;pointer-events:none;z-index:8;mix-blend-mode:screen}
+
+.taskKeys {container-type:inline-size}
+.taskKeys .keyStatus {position:relative;z-index:2}
+.taskKeys .keyStatus span {direction:ltr}
+.taskKeys[data-scene="power"] {box-shadow:inset 0 0 32px #ffbe3536,inset 0 0 0 1px #ffcf62}
+.taskKeys[data-scene="error"] {box-shadow:inset 0 0 32px #ff695b30,inset 0 0 0 1px #ff8d78}
+.taskKeys[data-scene="error"] .keyStatus {color:#ffab91}
+.taskKeys:is([data-scene="error"],[data-scene="power"]) .keyStatus span {font-weight:800;letter-spacing:.05em;text-shadow:0 0 12px currentColor}
+@container (max-width:620px){
+  .taskKeys .keyStatus {font-size:11px}
+}
+
+.fileReceipt:empty {display:none}
+.keyStatus .fileReceipt {color:#a1ccff;max-width:55%;font-weight:600}
+.fileEvent[data-action='edit'] {--tone:#c6a5ff}

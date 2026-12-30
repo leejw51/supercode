@@ -251,10 +251,13 @@ impl Bash<'_> {
             paths.finish(progress.as_ref(), status == Some(0));
         }
         if let Some(watch) = watch {
-            watch.finish();
+            watch.finish(progress.as_ref());
         }
         if let Some(step) = progress {
-            step.finish(status == Some(0));
+            if status == Some(0) && extra.is_none() && crate::code_preview::enabled() {
+                step.preview_read(cwd, &text);
+            }
+            step.finish_output(status == Some(0), &text);
         }
         Ok(Output {
             status,

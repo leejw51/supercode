@@ -234,6 +234,7 @@ function showProgress(session) {
   $('bashApproval').hidden = true
   window.showAgentChoice($('codingQuestion'), null)
   $('workerControls').replaceChildren()
+  window.taskKeys($('log'), $('send').disabled)
   if (!$('send').disabled) return
   const provider = activeProvider
   const current = () =>
@@ -330,8 +331,11 @@ function showProgress(session) {
           statusText = ko ? '결과 확인 중…' : 'Checking results…'
         }
         $('taskStatus').textContent = statusText
+        window.taskKeys($('log'), true, status.timeline?.steps?.at(-1),
+          !status.approval && !status.question && (step !== undefined || label.includes('Planning the next step') || label === 'Waiting' || !label))
         window.showSteps($('log'), status.timeline)
-        if (status.source) window.showCode($('log'), status.source)
+        const preview = status.source || (!status.timeline?.patches?.length && status.timeline?.preview)
+        if (preview) window.showCode($('log'), preview)
         else if (status.timeline?.patches?.length) window.stopCode()
         delay = label.startsWith('Preparing Bash') ? 160 : 550
       }
@@ -421,6 +425,7 @@ async function api(action, fields = {}) {
   return response.json()
 }
 async function locked() {
+  window.taskKeys($('log'), false)
   window.stopCode()
   clearTimeout(poll)
   refreshId++
@@ -976,9 +981,10 @@ $('send').onclick = async () => {
       result = await api('run-result', { session, provider, requestId })
     }
     if (session !== activeSession) return
+    const edits=$('log').querySelector('.workFeed.live .edits')
     await refresh(result.switched ? null : session)
     if (session === activeSession && !result.switched)
-      window.showSteps($('log'), result.timeline, true)
+      window.showSteps($('log'), result.timeline, true, edits)
     if (result.switched || result.local) row('agent', result.output)
     if (session === activeSession && !result.switched) {
       for (const video of result.recordings || []) {
@@ -991,7 +997,7 @@ $('send').onclick = async () => {
     }
     if (!result.ok) {
       if (result.output === 'Cancelled') row('agent', 'Cancelled')
-      else warn(Error('Command failed. See Bash output.'))
+      else { window.coffeeResult(); warn(Error('Command failed. See Bash output.')) }
     }
   } catch (e) {
     if (session !== activeSession) return
@@ -1027,6 +1033,7 @@ $('send').onclick = async () => {
       attachments = sent
       thumbnails()
     }
+    window.coffeeResult()
     row('agent', e.message)
     warn(e)
   } finally {
@@ -1037,6 +1044,7 @@ $('send').onclick = async () => {
       $('bashApproval').hidden = true
       $('workerControls').replaceChildren()
       $('clearSession').disabled = false
+      window.taskKeys($('log'), false, null, false, true)
       $('send').disabled = false
       $('send').textContent = 'Send ↑'
     }

@@ -281,3 +281,171 @@ window.drawFileEffect = (ctx, img, t, remove) => {
   iconPass(ctx, img, t, remove)
   return true
 }
+
+import handData from './hand.glb'
+import { keyboard } from './keyboard.js'
+let rig, owner, keyFrame, idle
+const stage = document.createElement('canvas')
+stage.className = 'keyStage'
+stage.setAttribute('aria-hidden', 'true')
+stage.width = 1152
+stage.height = 720
+const ink = stage.getContext('2d')
+ink.scale(0.6, 0.6)
+
+// Limit GPU work to one visible editor, including during rapid file changes.
+// A transparent layer connects the physical key to the live DOM caret,
+// including when the editor and keyboard are in different scroll containers.
+function beamLayer() {
+  const canvas = document.createElement('canvas')
+  canvas.className = 'keyBeam'
+  canvas.setAttribute('aria-hidden', 'true')
+  const ctx = canvas.getContext('2d')
+  return {
+    remove() {
+      canvas.remove()
+    },
+    place(rect, scale, target) {
+      const log = target?.closest('#log')
+      if (!log || !target.isConnected) return null
+      const box = log.getBoundingClientRect()
+      const cursor = target.getBoundingClientRect()
+      if (
+        cursor.bottom < box.top ||
+        cursor.top > box.bottom ||
+        cursor.left < box.left ||
+        cursor.left > box.right
+      )
+        return null
+      const left = Math.floor(Math.min(box.left, rect.left))
+      const top = Math.floor(Math.min(box.top, rect.top))
+      const width = Math.ceil(Math.max(box.right, rect.right) - left)
+      const height = Math.ceil(rect.bottom - top)
+      const ratio = Math.min(1.5, devicePixelRatio)
+      if (
+        canvas.width !== Math.ceil(width * ratio) ||
+        canvas.height !== Math.ceil(height * ratio)
+      ) {
+        canvas.width = Math.ceil(width * ratio)
+        canvas.height = Math.ceil(height * ratio)
+        canvas.style.width = width + 'px'
+        canvas.style.height = height + 'px'
+      }
+      canvas.style.left = left + 'px'
+      canvas.style.top = top + 'px'
+      if (!canvas.isConnected) document.body.append(canvas)
+      ctx.resetTransform()
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      ctx.scale(ratio, ratio)
+      ctx.translate(rect.left - left, rect.top - top)
+      ctx.scale(1 / scale, 1 / scale)
+      return { ctx, cursor }
+    },
+  }
+}
+window.keyStroke = async (body, caret, chunk, target) => {
+  const port = body.parentElement
+  if (!port || !body.isConnected || !port.clientWidth || document.hidden) return
+  clearTimeout(idle)
+  rig ??= keyboard(ink, handData, 0.6)
+  const engine = await rig
+  if (!caret.isConnected || !body.isConnected || document.hidden) return
+  clearTimeout(idle)
+  const persistent = port.classList.contains('taskKeys')
+  if (owner?.caret !== caret) {
+    owner?.stop()
+    clearTimeout(idle)
+    const pad = document.createElement('div')
+    pad.className = 'keyDeck'
+    pad.setAttribute('aria-hidden', 'true')
+    const log = port.closest('#log')
+    const pinned = log && log.scrollHeight - log.clientHeight - log.scrollTop < 65
+    port.append(pad, stage)
+    if (persistent) {
+      stage.getAnimations().forEach((a) => a.cancel())
+      stage.animate([{ opacity: 0 }, { opacity: 1 }], 250)
+    }
+    if (pinned) log.scrollTop = log.scrollHeight
+    engine.hits.length = 0
+    const beam = persistent ? beamLayer() : null
+    owner = {
+      caret,
+      last: 0,
+      beat: 0,
+      speed: 0,
+      stop() {
+        cancelAnimationFrame(keyFrame)
+        beam?.remove()
+        stage.remove()
+        pad.remove()
+        owner = null
+        idle = setTimeout(() => {
+          engine.dispose()
+          rig = null
+        }, 30000)
+      },
+    }
+    const tick = (now) => {
+      try {
+        const dt = now - owner.last
+        if (
+          (!persistent && dt > 1050) ||
+          !caret.isConnected ||
+          document.hidden ||
+          !port.clientWidth ||
+          matchMedia('(prefers-reduced-motion: reduce)').matches
+        )
+          return owner.stop()
+        const chargeAge = (now - Number(port.dataset.boost || -5000)) / 1000
+        const boost =
+          chargeAge >= 0 && chargeAge < 1.7
+            ? (port.dataset.scene === 'error' ? -1 : 1) *
+              (chargeAge < 0.85 ? chargeAge / 0.85 : (1.7 - chargeAge) / 0.85)
+            : 0
+        if (!boost && persistent && dt > 420 && now - owner.painted < 65) {
+          keyFrame = requestAnimationFrame(tick)
+          return
+        }
+        owner.painted = now
+        const rect = stage.getBoundingClientRect()
+        const scale = 1920 / rect.width
+        const layer = dt < 380 && beam?.place(rect, scale, owner.target)
+        if (!layer) beam?.remove()
+        const cursor = layer?.cursor || caret.getBoundingClientRect()
+        const t = now / 1000
+        ink.clearRect(0, 0, 1920, 1200)
+        const fade = persistent ? 1 : Math.max(0, Math.min(1, (1050 - dt) / 320))
+        stage.style.opacity = fade
+        engine.draw(
+          t,
+          (cursor.left - rect.left) * scale,
+          (cursor.top + cursor.height / 2 - rect.top) * scale,
+          fade * Math.max(0, Math.min(1, (380 - dt) / 160)),
+          owner.speed,
+          layer?.ctx,
+          boost,
+        )
+        keyFrame = requestAnimationFrame(tick)
+      } catch {
+        owner?.stop()
+      }
+    }
+    keyFrame = requestAnimationFrame(tick)
+  }
+  // Mounting the keyboard is not a keystroke.
+  if (!chunk) return
+  owner.target = target
+  const now = performance.now()
+  owner.speed =
+    0.6 * owner.speed + 0.4 * Math.min(1, (chunk.length / Math.max(1, now - owner.last)) * 1.8)
+  owner.last = now
+  if (now - owner.beat < 53) return
+  owner.beat = now
+  const t = now / 1000
+  while (engine.hits.length && engine.hits[0].t < t - 0.38) engine.hits.shift()
+  // Fast rendering can reveal several characters in a frame. Follow the caret.
+  engine.strike(chunk.at(-1), t + 0.025)
+}
+window.stopKeys = (caret) => {
+  if (owner?.caret === caret) owner.stop()
+}
