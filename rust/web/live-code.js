@@ -20,6 +20,7 @@ async function renderKeys(body, caret, chunk = null, reading = false) {
   if (dock && body.closest('#log')) {
     if (document.querySelector('.typingPreview[open]')) return
     if (chunk) {
+      typingBurst()
       dock.lastCode = performance.now()
       dock.codeTarget = caret
       if (!showCoffee()) {
@@ -755,8 +756,10 @@ export function coffeeResult(kind = 'error') {
     return
   const now = performance.now()
   const ko = document.documentElement.lang === 'ko'
+  dock.typingUntil = 0
+  delete dock.panel.dataset.typingUntil
   dock.until = now + 2100
-  dock.nextSip = now + 12000
+  dock.nextSip = now + (kind === 'coffee' ? 12000 : 2500)
   dock.panel.dataset.scene = kind
   delete dock.panel.dataset.boost
   delete dock.panel.dataset.sip
@@ -794,6 +797,18 @@ function playReceipts(state) {
   }, 1200)
 }
 
+// Extend one visual burst, never enqueue characters or delay the reply.
+export function typingBurst(caption) {
+  if (!dock || document.hidden || reduce.matches) return
+  const now = performance.now()
+  dock.nextSip = now + 2000
+  if (dock.panel.dataset.scene === 'coffee') dock.until = 0
+  if (showCoffee()) return
+  if (caption) dock.caption.textContent = caption
+  dock.typingUntil = now + 1050
+  dock.panel.dataset.typingUntil = String(dock.typingUntil)
+}
+
 function typeAction(state, step) {
   const name = (actions[step.kind] || actions.search)[0].toLowerCase()
   const path = step.files?.[0]
@@ -817,7 +832,8 @@ export function taskKeys(log, busy, step, waiting = !step, preserve = false) {
     dock &&
     !reduce.matches &&
     !document.hidden &&
-    (dock.until > performance.now() ||
+    (dock.typingUntil > performance.now() ||
+      dock.until > performance.now() ||
       dock.receiptTimer ||
       log.querySelector('.typingPatch,.queuedEdit'))
   ) {
@@ -857,13 +873,13 @@ export function taskKeys(log, busy, step, waiting = !step, preserve = false) {
     log.after(panel)
     if (pinned) log.scrollTop = log.scrollHeight
     animate(panel, { opacity: [0, 1] }, { duration: 0.28, ease: [0.15, 0.87, 0.18, 1] })
-    dock = { panel, label, anchor, caption, receipt, receipts: [], seen: new Set(), nextSip: performance.now() + 6500 }
+    dock = { panel, label, anchor, caption, receipt, receipts: [], seen: new Set(), nextSip: performance.now() + 2000 }
     dock.timer = setInterval(() => {
       if (!panel.isConnected || reduce.matches) return taskKeys(log, false)
       if (document.hidden || !panel.offsetWidth || document.querySelector('.typingPreview[open]'))
         return
       if (!dock.closeTimer && performance.now() >= dock.nextSip) coffeeResult('coffee')
-      showCoffee()
+      if (panel.dataset.scene !== 'coffee') showCoffee()
       if (
         dock.codeTarget &&
         (!dock.codeTarget.isConnected || performance.now() - dock.lastCode > 500) &&
@@ -879,7 +895,8 @@ export function taskKeys(log, busy, step, waiting = !step, preserve = false) {
     renderKeys(label, anchor)
   }
   dock.status = actions[step?.kind]?.[document.documentElement.lang === 'ko' ? 1 : 0]
-  if (dock.until > performance.now()) return
+  if (step?.id && step.id !== dock.lastStep) typingBurst()
+  if (dock.panel.dataset.scene === 'coffee' || dock.until > performance.now()) return
   if (log.querySelector('.typingPatch')) {
     if (step?.id) dock.lastStep = step.id
     return
@@ -890,6 +907,7 @@ export function taskKeys(log, busy, step, waiting = !step, preserve = false) {
     typeAction(dock, step)
     return
   }
+  if (dock.typingUntil > performance.now()) return
   if (performance.now() - (dock.lastCode ?? -Infinity) < 350) return
   if (showCoffee()) return
   const ko = document.documentElement.lang === 'ko'

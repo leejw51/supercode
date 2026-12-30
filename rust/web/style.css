@@ -401,6 +401,14 @@ article img {
   border-radius: 12px;
   margin-right: 8px;
 }
+.promptActions {
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
+}
+.composer #capture {
+  white-space: nowrap;
+}
 #attach {
   margin-right: auto;
   white-space: nowrap;

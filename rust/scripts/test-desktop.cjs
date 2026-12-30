@@ -59,6 +59,12 @@ async function test() {
     assert.equal(await page.isVisible('#login'), false)
     assert.equal(await page.isVisible('#logout'), false)
     await page.waitForSelector('#sessions .chosen')
+    const historyBeforeClear = await page.textContent('#log')
+    await page.fill('#input', '작성 중인 프롬프트\nsecond line')
+    await page.click('#clearPrompt')
+    assert.equal(await page.inputValue('#input'), '')
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'input')
+    assert.equal(await page.textContent('#log'), historyBeforeClear)
     assert.equal(await page.isVisible('#taskProgress'), false)
     await page.waitForSelector('#tokenMeter')
     assert.equal(await page.textContent('#meterCloudCount'), '0')
@@ -95,7 +101,7 @@ async function test() {
       '',
     ].join('\n')
     const timeline = { steps: [], patches: [] }
-    let run, draft
+    let run, draft, coding
     await page.route('**/api', (route) => {
       const req = route.request().postDataJSON()
       if (req.action === 'session-usage') return route.fulfill({ json: tally })
@@ -111,6 +117,7 @@ async function test() {
             recent: ['API #5 · Cost unavailable'],
             timeline,
             source: draft,
+            coding,
           },
         })
       return route.continue()
@@ -126,6 +133,15 @@ async function test() {
       timeline.steps.push({ kind, files, id: timeline.steps.length + 1 })
       await page.waitForSelector('.workStep[data-kind="' + kind + '"]')
     }
+    await page.waitForSelector('.taskKeys[data-scene="coffee"]')
+    coding = { seq: 1, phase: 'writing', chars: 2, text: 'Hi' }
+    await page.waitForSelector('#liveReply:text("Hi")')
+    const keys = page.locator('.taskKeys')
+    assert.equal(await keys.getAttribute('data-scene'), 'work')
+    assert.ok(await keys.evaluate((el) => Number(el.dataset.typingUntil) > performance.now()))
+    await page.waitForSelector('.taskKeys[data-scene="coffee"]', { timeout: 4500 })
+    assert.equal(await keys.getAttribute('data-boost'), null)
+    console.log('PASS immediate short reply, typing burst and idle coffee')
     assert.doesNotMatch(await page.textContent('#log'), /API #5|Cost unavailable/)
     draft = { file: 'src/sort.rs', line: 1, code: code.slice(0, 2).join('\n') + '\n' }
     await page.waitForSelector('.liveBody code:has-text("return")')

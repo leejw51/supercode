@@ -757,7 +757,10 @@ for unfamiliar tasks and keep independent backups.
   read-only POST subscription. Responses API and Chat Completions streams
   use SSE. Native Ollama uses NDJSON. Plain JSON replies still work.
   The feed shows the latest 4 KiB of public text, counts for structured
-  actions and byte counts when a CLI emits output. Internal assessments,
+  actions and byte counts for Codex CLI and Claude Code CLI. Grok CLI uses
+  its own `--output-format streaming-json` events to show startup, progress
+  and public answer text. It requires a successful end event and exit before
+  accepting a command. It never falls back to a Grok API key. Internal assessments,
   raw tool arguments and reasoning stay out of the feed. Only completed
   calls enter the agent loop. The server sends updates without a pacing timer. Slow clients catch up to the latest snapshot.
   Reconnecting requests the current snapshot without replaying the prompt.

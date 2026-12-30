@@ -273,6 +273,9 @@ window.watchAI = (fields, render, onEnd) => {
 }
 window.aiCaption = (item) => {
   const ko = document.documentElement.lang === 'ko'
+  if (item?.phase === 'grok-start') return ko ? 'Grok CLI 시작 중' : 'Starting Grok CLI'
+  if (item?.phase === 'grok-ready') return ko ? 'Grok CLI 응답 대기 중' : 'Waiting for Grok CLI'
+  if (item?.phase === 'grok-thinking') return ko ? 'Grok CLI 답변 준비 중' : 'Grok CLI is preparing a reply'
   if (item?.phase === 'waiting') return ko ? 'AI 응답 대기 중' : 'Waiting for AI'
   if (item?.phase === 'connected') return ko ? 'AI 스트림 연결됨' : 'AI stream connected'
   if (item?.phase === 'retry') return ko ? 'AI 스트림 재연결 중' : 'Reconnecting to AI'
@@ -315,6 +318,7 @@ function showProgress(session, deferFeed = false) {
     if (coding.seq) lastSeq = coding.seq
     lastUpdate = performance.now()
     liveCaption = window.aiCaption(coding)
+    if (coding.chars || coding.text || coding.phase === 'tool') window.typingBurst(liveCaption)
     if (liveCaption) $('taskStatus').textContent = liveCaption
     liveReply.hidden = !coding.text
     liveReply.textContent = coding.text || ''
@@ -1035,6 +1039,12 @@ $('input').onpaste = (e) => {
     attach(images).catch(warn)
   }
 }
+$('clearPrompt').onclick = () => {
+  const input = $('input')
+  input.value = ''
+  window.saveDraft()
+  input.focus()
+}
 $('send').onclick = async () => {
   const session = activeSession
   if (!session || pendingRuns.has(session)) return
@@ -1099,6 +1109,8 @@ $('send').onclick = async () => {
       result = await api('run-result', { session, provider, requestId })
     }
     if (session !== activeSession) return
+    if (result.ok && !result.local && !result.switched && result.output)
+      window.typingBurst(document.documentElement.lang === 'ko' ? '응답 수신' : 'Reply received')
     const edits=$('log').querySelector('.workFeed.live .edits')
     await refresh(result.switched ? null : session)
     if (session === activeSession && !result.switched)
@@ -1273,7 +1285,7 @@ $('advisorModel').oninput = () => {
 $('model').oninput = () => {
   $('models').value = $('model').value
 }
-function showSettings(settings, chosen = settings.active) {
+function showSettings(settings, { chosen = settings.active, autoLoadModels = true } = {}) {
   $('providers').replaceChildren()
   $('askExternal').checked = settings.askExternal !== false
   $('askBash').checked = settings.askBash === true
@@ -1319,7 +1331,7 @@ function showSettings(settings, chosen = settings.active) {
             ? 'Key set'
             : 'No key'
     button.append(label, state)
-    button.onclick = () => {
+    const selectProvider = (loadCatalog) => {
       selected = item.name
       loadAdvisorModels()
       resetModels()
@@ -1347,7 +1359,7 @@ function showSettings(settings, chosen = settings.active) {
           ? 'Supercode 서버에서 아래 명령으로 로그인 후 확인하세요. 모델 ID를 default로 두면 CLI 기본 모델을 사용합니다. 텍스트가 클라우드로 전송되며 구독 한도 또는 추가 요금이 적용될 수 있습니다. API 키로 자동 전환하지 않습니다.'
           : 'Sign in on the Supercode host with the command below. Keep default for the CLI’s model. Text goes to the cloud and plan limits or extra charges may apply. No API key fallback.'
         $('checkCli').textContent = ko ? '로그인 확인' : 'Check login'
-        if (item.installed && hasCliCatalog(selected)) loadModels(false)
+        if (loadCatalog && item.installed && hasCliCatalog(selected)) loadModels(false)
         return
       }
       $('keyStatus').textContent = !item.keyName
@@ -1359,8 +1371,9 @@ function showSettings(settings, chosen = settings.active) {
         ? 'Start Ollama on the server and install this model first.'
         : 'Saved keys are never displayed. The next request will use this configuration.'
     }
+    button.onclick = () => selectProvider(true)
     $('providers').append(button)
-    if (item.name === chosen) button.click()
+    if (item.name === chosen) selectProvider(autoLoadModels)
   }
   for (const b of $('providers').children)
     if (!b.hasAttribute('aria-pressed')) b.setAttribute('aria-pressed', 'false')
@@ -1394,7 +1407,7 @@ $('replaceKey').onclick = async () => {
     const settings = await api('replace-key', { provider, key })
     if (selected !== provider) return
     const draft = $('model').value
-    showSettings(settings, provider)
+    showSettings(settings, { chosen: provider })
     $('model').value = draft
     $('keySaved').hidden = false
   } catch (e) {
@@ -1423,7 +1436,7 @@ bind('apply', async () => {
     }
   }
   const settings = await api('configure', fields)
-  showSettings(settings)
+  showSettings(settings, { autoLoadModels: false })
   $('saved').textContent = names[settings.active] + ' saved'
   await refresh(settings.active === activeProvider ? activeSession : null)
   edit()

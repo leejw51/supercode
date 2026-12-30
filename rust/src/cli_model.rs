@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 
@@ -48,7 +48,7 @@ impl Provider {
             _ => bail!("CLI model listing unavailable"),
         };
         self.check_login().await?;
-        let raw = run(self, args, None, None).await?;
+        let raw = run(self, args, None, None, None).await?;
         catalog(self, &raw)
     }
 
@@ -59,7 +59,7 @@ impl Provider {
             GrokCli => &["whoami", "--format", "json"],
             _ => bail!("Not a CLI provider"),
         };
-        let out = run(self, args, None, None).await?;
+        let out = run(self, args, None, None, None).await?;
         ensure!(
             signed_in(self, &out),
             "Sign in with the CLI account on the Supercode host. API key login is not supported in CLI mode."
@@ -134,11 +134,128 @@ fn signed_in(p: Provider, raw: &str) -> bool {
     }
 }
 
+// Grok emits one JSON event per line. Only display public text, never
+// internal assessments, hidden reasoning, tool arguments or session metadata.
+struct GrokStream {
+    public: bool,
+    structured: bool,
+}
+
+// Some Grok versions answer conversational prompts with plain prose even
+// when offered tools. Never interpret prose as a command or incomplete JSON
+// as a successful answer.
+fn grok_prose(text: &str) -> bool {
+    text.trim_start()
+        .chars()
+        .next()
+        .is_some_and(char::is_alphabetic)
+        && !text.contains(['{', '}', '`'])
+}
+fn answer_preview(text: &str) -> Option<String> {
+    if grok_prose(text) {
+        return Some(text.to_owned());
+    }
+    let text = text.trim_start();
+    let text = text.strip_prefix("```json").unwrap_or(text).trim_start();
+    let value = text
+        .strip_prefix('{')?
+        .trim_start()
+        .strip_prefix("\"answer\"")?
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    if !value.starts_with('"') {
+        return None;
+    }
+    // Decode only the first string. Wait for more data on split JSON escapes.
+    serde_json::Deserializer::from_str(&format!("{value}\""))
+        .into_iter::<String>()
+        .next()?
+        .ok()
+}
+
+impl GrokStream {
+    async fn read(self, pipe: impl tokio::io::AsyncRead + Unpin) -> Result<Vec<u8>> {
+        const LIMIT: u64 = 4 * 1024 * 1024;
+        let mut reader = BufReader::new(pipe.take(LIMIT + 1));
+        let mut line = String::new();
+        let mut text = String::new();
+        let mut usage = Value::Null;
+        let mut thinking = false;
+        let mut done = false;
+        let mut chars = 0;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await? == 0 {
+                break;
+            }
+            ensure!(reader.get_ref().limit() != 0, "CLI response too large");
+            if line.trim().is_empty() {
+                continue;
+            }
+            ensure!(!done, "Unexpected event after Grok CLI completion");
+            let event: Value = serde_json::from_str(&line).context("Invalid Grok CLI event")?;
+            match event["type"].as_str() {
+                Some("available_commands") => crate::live::publish("grok-ready", 0, ""),
+                Some("thought") if !thinking && text.is_empty() => {
+                    thinking = true;
+                    crate::live::publish("grok-thinking", 0, "");
+                }
+                Some("text") => {
+                    let delta = event["data"].as_str().context("Invalid Grok CLI text")?;
+                    text.push_str(delta);
+                    chars += delta.chars().count();
+                    let preview = if !self.public {
+                        None
+                    } else if self.structured {
+                        answer_preview(&text)
+                    } else {
+                        Some(text.clone())
+                    };
+                    if let Some(answer) =
+                        preview.filter(|s| crate::privacy::check(&json!(s), None).is_ok())
+                    {
+                        let start = answer.ceil_char_boundary(answer.len().saturating_sub(4096));
+                        crate::live::publish("writing", answer.chars().count(), &answer[start..]);
+                    } else {
+                        crate::live::publish(
+                            if self.structured { "tool" } else { "writing" },
+                            chars,
+                            "",
+                        );
+                    }
+                }
+                Some("usage") => usage = event["usage"].clone(),
+                Some("end") => {
+                    ensure!(
+                        event["stopReason"] == "end_turn",
+                        "Grok CLI stopped before completing its response"
+                    );
+                    if event["usage"].is_object() {
+                        usage = event["usage"].clone();
+                    }
+                    done = true;
+                }
+                Some("error") => bail!(
+                    "Grok CLI reported an error. Check CLI login, model access and usage limits."
+                ),
+                _ => {}
+            }
+        }
+        ensure!(
+            done && !text.trim().is_empty(),
+            "Incomplete Grok CLI response. No partial command executed."
+        );
+        Ok(serde_json::to_vec(&json!({"result":text,"usage":usage}))?)
+    }
+}
+
 async fn run(
     p: Provider,
     args: &[&str],
     model: Option<&str>,
     input: Option<&str>,
+    grok: Option<GrokStream>,
 ) -> Result<String> {
     let dir = tempfile::tempdir()?;
     let mut cmd = Command::new(p.executable()?);
@@ -219,15 +336,19 @@ async fn run(
             None => Ok(Vec::new()),
         }
     };
-    let wait = async {
-        let (_, mut out, err) = tokio::try_join!(
-            send,
+    let output = async {
+        if let Some(stream) = grok {
+            stream.read(stdout).await
+        } else {
             read(
                 stdout,
-                !status && std::env::var("SUPERCODE_STREAM").as_deref() != Ok("0")
-            ),
-            diagnostics
-        )?;
+                !status && std::env::var("SUPERCODE_STREAM").as_deref() != Ok("0"),
+            )
+            .await
+        }
+    };
+    let wait = async {
+        let (_, mut out, err) = tokio::try_join!(send, output, diagnostics)?;
         if !err.is_empty() {
             out.push(b'\n');
             out.extend(err);
@@ -280,6 +401,14 @@ fn prompt(body: &Value) -> Result<String> {
     Ok(format!(
         "You are the text inference backend for Supercode. Never use your own tools, read local files or run commands. The project is elsewhere. Follow the instructions in this JSON turn. {format}\n{turn}"
     ))
+}
+
+fn provider_response(p: Provider, body: &Value, text: &str) -> Result<Value> {
+    if p == GrokCli && body["tools"].is_array() && grok_prose(text) {
+        response(&Value::Null, text)
+    } else {
+        response(body, text)
+    }
 }
 
 fn response(body: &Value, text: &str) -> Result<Value> {
@@ -353,7 +482,13 @@ fn decode(p: Provider, raw: &str) -> Result<(String, Value)> {
     Ok((text.to_owned(), result["usage"].clone()))
 }
 
-pub async fn complete(p: Provider, model: &str, body: &Value) -> Result<Value> {
+pub async fn complete(p: Provider, model: &str, body: &Value, public: bool) -> Result<Value> {
+    let grok = (p == GrokCli && env::var("SUPERCODE_STREAM").as_deref() != Ok("0")).then_some(
+        GrokStream {
+            public,
+            structured: body["tools"].is_array(),
+        },
+    );
     let args: &[&str] = match p {
         CodexCli => &[
             "exec",
@@ -392,7 +527,12 @@ pub async fn complete(p: Provider, model: &str, body: &Value) -> Result<Value> {
         ],
         GrokCli => &[
             "--output-format",
-            "json",
+            if grok.is_some() {
+                "streaming-json"
+            } else {
+                "json"
+            },
+            "--verbatim",
             "--no-memory",
             "--no-subagents",
             "--disable-web-search",
@@ -411,9 +551,12 @@ pub async fn complete(p: Provider, model: &str, body: &Value) -> Result<Value> {
     let _gate = crate::vibe::budget::gate().await?;
     let queue_ms = queued.elapsed().as_millis();
     let start = Instant::now();
+    if grok.is_some() {
+        crate::live::publish("grok-start", 0, "");
+    }
     p.check_login().await?;
     crate::journal::reserve(None)?;
-    let raw = run(p, args, Some(model), Some(&input)).await?;
+    let raw = run(p, args, Some(model), Some(&input), grok).await?;
     crate::journal::record(
         "timing",
         json!({"ai_ms":start.elapsed().as_millis(),"queue_ms":queue_ms}),
@@ -433,7 +576,8 @@ pub async fn complete(p: Provider, model: &str, body: &Value) -> Result<Value> {
         usage["input_tokens_details"] = json!({"cached_tokens":cached});
     }
     crate::usage::report(&json!({"usage":usage}), None, None)?;
-    Ok(json!({"status":"completed","output":[response(body,&text)?],"usage":usage}))
+    let item = provider_response(p, body, &text)?;
+    Ok(json!({"status":"completed","output":[item],"usage":usage}))
 }
 
 #[cfg(test)]
@@ -450,6 +594,65 @@ mod tests {
         );
         assert!(catalog(CodexCli, r#"{"models":[]}"#).is_err());
         assert!(catalog(GrokCli, "No models").is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn grok_only_publishes_answer_fragments_and_requires_completion() -> Result<()> {
+        let run = crate::activity::Activity::web(false);
+        let (mut send, recv) = tokio::io::duplex(2048);
+        let mut feed = run.live.subscribe();
+        let grok = GrokStream {
+            public: true,
+            structured: true,
+        };
+        let receive = run.clone().scope(grok.read(recv));
+        let write = async {
+            send.write_all(b"{\"type\":\"thought\",\"data\":\"hidden\"}\n")
+                .await?;
+            feed.changed().await?;
+            assert_eq!(feed.borrow()["coding"]["phase"], "grok-thinking");
+            assert_eq!(feed.borrow()["coding"]["text"], "");
+            let first = json!({"type":"text","data":"{\"answer\":\"안녕"});
+            send.write_all(format!("{first}\n").as_bytes()).await?;
+            feed.changed().await?;
+            assert_eq!(feed.borrow()["coding"]["text"], "안녕");
+            let last = json!({"type":"text","data":"!\\nGrok\"}"});
+            let end = json!({"type":"end","stopReason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}});
+            send.write_all(format!("{last}\n{end}\n").as_bytes())
+                .await?;
+            send.shutdown().await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (raw, ()) = tokio::try_join!(receive, write)?;
+        let (text, usage) = decode(GrokCli, std::str::from_utf8(&raw)?)?;
+        assert_eq!(usage["output_tokens"], 2);
+        assert_eq!(run.live.borrow()["coding"]["text"], "안녕!\nGrok");
+        assert_eq!(
+            response(&json!({"tools":[]}), &text)?["content"][0]["text"],
+            "안녕!\nGrok"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn grok_never_exposes_or_executes_incomplete_tools() -> Result<()> {
+        for ending in [
+            "",
+            "{\"type\":\"end\",\"stopReason\":\"max_turns\"}",
+            "{\"type\":\"error\"}",
+        ] {
+            let run = crate::activity::Activity::web(false);
+            let part =
+                json!({"type":"text","data":r#"{"tool":"bash","arguments":{"command":"pwd"}}"#});
+            let data = format!("{part}\n{ending}\n");
+            let grok = GrokStream {
+                public: true,
+                structured: true,
+            };
+            assert!(run.clone().scope(grok.read(data.as_bytes())).await.is_err());
+            assert_eq!(run.live.borrow()["coding"]["text"], "");
+        }
         Ok(())
     }
 
@@ -500,6 +703,23 @@ mod tests {
         assert!(prompt(&json!({"input":[{"content":[{"type":"input_image"}]}]})).is_err());
         Ok(())
     }
+    #[test]
+    fn grok_conversation_and_tools_stay_separate() -> Result<()> {
+        let b = json!({"tools":[{"name":"bash"}]});
+        let hi = "Hi! How can I help?";
+        assert_eq!(answer_preview(hi).as_deref(), Some(hi));
+        assert_eq!(provider_response(GrokCli, &b, hi)?["type"], "message");
+        assert!(provider_response(CodexCli, &b, hi).is_err());
+        assert!(provider_response(GrokCli, &b, r#"{"tool":"bash","#).is_err());
+        let tool = r#"{"tool":"bash","arguments":{"command":"pwd"}}"#;
+        assert_eq!(answer_preview(tool), None);
+        assert_eq!(
+            provider_response(GrokCli, &b, tool)?["type"],
+            "function_call"
+        );
+        Ok(())
+    }
+
     #[test]
     fn only_completed_messages() -> Result<()> {
         let events = r#"{"type":"item.completed","item":{"type":"agent_message","text":"done"}}

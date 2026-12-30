@@ -1,6 +1,7 @@
 import {
   coffeeResult,
   taskKeys,
+  typingBurst,
   installTypingPreview,
   showCode,
   stopCode,
@@ -237,6 +238,7 @@ function loadEffects() {
   return effects
 }
 window.taskKeys = taskKeys
+window.typingBurst = typingBurst
 window.coffeeResult = coffeeResult
 window.showSteps = showSteps
 window.showCode = showCode

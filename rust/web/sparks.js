@@ -334,8 +334,17 @@ window.keyStroke = async (body, caret, chunk, target) => {
         }, 30000)
       },
     }
+    // Alternate hands at display speed, independent of network chunk size.
+    const keys = 'fjdirksleowp'
+    let keyIndex = 0
     const tick = (now) => {
       try {
+        if (persistent && now < Number(port.dataset.typingUntil) && now - owner.beat >= 55) {
+          owner.beat = owner.last = now
+          owner.speed = 1
+          while (engine.hits.length && engine.hits[0].t < now / 1000 - 0.38) engine.hits.shift()
+          engine.strike(keys[keyIndex++ % keys.length], now / 1000 + 0.025)
+        }
         const dt = now - owner.last
         if (
           (!persistent && dt > 1050) ||

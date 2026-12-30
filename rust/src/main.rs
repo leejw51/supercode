@@ -145,7 +145,7 @@ impl Api {
         }
         privacy::prepare_model_request(&mut body, self.key.as_deref())?;
         if self.provider.cli().is_some() {
-            return cli_model::complete(self.provider, &self.model, &body).await;
+            return cli_model::complete(self.provider, &self.model, &body, public).await;
         }
         if ollama::glimmer(self.provider, &self.model) {
             body["reasoning"] = json!({"effort":"low"});
