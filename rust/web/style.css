@@ -2874,6 +2874,13 @@ body,
   inset: 5px 5px 5px 10px;
   overflow: visible;
 }
+/* xterm clips each row. Give overhanging glyphs room at fractional zoom
+   without moving the first cell or changing the fitted column count. */
+.vsTerminal .xterm-rows > div {
+  box-sizing: content-box;
+  margin-left: -2px;
+  padding-left: 2px;
+}
 #vibeHistory {
   flex: 1.7;
   min-height: 0;

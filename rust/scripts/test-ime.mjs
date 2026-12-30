@@ -283,6 +283,23 @@ for (const engine of process.env.TEST_WEBKIT ? [chromium, webkit] : [chromium]) 
       host.style.width = '320px'
     })
     await page.waitForFunction(() => term.cols >= 45)
+    await page.addStyleTag({ path: 'web/style.css' })
+    const inset = await page.evaluate(() => {
+      const panel = term.element.parentElement
+      panel.removeAttribute('id')
+      const host = panel.parentElement
+      host.className = 'vsTerminal'
+      host.style.transform = 'scale(1.49)'
+      const rows = panel.querySelector('.xterm-rows')
+      const first = rows.querySelector('span')
+      const cell = first.getBoundingClientRect().left
+      return {
+        clearance: cell - first.parentElement.getBoundingClientRect().left,
+        offset: cell - rows.getBoundingClientRect().left,
+      }
+    })
+    assert(inset.clearance >= 2, 'zoomed terminal clips first-column glyphs')
+    assert(Math.abs(inset.offset) < 0.1, 'first column shifted away from the grid')
     await page.evaluate(() => window.stopFit())
     console.log(engine.name(), 'passed hidden Vibe Shell mount, line width and resize')
   } finally {
