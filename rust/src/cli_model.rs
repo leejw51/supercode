@@ -315,7 +315,9 @@ async fn run(
     async fn read(mut pipe: impl tokio::io::AsyncRead + Unpin, progress: bool) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         let limit = 4 * 1024 * 1024;
-        let mut chunk = [0; 8192];
+        // stdout and stderr are polled together deep in the agent's async call chain.
+        // Keep both buffers off the worker stack when try_join! moves its futures.
+        let mut chunk = vec![0; 8192];
         loop {
             let n = pipe.read(&mut chunk).await?;
             if n == 0 {
