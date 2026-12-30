@@ -871,6 +871,39 @@ const assert = require('node:assert')
       assert.equal(await p.locator('dialog[open]').count(), 0)
       assert(await p.evaluate(() => document.activeElement.id === 'vibeGoal'))
       console.log('PASS Master inline typing and independent title zoom')
+      const prompt = 'write qsort in rust'
+      await p.waitForSelector('#vibeRun:enabled')
+      await p.evaluate(() => {
+        window.masterTest = { fetch: window.fetch, goals: [] }
+        window.fetch = (url, options) => {
+          if (url === 'api' && options?.body) {
+            const body = JSON.parse(options.body)
+            if (body.action === 'vibe-start') {
+              window.masterTest.goals.push(body.goal)
+              return Promise.resolve(new Response('SSH test rejection', { status: 400 }))
+            }
+          }
+          return window.masterTest.fetch.call(window, url, options)
+        }
+      })
+      await p.fill('#vibeGoal', prompt)
+      await p.press('#vibeGoal', 'Shift+Enter')
+      assert.equal(await p.inputValue('#vibeGoal'), prompt + '\n')
+      await p.fill('#vibeGoal', prompt)
+      const lineBreak = composing => p.locator('#vibeGoal').evaluate((el, isComposing) =>
+        el.dispatchEvent(new InputEvent('beforeinput', {
+          bubbles: true, cancelable: true, inputType: 'insertLineBreak', isComposing,
+        })), composing)
+      assert.equal(await lineBreak(true), true)
+      assert.equal(await lineBreak(false), false)
+      await p.waitForFunction(() => !document.querySelector('#vibeRun').disabled)
+      assert.deepEqual(await p.evaluate(() => {
+        window.fetch = window.masterTest.fetch
+        return window.masterTest.goals
+      }), [prompt])
+      assert.equal(await p.textContent('#vibeStatus'), 'SSH test rejection')
+      assert.equal(await p.inputValue('#vibeGoal'), prompt)
+      console.log('PASS Master line break submission, composition and rejected request feedback')
       assert(Math.abs(master.width - master.height) < 1)
       await p.evaluate(() => {
         window.sawWorkerFeed = false
