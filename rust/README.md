@@ -165,6 +165,10 @@ request an AI response, rerun commands or add their output to model history.
   starts a new explicit implementation request. Use the same commands
   in Vibe Shell, for example `01: /plan Add CSV export` then `01: /build`.
   An analysis response does not replace the last verified launcher.
+- For `run` or `실행해줘`, Supercode checks the current session for the most
+  recent program and matches it against the workspace. A standalone Rust
+  example can run beside an unrelated Makefile. Its executable stays next
+  to its source. Specify `make run` to request the Makefile explicitly.
   Explicit `/skill`, `/command`, `/agent` and `/scope` selections read
   guidance from the selected project on the executing machine. SSH
   rejects directory links, linked profiles and oversized probes.

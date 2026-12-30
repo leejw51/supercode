@@ -2672,7 +2672,7 @@ mod tests {
         assert!(out.status.success());
         assert_eq!(
             String::from_utf8(out.stdout)?,
-            "cargo run\ncargo run --quiet\nmake run\nnpm run start\npython3 app.py\n"
+            "cargo run\ncargo run --quiet\nmake run\nnpm run start\npython3 app.py\nrustc --edition=2021 hello.rs -o hello && ./hello\n"
         );
         assert!(!root.join("BAD").exists());
         Ok(())
@@ -2680,7 +2680,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn run_excludes_rust_modules_and_prefers_make_target() -> Result<()> {
+    fn run_excludes_rust_modules_and_keeps_standalone_entries() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let choices = || -> Result<String> {
@@ -2699,7 +2699,17 @@ mod tests {
             "rustc --edition=2021 main.rs -o main && ./main\n"
         );
         std::fs::write(root.join("Makefile"), QUICK_MAKEFILE)?;
+        assert_eq!(
+            choices()?,
+            "make run\nrustc --edition=2021 main.rs -o main && ./main\n"
+        );
+        use std::os::unix::fs::PermissionsExt;
+        let old = root.join("main");
+        std::fs::write(&old, "old build")?;
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::File::open(&old)?.set_modified(std::time::UNIX_EPOCH)?;
         assert_eq!(choices()?, "make run\n");
+        assert_eq!(std::fs::read_to_string(old)?, "old build");
         Ok(())
     }
 

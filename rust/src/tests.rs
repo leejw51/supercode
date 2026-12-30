@@ -2871,3 +2871,47 @@ async fn retry_stream_without_replaying_partial_tool_and_show_tool_free_summary(
     assert_eq!(requests[0], requests[1]);
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_uses_recent_standalone_source_over_unrelated_makefile() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path().join("work");
+    std::fs::create_dir(&work)?;
+    std::fs::write(work.join("Makefile"), "run:\n\t@echo fibonacci-55\n")?;
+    std::fs::write(
+        work.join("binary_tree.rs"),
+        r#"fn main() { println!("inverted-tree"); }"#,
+    )?;
+    let mut session = store::Session::open(tmp.path().join("db"), work.to_str().unwrap(), false)?;
+    let cmd = r#"set -e
+build_dir=$(mktemp -d ./binary_tree_build.XXXXXXXX)
+rustc --edition=2021 binary_tree.rs -o "$build_dir/binary_tree"
+"$build_dir/binary_tree"
+rustc --test binary_tree.rs -o "$build_dir/tests"
+"$build_dir/tests""#;
+    session.items = vec![
+        json!({"role":"user","content":"add print invert"}),
+        json!({"type":"function_call","name":"bash","call_id":"build","arguments":json!({"phase":"verify","command":cmd}).to_string()}),
+        json!({"type":"function_call_output","call_id":"build","output":"exit status: 0\nprevious tree"}),
+        json!({"role":"assistant","content":"The binary tree example ran successfully."}),
+        json!({"role":"user","content":"run"}),
+        step("old", "verify", "make run"),
+        json!({"type":"function_call_output","call_id":"old","output":"exit status: 0\nfibonacci-55"}),
+        json!({"role":"assistant","content":"Program exited successfully."}),
+    ];
+    session.save(0)?;
+    let (api, mock) = scripted_model(vec![])?;
+    mock.join().unwrap()?;
+    for request in ["run", "실행해줘"] {
+        let start = session.items.len();
+        let answer = api.turn(&mut session, request, &vec![]).await?;
+        let output = session.items[start..]
+            .iter()
+            .find_map(|item| item["output"].as_str())
+            .unwrap_or_default();
+        assert!(output.contains("inverted-tree"), "{output} {answer}");
+        assert!(work.join("binary_tree").is_file());
+    }
+    Ok(())
+}
