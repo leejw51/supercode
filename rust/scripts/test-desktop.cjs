@@ -59,6 +59,12 @@ async function test() {
     assert.equal(await page.isVisible('#login'), false)
     assert.equal(await page.isVisible('#logout'), false)
     await page.waitForSelector('#sessions .chosen')
+    const historyBeforeClear = await page.textContent('#log')
+    await page.fill('#input', '작성 중인 프롬프트\nsecond line')
+    await page.click('#clearPrompt')
+    assert.equal(await page.inputValue('#input'), '')
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'input')
+    assert.equal(await page.textContent('#log'), historyBeforeClear)
     assert.equal(await page.isVisible('#taskProgress'), false)
     await page.waitForSelector('#tokenMeter')
     assert.equal(await page.textContent('#meterCloudCount'), '0')
@@ -95,7 +101,7 @@ async function test() {
       '',
     ].join('\n')
     const timeline = { steps: [], patches: [] }
-    let run, draft
+    let run, draft, coding
     await page.route('**/api', (route) => {
       const req = route.request().postDataJSON()
       if (req.action === 'session-usage') return route.fulfill({ json: tally })
@@ -111,6 +117,7 @@ async function test() {
             recent: ['API #5 · Cost unavailable'],
             timeline,
             source: draft,
+            coding,
           },
         })
       return route.continue()
@@ -126,6 +133,15 @@ async function test() {
       timeline.steps.push({ kind, files, id: timeline.steps.length + 1 })
       await page.waitForSelector('.workStep[data-kind="' + kind + '"]')
     }
+    await page.waitForSelector('.taskKeys[data-scene="coffee"]')
+    coding = { seq: 1, phase: 'writing', chars: 2, text: 'Hi' }
+    await page.waitForSelector('#liveReply:text("Hi")')
+    const keys = page.locator('.taskKeys')
+    assert.equal(await keys.getAttribute('data-scene'), 'work')
+    assert.ok(await keys.evaluate((el) => Number(el.dataset.typingUntil) > performance.now()))
+    await page.waitForSelector('.taskKeys[data-scene="coffee"]', { timeout: 4500 })
+    assert.equal(await keys.getAttribute('data-boost'), null)
+    console.log('PASS immediate short reply, typing burst and idle coffee')
     assert.doesNotMatch(await page.textContent('#log'), /API #5|Cost unavailable/)
     draft = { file: 'src/sort.rs', line: 1, code: code.slice(0, 2).join('\n') + '\n' }
     await page.waitForSelector('.liveBody code:has-text("return")')
@@ -161,17 +177,9 @@ async function test() {
     ]
     timeline.patches.push(patch)
     await page.waitForSelector('.fileEdit .insert')
-    await page.waitForSelector('.typingPatch .patchCaret')
-    const typed = () => page.locator('.fileEdit .insert code').allTextContents()
-    const firstFrame = (await typed()).join('')
-    assert(firstFrame.length > 0 && firstFrame.length < code.slice(1,-1).join('').length)
-    assert(await page.isVisible('.typingPatch .liveTrail'))
-    await page.waitForTimeout(160)
-    assert((await typed()).join('').length > firstFrame.length)
-    await page.locator('.fileEdit .insert').first().click()
-    assert.deepEqual(await typed(), code.slice(1,-1))
-    assert.equal(await page.locator('.typingPatch').count(), 0)
-    console.log('PASS progressive patch typing, luminous caret and skip')
+    assert.deepEqual(await page.locator('.fileEdit .insert code').allTextContents(), code.slice(1,-1))
+    assert.equal(await page.locator('.typingPatch,.queuedEdit,.pendingCode').count(), 0)
+    console.log('PASS immediate full patch')
     assert.equal(await page.locator('.fileEvent[data-action=delete]').count(), 2)
     assert.equal(await page.locator('.fileEdit .delete').count(), 1)
     assert.equal(await page.locator('.liveCode').count(), 0)
@@ -186,7 +194,7 @@ async function test() {
     await page.reload()
     await page.waitForSelector('#sessions .chosen')
     // A long generation gets one short receipt followed by read-only status requests.
-    const quiz = 'write backend frontend for quiz in rust\nuse sqlite'
+    const quiz = 'write coding rust coding quiz\nbackend, frontend in rust'
     let receipt,
       reads = 0,
       submissions = 0
@@ -197,8 +205,13 @@ async function test() {
         receipt = body
         return route.fulfill({ json: { pending: true } })
       }
+      if (body.action === 'progress-stream') {
+        assert(receipt)
+        const item = { coding: { phase: 'writing', seq: 2, chars: 2, text: '안녕' } }
+        return route.fulfill({ contentType: 'application/x-ndjson', body: JSON.stringify(item) + '\n' })
+      }
       if (body.action === 'progress')
-        return route.fulfill({ json: { busy: true, label: '💻 Waiting for Glimmer · step 2' } })
+        return route.fulfill({ json: { busy: true, label: '🧭 Planning the next step', coding: {phase:'connected', seq:1, chars:0} } })
       if (body.action === 'run-result') {
         assert.equal(body.requestId, receipt.requestId)
         assert.equal(body.session, receipt.session)
@@ -214,8 +227,10 @@ async function test() {
     })
     await page.fill('#input', quiz)
     await page.click('#send')
-    await page.waitForSelector('#taskStatus:has-text("Glimmer · step 2 · waiting")')
+    await page.waitForSelector('#liveReply:has-text("안녕")')
+    await page.waitForSelector('#taskStatus:has-text("Responding · 2 chars")')
     await page.waitForSelector('#log .agent:has-text("quiz test complete")')
+    assert.equal(await page.isVisible('#liveReply'), false)
     assert.equal(submissions, 1)
     assert.equal(receipt.input, quiz)
     assert.equal(receipt.background, true)

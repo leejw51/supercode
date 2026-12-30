@@ -165,6 +165,10 @@ request an AI response, rerun commands or add their output to model history.
   starts a new explicit implementation request. Use the same commands
   in Vibe Shell, for example `01: /plan Add CSV export` then `01: /build`.
   An analysis response does not replace the last verified launcher.
+- For `run` or `실행해줘`, Supercode checks the current session for the most
+  recent program and matches it against the workspace. A standalone Rust
+  example can run beside an unrelated Makefile. Its executable stays next
+  to its source. Specify `make run` to request the Makefile explicitly.
   Explicit `/skill`, `/command`, `/agent` and `/scope` selections read
   guidance from the selected project on the executing machine. SSH
   rejects directory links, linked profiles and oversized probes.
@@ -338,14 +342,20 @@ the CA key offline. Do not bypass browser certificate warnings.
    `OWNER_WALLET` and `OWNER_PQ_KEY` (a SHA3-256 public-key fingerprint).
    A preconfigured address must match. Later logins require both signatures.
    Sessions expire after an hour, on logout or when the server stops.
-4. The browser uses HTTPS over TCP with JSON. Browser TLS negotiation
+4. The browser uses HTTPS with JSON and streaming NDJSON. Browser TLS negotiation
    depends on the device. The login signatures are hybrid, while the session
    uses an ordinary secure cookie. This implementation has not been audited.
 
-The header shows the transport negotiated for the browser navigation.
-The built-in web server offers HTTP/2 and HTTP/1.1 over TLS. A compatible
-HTTP/3 reverse proxy may provide HTTP/3 to the browser. Native clients use
-HTTP/3 directly. To install the PWA on iPhone open the trusted HTTPS origin
+The header shows the navigation protocol and updates when a live feed from
+the direct HTTPS server opens. The server advertises HTTP/3 via Alt-Svc on
+a separate UDP port so the native HTTP/3 endpoint still requires a client
+certificate. The browser uses its existing session cookie and origin checks.
+Set `SUPERCODE_WEB_H3_PORT` to a free UDP port to use a fixed firewall rule.
+By default, the OS picks the port and the server prints it at startup.
+Use the normal HTTPS URL. A browser may stay on HTTP/2 or HTTP/1.1 depending
+on certificate trust, network access and protocol negotiation. Tailscale
+and other TLS proxies negotiate their own transport. Desktop uses a private
+loopback connection. To install the PWA on iPhone open the trusted HTTPS origin
 in Safari, choose Share, then Add to Home Screen. A live server is required.
 The service worker provides a reconnect page and does not cache private data.
 
@@ -747,8 +757,26 @@ for unfamiliar tasks and keep independent backups.
   `SUPERCODE_AGENT_NETWORK=deny` to block sandboxed child networking on
   macOS. Linux also isolates networking when deny is requested.
   These controls do not restrict explicit `!` commands or provider requests.
-- OpenAI tool turns stream public text previews. Set `SUPERCODE_STREAM=0`
-  to disable streaming. Bash progress shows elapsed time and bytes. Opt in
+- Vibe Coding and Vibe Shell stream live previews through an authenticated
+  read-only POST subscription. Responses API and Chat Completions streams
+  use SSE. Native Ollama uses NDJSON. Plain JSON replies still work.
+  The feed shows the latest 4 KiB of public text, counts for structured
+  actions and byte counts for Codex CLI and Claude Code CLI. Grok CLI uses
+  its own `--output-format streaming-json` events to show startup, progress
+  and public answer text. It requires a successful end event and exit before
+  accepting a command. It never falls back to a Grok API key. Internal assessments,
+  raw tool arguments and reasoning stay out of the feed. Only completed
+  calls enter the agent loop. The server sends updates without a pacing timer. Slow clients catch up to the latest snapshot.
+  Reconnecting requests the current snapshot without replaying the prompt.
+  If a proxy buffers the feed, status reads also return the latest coding
+  snapshot. The browser discards older updates. A stalled model can still
+  leave gaps between updates.
+  A transient stream failure retries the current inference once within the
+  request budget. Partial tools are discarded. If a stream reports
+  `credit_balance_exhausted`, check the provider's API billing or choose a
+  local model in Setup. Reconnecting the browser cannot restore credits.
+  Set `SUPERCODE_STREAM=0` to disable model streaming.
+  Bash progress shows elapsed time and bytes. Opt in
   to the latest output line with `SUPERCODE_PREVIEW_OUTPUT=1` in trusted
   projects. Output may contain sensitive data.
 

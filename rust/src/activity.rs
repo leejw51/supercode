@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 pub struct Activity {
     pub stop: CancellationToken,
     label: Mutex<String>,
+    pub live: crate::live::Feed,
     pub timeline: Mutex<crate::code_preview::Timeline>,
     pub source: Mutex<Option<serde_json::Value>>,
     usage: Mutex<Vec<String>>,
@@ -40,6 +41,7 @@ impl Activity {
             stop: crate::STOP.child_token(),
             label: Mutex::new("Starting".into()),
             source: Mutex::default(),
+            live: tokio::sync::watch::channel(Default::default()).0,
             timeline: Mutex::default(),
             usage: Mutex::default(),
             recordings: Mutex::default(),

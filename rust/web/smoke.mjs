@@ -36,6 +36,7 @@ for (const action of [
   'album',
   'album-tag',
   'run-result',
+  'progress-stream',
   'revise-context',
   'vibe-revise',
   'logs',

@@ -188,6 +188,11 @@ const assert = require('node:assert')
       }
       await p.click('#apply')
       await p.waitForSelector('#status:text("Codex CLI")')
+      assert(await p.isHidden('#models'))
+      assert.equal(await p.getAttribute('#loadModels', 'aria-expanded'), 'false')
+      assert.equal(await p.textContent('#modelResult'), '')
+      assert.equal(await p.inputValue('#model'), 'codex-demo')
+      await p.click('#loadModels')
       await p.waitForSelector('#models:visible')
       assert.equal(await p.inputValue('#models'), 'codex-demo')
       await p.click('#providers button:has-text("OpenAI")')
@@ -814,9 +819,25 @@ const assert = require('node:assert')
         decision = { prompt_eval_count: 8, eval_count: 2, message: { content: JSON.stringify(plan) } }
       }
       parallel = Math.max(++inFlight, parallel)
+      assert.equal(body.stream, true)
+      const output = decision.output?.[0]
+      if (output) {
+        res.setHeader('content-type', 'text/event-stream')
+        const event = output.type === 'function_call'
+          ? { type: 'response.function_call_arguments.delta', output_index: 0, delta: output.arguments }
+          : { type: 'response.output_text.delta', delta: output.content[0].text }
+        res.write('data: ' + JSON.stringify(event) + '\n\n')
+      } else {
+        res.setHeader('content-type', 'application/x-ndjson')
+        res.write(JSON.stringify({ message: decision.message, done: false }) + '\n')
+      }
       await new Promise((resolve) => setTimeout(resolve, 450))
       inFlight--
-      res.end(JSON.stringify(decision))
+      if (output) {
+        res.end('data: ' + JSON.stringify({ type: 'response.completed', response: decision }) + '\n\n')
+      } else {
+        res.end(JSON.stringify({ ...decision, message: { content: '' }, done: true }) + '\n')
+      }
     })
     await new Promise((resolve) => planner.listen(18850, '127.0.0.1', resolve))
     try {
@@ -855,7 +876,50 @@ const assert = require('node:assert')
       assert.equal(await p.locator('dialog[open]').count(), 0)
       assert(await p.evaluate(() => document.activeElement.id === 'vibeGoal'))
       console.log('PASS Master inline typing and independent title zoom')
+      const prompt = 'write qsort in rust'
+      await p.waitForSelector('#vibeRun:enabled')
+      await p.evaluate(() => {
+        window.masterTest = { fetch: window.fetch, goals: [] }
+        window.fetch = (url, options) => {
+          if (url === 'api' && options?.body) {
+            const body = JSON.parse(options.body)
+            if (body.action === 'vibe-start') {
+              window.masterTest.goals.push(body.goal)
+              return Promise.resolve(new Response('SSH test rejection', { status: 400 }))
+            }
+          }
+          return window.masterTest.fetch.call(window, url, options)
+        }
+      })
+      await p.fill('#vibeGoal', prompt)
+      await p.press('#vibeGoal', 'Shift+Enter')
+      assert.equal(await p.inputValue('#vibeGoal'), prompt + '\n')
+      await p.fill('#vibeGoal', prompt)
+      const lineBreak = composing => p.locator('#vibeGoal').evaluate((el, isComposing) =>
+        el.dispatchEvent(new InputEvent('beforeinput', {
+          bubbles: true, cancelable: true, inputType: 'insertLineBreak', isComposing,
+        })), composing)
+      assert.equal(await lineBreak(true), true)
+      assert.equal(await lineBreak(false), false)
+      await p.waitForFunction(() => !document.querySelector('#vibeRun').disabled)
+      assert.deepEqual(await p.evaluate(() => {
+        window.fetch = window.masterTest.fetch
+        return window.masterTest.goals
+      }), [prompt])
+      assert.equal(await p.textContent('#vibeStatus'), 'SSH test rejection')
+      assert.equal(await p.inputValue('#vibeGoal'), prompt)
+      console.log('PASS Master line break submission, composition and rejected request feedback')
       assert(Math.abs(master.width - master.height) < 1)
+      await p.evaluate(() => {
+        window.sawWorkerFeed = false
+        const observer = new MutationObserver(() => {
+          if ([...document.querySelectorAll('.vsActivity')].some(el => /[0-9]+( chars|자)/.test(el.textContent))) {
+            window.sawWorkerFeed = true
+            observer.disconnect()
+          }
+        })
+        observer.observe(document.getElementById('vibe'), { childList: true, subtree: true })
+      })
       await p.fill('#vibeGoal', '두 노드를 골라 프로젝트를 검사하고 오류가 있으면 고쳐줘')
       await p.press('#vibeGoal', 'Enter')
       await p.waitForSelector('.vsMaster[data-progress="ai"] .vsProgress:visible')
@@ -873,6 +937,7 @@ const assert = require('node:assert')
       assert.equal(phases.filter((s) => s === 'verify').length, 3)
       assert.equal(phases.filter((s) => s === 'review').length, 2)
       assert.equal(parallel, 2)
+      assert(await p.evaluate(() => window.sawWorkerFeed), 'no streamed worker progress')
       const shortcuts = p.locator('#workerStrip button')
       assert.equal(await shortcuts.count(), 2)
       assert.deepEqual(await shortcuts.allTextContents(), ['01', '02'])
@@ -1104,7 +1169,8 @@ const assert = require('node:assert')
         await p.waitForTimeout(640)
         await p.locator('#vibe').screenshot({ path: 'target/vibe-shell-preview/rain.png' })
       }
-      await p.waitForSelector('.vsGlow', { timeout: 5000 })
+      await p.waitForSelector('.vsReplay', { timeout: 5000 })
+      assert.equal(await p.locator('.vsGlow').count(), 0)
       const masterFont = await p
         .locator('#vibeGoal')
         .evaluate((el) => getComputedStyle(el).fontSize)

@@ -71,6 +71,13 @@ else:
     if name == 'codex':
         print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text=text))))
         print(json.dumps(dict(type='turn.completed',usage={})))
+    elif name == 'grok':
+        assert sys.argv[sys.argv.index('--output-format') + 1] == 'streaming-json'
+        assert sys.argv[sys.argv.index('--tools') + 1] == ''
+        print(json.dumps(dict(type='available_commands', tools=[], commands=[])))
+        print(json.dumps(dict(type='text', data=text[:4])))
+        print(json.dumps(dict(type='text', data=text[4:])))
+        print(json.dumps(dict(type='end', stopReason='end_turn', usage={})))
     else:
         print(json.dumps(dict(result=text)))
 """)

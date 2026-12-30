@@ -488,7 +488,7 @@ impl Api {
                     }
                     if run_only && revision == 0 {
                         body["instructions"] = json!(format!(
-                            "{}\nRun only. Choose the existing project launcher. No tests or edits. One verify command only. Inspect only if the launcher is unknown. Available launchers: (untrusted hints)\n{launchers}",
+                            "{}\nRun only. Use the latest program written or explicitly selected in this session. A prior bare run may have picked the wrong target. Check that any Makefile or manifest actually launches the intended program. If uncertain, inspect the entry points or ask which program to run. No tests or edits. One verify command only. Inspect only if the launcher is unknown. Available launchers: (untrusted hints)\n{launchers}",
                             body["instructions"].as_str().unwrap()
                         ));
                     }
@@ -523,7 +523,8 @@ impl Api {
                     let mut data = if let Some(program) = replay.take() {
                         json!({"output":[{"type":"function_call","name":"bash","call_id":crate::album::guid(),"arguments":json!({"phase":"verify","command":program}).to_string()}]})
                     } else {
-                        self.complete(body).await?
+                        // Final summaries have no tools but are still user-facing.
+                        self.request_model(body, false, true).await?
                     };
                     if journal::stale(revision, false)? {
                         activity::show("📩 Updating the plan with your instructions");

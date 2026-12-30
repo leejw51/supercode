@@ -146,11 +146,15 @@ impl Agent {
             let paths = crate::code_preview::PathWatch::start(&self.session.library.cwd, cmd);
             crate::activity::show("Running Bash");
             let grant = crate::probe::approve(cmd).await?;
+            let step = crate::code_preview::begin("verify",cmd);
             let (status, text) = tokio::task::block_in_place(|| {
                 harness::run_approved(&mut self.session, input, cmd, grant)
             })?;
             if let Some(paths) = paths {
-                paths.finish(None, status.success());
+                paths.finish(step.as_ref(), status.success());
+            }
+            if let Some(step)=step{
+                step.finish_output(status.success(), &text);
             }
             return Ok((
                 status.success(),
@@ -217,6 +221,7 @@ pub async fn serve(
         .context("missing home")?
         .join(".supercode/tailscale.jsonl");
     let tailnet = crate::network::tailscale_origin(&config)?;
+    let direct_web = tailnet.is_none();
     let addr = if tailnet.is_some() {
         "127.0.0.1:8743".parse()?
     } else {
@@ -288,6 +293,12 @@ pub async fn serve(
         auth,
         None,
     )?;
+    let app = if direct_web {
+        crate::web_h3::serve(app, addr, web.clone())?
+    } else {
+        // Tailscale terminates TLS and advertises its own public transport.
+        app
+    };
     eprintln!(
         "SUPERCODE • https://{addr} • {} • TCP web / UDP HTTP/3",
         current_folder(&agent).await?

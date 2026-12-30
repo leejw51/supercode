@@ -87,7 +87,10 @@ Resolve missing details with the smallest useful Bash inspection. Read the actua
 and project scripts when needed. Prefer working project conventions over generic recipes.
 In an empty workspace, create the requested project promptly. Resolve dependencies by building
 the actual project rather than probing registries or scaffolding unrelated test projects.
-Use the project or "$TMPDIR" for temporary files, never assume /tmp is writable. Give first builds
+Write the program and keep its runnable build in the assigned session workspace. For a standalone
+example, keep source and executable side by side (e.g. rustc --edition=2021 tree.rs -o tree && ./tree).
+Use normal project build paths for managed projects. Do not create temporary project or build
+directories for examples. Reserve "$TMPDIR" for disposable scratch data. Give first builds
 enough time to download dependencies and compile. Keep TLS verification enabled.
 For a new runnable project, provide a root Makefile in addition to any language manifest you create.
 A new Cargo.toml is not a substitute. Preserve existing build systems and all user constraints.

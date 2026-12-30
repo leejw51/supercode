@@ -20,6 +20,8 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "process", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt","io"] }
 http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 uuid = "1"
 tempfile = "3"
 

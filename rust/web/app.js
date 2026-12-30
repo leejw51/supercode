@@ -226,18 +226,115 @@ window.showAgentChoice = (host, question, submit) => {
   host.hidden = false
 }
 const pendingRuns = new Set()
+// Read only. Reconnects never resubmit the user's prompt.
+window.watchAI = (fields, render, onEnd) => {
+  const controller = new AbortController()
+  const { signal } = controller
+  let retry
+  const connect = async () => {
+    let delay = 400
+    try {
+      const response = await fetch('api', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'progress-stream', ...fields }),
+        signal,
+      })
+      if ([401, 403, 404].includes(response.status)) return
+      if (response.headers.get('content-type')?.startsWith('application/x-ndjson')) {
+        const transport = response.headers.get('x-supercode-protocol')
+        if (transport && !signal.aborted) $('protocol').textContent = transport
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let pending = ''
+        try {
+          while (!signal.aborted) {
+            const { done, value } = await reader.read()
+            if (done || signal.aborted) break
+            const lines = (pending + decoder.decode(value, { stream: true })).split('\n')
+            pending = lines.pop()
+            for (const line of lines) if (line) render(JSON.parse(line))
+          }
+        } finally {
+          await reader.cancel().catch(() => {})
+        }
+      } else if (response.status !== 204) return
+      if (!signal.aborted) onEnd?.()
+    } catch {
+      delay = 1500
+    }
+    if (!signal.aborted) retry = setTimeout(connect, delay)
+  }
+  connect()
+  return () => {
+    clearTimeout(retry)
+    controller.abort()
+  }
+}
+window.aiCaption = (item) => {
+  const ko = document.documentElement.lang === 'ko'
+  if (item?.phase === 'grok-start') return ko ? 'Grok CLI 시작 중' : 'Starting Grok CLI'
+  if (item?.phase === 'grok-ready') return ko ? 'Grok CLI 응답 대기 중' : 'Waiting for Grok CLI'
+  if (item?.phase === 'grok-thinking') return ko ? 'Grok CLI 답변 준비 중' : 'Grok CLI is preparing a reply'
+  if (item?.phase === 'waiting') return ko ? 'AI 응답 대기 중' : 'Waiting for AI'
+  if (item?.phase === 'connected') return ko ? 'AI 스트림 연결됨' : 'AI stream connected'
+  if (item?.phase === 'retry') return ko ? 'AI 스트림 재연결 중' : 'Reconnecting to AI'
+  if (item?.phase === 'tool' && !item.chars) return ko ? '작업 준비 중' : 'Preparing action'
+  if (!item?.chars) return ''
+  if (item.phase === 'cli') return 'CLI · ' + item.chars + ' B'
+  const action = item.phase === 'tool'
+    ? ko ? '코드 작성 중' : 'Preparing action'
+    : ko ? '응답 중' : 'Responding'
+  return action + ' · ' + item.chars + (ko ? '자' : ' chars')
+}
+const liveReply = document.createElement('div')
+liveReply.id = 'liveReply'
+liveReply.hidden = true
+$('taskProgress').before(liveReply)
+let stopCodingFeed
+function clearCodingFeed() {
+  stopCodingFeed?.()
+  stopCodingFeed = null
+  liveReply.hidden = true
+  liveReply.textContent = ''
+}
 let progressTimer,
   progressVersion = 0
-function showProgress(session) {
+function showProgress(session, deferFeed = false) {
+  clearCodingFeed()
   const version = ++progressVersion
   clearTimeout(progressTimer)
   $('bashApproval').hidden = true
   window.showAgentChoice($('codingQuestion'), null)
   $('workerControls').replaceChildren()
+  window.taskKeys($('log'), $('send').disabled)
   if (!$('send').disabled) return
   const provider = activeProvider
   const current = () =>
     version === progressVersion && session === activeSession && $('send').disabled
+  let draftRevision = 0, liveCaption = '', lastSeq = 0, lastUpdate = 0
+  const renderCoding = (coding) => {
+    if (!coding || (coding.seq && coding.seq <= lastSeq)) return
+    if (coding.seq) lastSeq = coding.seq
+    lastUpdate = performance.now()
+    liveCaption = window.aiCaption(coding)
+    if (coding.chars || coding.text || coding.phase === 'tool') window.typingBurst(liveCaption)
+    if (liveCaption) $('taskStatus').textContent = liveCaption
+    liveReply.hidden = !coding.text
+    liveReply.textContent = coding.text || ''
+    liveReply.scrollTop = liveReply.scrollHeight
+  }
+  const subscribe = (onEnd) => {
+    if (!current()) return
+    stopCodingFeed = window.watchAI({ session, provider }, ({ coding, draft }) => {
+      if (!current()) return
+      if (draft !== undefined) draftRevision++
+      if (draft) window.showCode($('log'), draft)
+      else if (draft === null) window.stopCode()
+      renderCoding(coding)
+    }, onEnd)
+  }
+  if (!deferFeed) subscribe()
   let lastMeter = 0,
     waitingStep,
     waitingSince
@@ -249,6 +346,7 @@ function showProgress(session) {
     }
     let delay = 550
     try {
+      const revision = draftRevision
       const status = await api('progress', { session, provider })
       if (current()) {
         const controls = $('workerControls')
@@ -305,6 +403,7 @@ function showProgress(session) {
         }
       }
       if (current()) {
+        renderCoding(status.coding)
         const label = status.label || ''
         const ko = document.documentElement.lang === 'ko'
         const step = /^💻 Waiting for Glimmer · step (\d+)$/.exec(label)?.[1]
@@ -329,10 +428,23 @@ function showProgress(session) {
         } else if (label === '✅ Checking the result against your request') {
           statusText = ko ? '결과 확인 중…' : 'Checking results…'
         }
-        $('taskStatus').textContent = statusText
+        const planning = !status.approval && !status.question && (
+          step || label.includes('Planning the next step') || label === 'Reconnecting to provider' ||
+          label === 'Waiting' || label.startsWith('Preparing Bash') || !label
+        )
+        const live = planning && liveCaption
+        $('taskStatus').textContent = live || statusText
+        const idle = Math.floor((performance.now() - lastUpdate) / 1000)
+        const dockStatus = live && idle >= 2
+          ? (ko ? `마지막 수신 후 ${idle}초` : `Last update ${idle}s ago`)
+          : live || planning
+        window.taskKeys($('log'), true, status.timeline?.steps?.at(-1), dockStatus)
         window.showSteps($('log'), status.timeline)
-        if (status.source) window.showCode($('log'), status.source)
-        else if (status.timeline?.patches?.length) window.stopCode()
+        const preview = status.source || (!status.timeline?.patches?.length && status.timeline?.preview)
+        if (revision === draftRevision) {
+          if (preview) window.showCode($('log'), preview)
+          else if (status.timeline?.patches?.length) window.stopCode()
+        }
         delay = label.startsWith('Preparing Bash') ? 160 : 550
       }
     } catch {
@@ -341,6 +453,7 @@ function showProgress(session) {
     if (current()) progressTimer = setTimeout(update, delay)
   }
   progressTimer = setTimeout(update, 150)
+  return subscribe
 }
 async function cancelTask() {
   if (!$('send').disabled || !activeSession) return
@@ -421,6 +534,8 @@ async function api(action, fields = {}) {
   return response.json()
 }
 async function locked() {
+  clearCodingFeed()
+  window.taskKeys($('log'), false)
   window.stopCode()
   clearTimeout(poll)
   refreshId++
@@ -924,6 +1039,12 @@ $('input').onpaste = (e) => {
     attach(images).catch(warn)
   }
 }
+$('clearPrompt').onclick = () => {
+  const input = $('input')
+  input.value = ''
+  window.saveDraft()
+  input.focus()
+}
 $('send').onclick = async () => {
   const session = activeSession
   if (!session || pendingRuns.has(session)) return
@@ -959,7 +1080,8 @@ $('send').onclick = async () => {
   $('send').disabled = true
   $('send').textContent = 'Working…'
   $('taskStatus').textContent = 'Starting…'
-  showProgress(session)
+  const background = !/^\s*[!/]/.test(input) || /^\s*\/parallel(?:\s|$)/.test(input)
+  const subscribe = showProgress(session, background)
   let result, restored
   try {
     result = await api('run', {
@@ -970,15 +1092,29 @@ $('send').onclick = async () => {
       input,
       images: sent.map((s) => s.split(',')[1]),
     })
+    // The run receipt guarantees the backend has registered the feed.
+    let wake
+    if (result.pending && background) subscribe?.(() => wake?.())
     while (result.pending) {
-      await new Promise((resolve) => setTimeout(resolve, 900))
+      // Read the final result on stream close. Poll only as a fallback.
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 900)
+        wake = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      wake = null
       if (session !== activeSession || provider !== activeProvider) return
       result = await api('run-result', { session, provider, requestId })
     }
     if (session !== activeSession) return
+    if (result.ok && !result.local && !result.switched && result.output)
+      window.typingBurst(document.documentElement.lang === 'ko' ? '응답 수신' : 'Reply received')
+    const edits=$('log').querySelector('.workFeed.live .edits')
     await refresh(result.switched ? null : session)
     if (session === activeSession && !result.switched)
-      window.showSteps($('log'), result.timeline, true)
+      window.showSteps($('log'), result.timeline, true, edits)
     if (result.switched || result.local) row('agent', result.output)
     if (session === activeSession && !result.switched) {
       for (const video of result.recordings || []) {
@@ -991,7 +1127,7 @@ $('send').onclick = async () => {
     }
     if (!result.ok) {
       if (result.output === 'Cancelled') row('agent', 'Cancelled')
-      else warn(Error('Command failed. See Bash output.'))
+      else { window.coffeeResult(); warn(Error('Command failed. See Bash output.')) }
     }
   } catch (e) {
     if (session !== activeSession) return
@@ -1027,16 +1163,19 @@ $('send').onclick = async () => {
       attachments = sent
       thumbnails()
     }
+    window.coffeeResult()
     row('agent', e.message)
     warn(e)
   } finally {
     pendingRuns.delete(session)
     if (activeSession === session && activeProvider === provider && !restored?.busy) {
+      clearCodingFeed()
       updateMeter()
       window.stopCode()
       $('bashApproval').hidden = true
       $('workerControls').replaceChildren()
       $('clearSession').disabled = false
+      window.taskKeys($('log'), false, null, false, true)
       $('send').disabled = false
       $('send').textContent = 'Send ↑'
     }
@@ -1146,7 +1285,7 @@ $('advisorModel').oninput = () => {
 $('model').oninput = () => {
   $('models').value = $('model').value
 }
-function showSettings(settings, chosen = settings.active) {
+function showSettings(settings, { chosen = settings.active, autoLoadModels = true } = {}) {
   $('providers').replaceChildren()
   $('askExternal').checked = settings.askExternal !== false
   $('askBash').checked = settings.askBash === true
@@ -1192,7 +1331,7 @@ function showSettings(settings, chosen = settings.active) {
             ? 'Key set'
             : 'No key'
     button.append(label, state)
-    button.onclick = () => {
+    const selectProvider = (loadCatalog) => {
       selected = item.name
       loadAdvisorModels()
       resetModels()
@@ -1220,7 +1359,7 @@ function showSettings(settings, chosen = settings.active) {
           ? 'Supercode 서버에서 아래 명령으로 로그인 후 확인하세요. 모델 ID를 default로 두면 CLI 기본 모델을 사용합니다. 텍스트가 클라우드로 전송되며 구독 한도 또는 추가 요금이 적용될 수 있습니다. API 키로 자동 전환하지 않습니다.'
           : 'Sign in on the Supercode host with the command below. Keep default for the CLI’s model. Text goes to the cloud and plan limits or extra charges may apply. No API key fallback.'
         $('checkCli').textContent = ko ? '로그인 확인' : 'Check login'
-        if (item.installed && hasCliCatalog(selected)) loadModels(false)
+        if (loadCatalog && item.installed && hasCliCatalog(selected)) loadModels(false)
         return
       }
       $('keyStatus').textContent = !item.keyName
@@ -1232,8 +1371,9 @@ function showSettings(settings, chosen = settings.active) {
         ? 'Start Ollama on the server and install this model first.'
         : 'Saved keys are never displayed. The next request will use this configuration.'
     }
+    button.onclick = () => selectProvider(true)
     $('providers').append(button)
-    if (item.name === chosen) button.click()
+    if (item.name === chosen) selectProvider(autoLoadModels)
   }
   for (const b of $('providers').children)
     if (!b.hasAttribute('aria-pressed')) b.setAttribute('aria-pressed', 'false')
@@ -1267,7 +1407,7 @@ $('replaceKey').onclick = async () => {
     const settings = await api('replace-key', { provider, key })
     if (selected !== provider) return
     const draft = $('model').value
-    showSettings(settings, provider)
+    showSettings(settings, { chosen: provider })
     $('model').value = draft
     $('keySaved').hidden = false
   } catch (e) {
@@ -1296,7 +1436,7 @@ bind('apply', async () => {
     }
   }
   const settings = await api('configure', fields)
-  showSettings(settings)
+  showSettings(settings, { autoLoadModels: false })
   $('saved').textContent = names[settings.active] + ' saved'
   await refresh(settings.active === activeProvider ? activeSession : null)
   edit()

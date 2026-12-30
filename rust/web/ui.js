@@ -1,4 +1,12 @@
-import { showCode, stopCode, showSteps } from './live-code.js'
+import {
+  coffeeResult,
+  taskKeys,
+  typingBurst,
+  installTypingPreview,
+  showCode,
+  stopCode,
+  showSteps,
+} from './live-code.js'
 import { dissolveHistory } from './dust.js'
 import { typography } from './fonts.js'
 import { animate, stagger } from 'motion'
@@ -229,11 +237,15 @@ function loadEffects() {
   })
   return effects
 }
+window.taskKeys = taskKeys
+window.typingBurst = typingBurst
+window.coffeeResult = coffeeResult
 window.showSteps = showSteps
 window.showCode = showCode
+installTypingPreview(get('modelQuick'))
 window.stopCode = stopCode
 window.prepareDust = () => {
-  if (!reduce.matches && !navigator.connection?.saveData) loadEffects()
+  if (!reduce.matches && !navigator.connection?.saveData) return loadEffects()
 }
 window.dissolveHistory = (log) => dissolveHistory(log, reduce)
 async function showFlux() {

@@ -329,9 +329,14 @@ fn Chat() -> impl IntoView {
                     <span id="hint">
                         "Paste an image · Shift + Enter for a new line"
                     </span>
-                    <button id="send" class="primary">
-                        "Send ↑"
-                    </button>
+                    <div class="promptActions">
+                        <button type="button" id="clearPrompt" title="Clear prompt text" aria-label="Clear prompt text">
+                            "CLEAR"
+                        </button>
+                        <button id="send" class="primary">
+                            "Send ↑"
+                        </button>
+                    </div>
                 </div>
             </div>
         </section>

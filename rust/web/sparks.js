@@ -281,3 +281,115 @@ window.drawFileEffect = (ctx, img, t, remove) => {
   iconPass(ctx, img, t, remove)
   return true
 }
+
+import handData from './hand.glb'
+import { keyboard } from './keyboard.js'
+let rig, owner, keyFrame, idle
+const stage = document.createElement('canvas')
+stage.className = 'keyStage'
+stage.setAttribute('aria-hidden', 'true')
+stage.width = 1152
+stage.height = 720
+const ink = stage.getContext('2d')
+ink.scale(0.6, 0.6)
+
+// Limit GPU work to one visible editor, including during rapid file changes.
+window.keyStroke = async (body, caret, chunk, target) => {
+  const port = body.parentElement
+  if (!port || !body.isConnected || !port.clientWidth || document.hidden) return
+  clearTimeout(idle)
+  rig ??= keyboard(ink, handData, 0.6)
+  const engine = await rig
+  if (!caret.isConnected || !body.isConnected || document.hidden) return
+  clearTimeout(idle)
+  const persistent = port.classList.contains('taskKeys')
+  if (owner?.caret !== caret) {
+    owner?.stop()
+    clearTimeout(idle)
+    const pad = document.createElement('div')
+    pad.className = 'keyDeck'
+    pad.setAttribute('aria-hidden', 'true')
+    const log = port.closest('#log')
+    const pinned = log && log.scrollHeight - log.clientHeight - log.scrollTop < 65
+    port.append(pad, stage)
+    if (persistent) {
+      stage.getAnimations().forEach((a) => a.cancel())
+      stage.animate([{ opacity: 0 }, { opacity: 1 }], 250)
+    }
+    if (pinned) log.scrollTop = log.scrollHeight
+    engine.hits.length = 0
+    owner = {
+      caret,
+      last: 0,
+      beat: 0,
+      speed: 0,
+      stop() {
+        cancelAnimationFrame(keyFrame)
+        stage.remove()
+        pad.remove()
+        owner = null
+        idle = setTimeout(() => {
+          engine.dispose()
+          rig = null
+        }, 30000)
+      },
+    }
+    // Alternate hands at display speed, independent of network chunk size.
+    const keys = 'fjdirksleowp'
+    let keyIndex = 0
+    const tick = (now) => {
+      try {
+        if (persistent && now < Number(port.dataset.typingUntil) && now - owner.beat >= 55) {
+          owner.beat = owner.last = now
+          owner.speed = 1
+          while (engine.hits.length && engine.hits[0].t < now / 1000 - 0.38) engine.hits.shift()
+          engine.strike(keys[keyIndex++ % keys.length], now / 1000 + 0.025)
+        }
+        const dt = now - owner.last
+        if (
+          (!persistent && dt > 1050) ||
+          !caret.isConnected ||
+          document.hidden ||
+          !port.clientWidth ||
+          matchMedia('(prefers-reduced-motion: reduce)').matches
+        )
+          return owner.stop()
+        const chargeAge = (now - Number(port.dataset.boost)) / 1000
+        const boost = port.dataset.scene === 'power' && chargeAge >= 0 && chargeAge < 1.7
+          ? Math.sin(Math.PI * chargeAge / 1.7) : 0
+        const sipAge = (now - Number(port.dataset.sip)) / 1900
+        const sip = sipAge > 0 && sipAge < 1 ? Math.sin(Math.PI * sipAge) ** 2 : 0
+        if (!boost && !sip && persistent && dt > 420 && now - owner.painted < 65) {
+          keyFrame = requestAnimationFrame(tick)
+          return
+        }
+        owner.painted = now
+        const t = now / 1000
+        ink.clearRect(0, 0, 1920, 1200)
+        const fade = persistent ? 1 : Math.max(0, Math.min(1, (1050 - dt) / 320))
+        stage.style.opacity = fade
+        engine.draw(t, 0, 0, fade * Math.max(0, Math.min(1, (380 - dt) / 160)),
+          owner.speed, false, boost, sip)
+        keyFrame = requestAnimationFrame(tick)
+      } catch {
+        owner?.stop()
+      }
+    }
+    keyFrame = requestAnimationFrame(tick)
+  }
+  // Mounting the keyboard is not a keystroke.
+  if (!chunk) return
+  const now = performance.now()
+  owner.speed =
+    0.6 * owner.speed + 0.4 * Math.min(1, (chunk.length / Math.max(1, now - owner.last)) * 1.8)
+  owner.last = now
+  if (now - owner.beat < 53) return
+  owner.beat = now
+  const t = now / 1000
+  while (engine.hits.length && engine.hits[0].t < t - 0.38) engine.hits.shift()
+  // Fast rendering can reveal several characters in a frame. Follow the caret.
+  engine.strike(chunk.at(-1), t + 0.025)
+}
+window.stopKeys = (caret) => {
+  if (owner?.caret === caret) owner.stop()
+}

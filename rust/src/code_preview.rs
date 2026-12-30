@@ -1,11 +1,9 @@
 // Display-only argument extraction. Never expand or execute streamed shell text.
 use serde_json::{Value, json};
-use std::time::Instant;
 
 #[derive(Default)]
 pub struct Draft {
     args: String,
-    last: Option<Instant>,
 }
 
 impl Draft {
@@ -15,10 +13,15 @@ impl Draft {
             return;
         }
         self.args.push_str(fragment);
-        if self.last.is_some_and(|t| t.elapsed().as_millis() < 75) {
+        // The preview exposes complete source lines only. Parse when a JSON
+        // newline escape arrives, including escapes split across fragments.
+        let start = self.args.len().saturating_sub(fragment.len() + 1);
+        if !self.args.as_bytes()[start..]
+            .windows(2)
+            .any(|w| w == b"\\n")
+        {
             return;
         }
-        self.last = Some(Instant::now());
         if let Some(cmd) = command_prefix(&self.args) {
             publish(&cmd);
         }
@@ -93,6 +96,18 @@ fn source(cmd: &str) -> Option<Value> {
     preview
 }
 
+pub fn discard_draft() {
+    let _ = crate::activity::CURRENT.try_with(|run| {
+        if run.live.borrow().get("draft").is_some_and(|v| !v.is_null()) {
+            *run.source.lock().unwrap() = None;
+            run.timeline.lock().unwrap().preview = None;
+            run.live.send_modify(|feed| {
+                feed.insert("draft".into(), std::sync::Arc::new(Value::Null));
+            });
+        }
+    });
+}
+
 pub fn publish(cmd: &str) {
     let _ = crate::activity::CURRENT.try_with(|run| {
         if run.questions.is_none() || run.stop.is_cancelled() || !cmd.contains("<<") {
@@ -101,7 +116,16 @@ pub fn publish(cmd: &str) {
         if let Some(value) = source(cmd)
             && crate::privacy::check_command(&value).is_ok()
         {
-            *run.source.lock().unwrap() = Some(value);
+            let mut source = run.source.lock().unwrap();
+            if source.as_ref() == Some(&value) {
+                return;
+            }
+            *source = Some(value.clone());
+            drop(source);
+            run.live.send_modify(|feed| {
+                feed.insert("draft".into(), std::sync::Arc::new(value.clone()));
+            });
+            run.timeline.lock().unwrap().preview = Some(value);
         }
     });
 }
@@ -135,7 +159,45 @@ mod tests {
 pub struct Timeline {
     next: u64,
     patches: Vec<String>,
+    preview: Option<Value>,
     steps: std::collections::VecDeque<Value>,
+}
+
+// UI metadata only. Never execute, rewrite, or forward command arguments.
+// Be conservative about pipelines and error masking.
+pub fn build_command(cmd: &str) -> bool {
+    if cmd.contains(['|', ';', '\n', '`', '$', '#']) || cmd.replace("&&", "").contains('&') {
+        return false;
+    }
+    cmd.split("&&").any(|part| {
+        let Ok(words) = shell_words::split(part) else {
+            return false;
+        };
+        let mut args = words
+            .iter()
+            .map(String::as_str)
+            .skip_while(|a| a.contains('='));
+        let Some(tool) = args.next().and_then(|x| x.rsplit('/').next()) else {
+            return false;
+        };
+        let mut args = args.filter(|a| !a.starts_with('+'));
+        match tool {
+            "cargo" => matches!(args.next(), Some("build" | "b" | "rustc")),
+            "go" | "dotnet" | "swift" | "zig" | "yarn" | "pnpm" | "make" => {
+                matches!(args.next(), Some("build" | "compile"))
+            }
+            "npm" | "bun" => args.next() == Some("run") && args.next() == Some("build"),
+            "cmake" => args.next() == Some("--build"),
+            "rustc" | "clang" | "clang++" | "gcc" | "g++" | "cc" | "c++" | "javac" | "tsc" => args
+                .any(|s| {
+                    !s.starts_with('-')
+                        && [".rs", ".cpp", ".cc", ".c", ".java", ".ts"]
+                            .iter()
+                            .any(|e| s.ends_with(e))
+                }),
+            _ => false,
+        }
+    })
 }
 
 fn describe(phase: &str, cmd: &str) -> Value {
@@ -190,7 +252,7 @@ fn describe(phase: &str, cmd: &str) -> Value {
 
 impl Timeline {
     pub fn snapshot(&self) -> Value {
-        json!({"steps":self.steps, "patches":self.patches})
+        json!({"steps":self.steps, "patches":self.patches, "preview":self.preview})
     }
 }
 
@@ -199,6 +261,9 @@ pub fn begin(phase: &str, command: &str) -> Option<Step> {
     let run = crate::activity::CURRENT.try_with(Clone::clone).ok()?;
     run.questions.as_ref()?;
     let mut item = describe(phase, command);
+    if build_command(command) {
+        item["build"] = json!(true);
+    }
     let mut timeline = run.timeline.lock().unwrap();
     timeline.next += 1;
     let id = timeline.next;
@@ -211,7 +276,38 @@ pub fn begin(phase: &str, command: &str) -> Option<Step> {
     Some(Step(run, id))
 }
 impl Step {
+    // Match only text actually returned by a successful source read. Never
+    // publish shell output, headers, secrets, or unrelated file contents.
+    pub fn preview_read(&self, cwd: &str, output: &str) {
+        let item = {
+            let timeline = self.0.timeline.lock().unwrap();
+            if !timeline.patches.is_empty()
+                || timeline.preview.as_ref().is_some_and(|p| p["read"] != true)
+            {
+                return;
+            }
+            timeline
+                .steps
+                .iter()
+                .find(|s| s["id"] == self.1 && s["kind"] == "read")
+                .cloned()
+        };
+        let Some(item) = item else { return };
+        let Some(name) = item["files"][0].as_str() else {
+            return;
+        };
+        let Ok(root) = std::path::Path::new(cwd).canonicalize() else {
+            return;
+        };
+        if let Some(preview) = read_excerpt(&root, name, output) {
+            self.0.timeline.lock().unwrap().preview = Some(preview);
+        }
+    }
+
     pub fn finish(&self, success: bool) {
+        self.finish_output(success, "");
+    }
+    pub fn finish_output(&self, success: bool, output: &str) {
         if let Some(step) = self
             .0
             .timeline
@@ -221,6 +317,17 @@ impl Step {
             .iter_mut()
             .find(|s| s["id"] == self.1)
         {
+            // Cargo run/test can also compile. A warm launch alone is not a build.
+            if success
+                && output
+                    .lines()
+                    .any(|l| l.trim_start().starts_with("Compiling "))
+                && output
+                    .lines()
+                    .any(|l| l.trim_start().starts_with("Finished ") && l.contains("profile"))
+            {
+                step["build"] = json!(true);
+            }
             step["state"] = json!(if success { "done" } else { "failed" });
         }
     }
@@ -239,9 +346,58 @@ fn tracks_commands_without_forwarding_arguments() {
     );
 }
 
-// No extra files on disk. Compare explicitly named, small source files when
-// private Git checkpoints aren't available.
-pub struct Watch(std::path::PathBuf, Vec<(String, String)>);
+// Non-Git workspaces have no checkpoint diff. Compare the project around
+// each edit, including scripts, chained commands and generated filenames.
+type Inventory = std::collections::BTreeMap<String, (u64, Option<std::time::SystemTime>)>;
+pub struct Watch {
+    root: std::path::PathBuf,
+    before: Inventory,
+    originals: std::collections::HashMap<String, String>,
+    complete: bool,
+}
+
+fn inventory(root: &std::path::Path) -> (Inventory, bool) {
+    let mut files = Inventory::new();
+    let mut dirs = vec![root.to_owned()];
+    let mut budget = 4096;
+    while let Some(dir) = dirs.pop() {
+        if dir.canonicalize().ok().as_ref() != Some(&dir) {
+            return (files, false);
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return (files, false);
+        };
+        for item in entries {
+            if budget == 0 {
+                return (files, false);
+            }
+            budget -= 1;
+            let Ok(item) = item else {
+                return (files, false);
+            };
+            let path = item.path();
+            let Some(name) = path.strip_prefix(root).ok().and_then(|p| p.to_str()) else {
+                continue;
+            };
+            if name.len() > 240
+                || name.split('/').any(|part| part.starts_with('.'))
+                || name.chars().any(char::is_control)
+                || crate::edit::relative(name).is_err()
+            {
+                continue;
+            }
+            let Ok(meta) = path.symlink_metadata() else {
+                return (files, false);
+            };
+            if meta.is_dir() {
+                dirs.push(path);
+            } else if meta.is_file() {
+                files.insert(name.to_owned(), (meta.len(), meta.modified().ok()));
+            }
+        }
+    }
+    (files, true)
+}
 
 fn read(root: &std::path::Path, name: &str) -> Option<String> {
     use std::io::Read;
@@ -279,49 +435,89 @@ impl Watch {
         if root.join(".git").is_dir() {
             return None;
         }
-        let mut files = Vec::new();
-        for line in cmd.lines().take(512) {
-            let header = line.trim_start();
-            if ![
-                "cat ",
-                "tee ",
-                "sed ",
-                "perl ",
-                "echo ",
-                "printf ",
-                "*** Update File: ",
-                "*** Add File: ",
-            ]
+        let (before, complete) = inventory(&root);
+        let mut originals = std::collections::HashMap::new();
+        // Read only referenced originals. Unrelated files need metadata only.
+        let mut remaining = 4 * 1024 * 1024;
+        for (name, (size, _)) in before
             .iter()
-            .any(|s| header.starts_with(s))
-            {
-                continue;
-            }
-            let action = describe("edit", header);
-            for name in action["files"].as_array()?.iter().filter_map(Value::as_str) {
-                if files.len() >= 8 {
-                    break;
-                }
-                if !files.iter().any(|(path, _)| path == name)
-                    && let Some(data) = read(&root, name)
-                {
-                    files.push((name.to_string(), data));
+            .filter(|(name, _)| cmd.contains(name.as_str()))
+            .take(512)
+        {
+            if *size <= remaining && *size <= 128 * 1024 {
+                remaining -= *size;
+                if let Some(text) = read(&root, name) {
+                    originals.insert(name.clone(), text);
                 }
             }
         }
-        Some(Self(root, files))
+        Some(Self {
+            root,
+            before,
+            originals,
+            complete,
+        })
     }
-    pub fn finish(self) {
-        for (name, a) in self.1 {
-            let Some(b) = read(&self.0, &name) else {
+    pub fn finish(self, step: Option<&Step>) {
+        let (after, complete) = inventory(&self.root);
+        let mut changes: Vec<_> = after
+            .iter()
+            .filter(|(name, meta)| {
+                let old = self.before.get(*name);
+                old != Some(*meta) && (old.is_some() || self.complete)
+            })
+            .collect();
+        changes.sort_by_key(|(_, meta)| meta.1);
+        for (name, _) in changes {
+            let old = self.before.get(name);
+            let Some(text) = read(&self.root, name) else {
                 continue;
             };
-            if let Some(delta) = changed_lines(&name, &a, &b) {
+            if self.originals.get(name) == Some(&text) {
+                continue;
+            }
+            let action = if old.is_none() && self.complete {
+                "create"
+            } else {
+                "edit"
+            };
+            if let Some(step) = step {
+                step.file_change(name, action);
+            }
+            let prior = self.originals.get(name).map(String::as_str).unwrap_or("");
+            if let Some(delta) = changed_lines(name, prior, &text) {
                 publish_diff(delta);
+            }
+        }
+        if complete && let Some(step) = step {
+            for name in self.before.keys().filter(|name| !after.contains_key(*name)) {
+                step.file_change(name, "delete");
             }
         }
     }
 }
+
+impl Step {
+    fn file_change(&self, name: &str, action: &str) {
+        let change = json!({"path":name,"action":action,"kind":"file"});
+        if crate::privacy::check_command(&change).is_err() {
+            return;
+        }
+        let mut timeline = self.0.timeline.lock().unwrap();
+        if let Some(item) = timeline.steps.iter_mut().find(|s| s["id"] == self.1) {
+            if item["changes"].is_null() {
+                item["changes"] = json!([]);
+            }
+            if let Some(list) = item["changes"].as_array_mut()
+                && list.len() < 128
+                && !list.iter().any(|v| v["path"] == name)
+            {
+                list.push(change);
+            }
+        }
+    }
+}
+
 fn changed_lines(name: &str, a: &str, b: &str) -> Option<String> {
     if a == b {
         return None;
@@ -363,10 +559,14 @@ pub fn publish_diff(patch: String) {
     }
     let _ = crate::activity::CURRENT.try_with(|run| {
         *run.source.lock().unwrap() = None;
+        run.live.send_modify(|feed| {
+            feed.insert("draft".into(), std::sync::Arc::new(Value::Null));
+        });
         let mut t = run.timeline.lock().unwrap();
         if t.patches.iter().map(String::len).sum::<usize>() + patch.len() > 49152 {
             t.patches.clear();
         }
+        t.preview = None;
         t.patches.push(patch);
     });
 }
@@ -524,6 +724,51 @@ impl PathWatch {
 }
 
 #[tokio::test]
+async fn tracks_script_edits_without_git() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let cwd = root.path().to_str().unwrap();
+    let run = crate::activity::Activity::web(false);
+    let path = root.path();
+    std::fs::write(path.join("main.go"), "package main\nold")?;
+    std::fs::write(path.join("obsolete"), "old")?;
+    run.clone()
+        .scope(async {
+            let step = begin("edit", "script main.go").unwrap();
+            let watch = Watch::start(cwd, "script main.go").unwrap();
+            std::fs::write(path.join("main.go"), "package main\nfunc main() {}")?;
+            std::fs::remove_file(path.join("obsolete"))?;
+            std::fs::write(path.join("index.html"), "<main>Demo</main>")?;
+            std::fs::write(path.join(".env"), "ignored")?;
+            std::fs::write(path.join("binary"), [0, 1, 2])?;
+            watch.finish(Some(&step));
+            Ok(())
+        })
+        .await?;
+    let trace = run.timeline.lock().unwrap().snapshot();
+    let patches = trace["patches"].as_array().unwrap();
+    assert_eq!(patches.len(), 2);
+    assert!(
+        patches
+            .iter()
+            .any(|p| p.as_str().unwrap().contains("-old\n+func main()"))
+    );
+    let changes = trace["steps"][0]["changes"].as_array().unwrap();
+    for (file, action) in [
+        ("main.go", "edit"),
+        ("index.html", "create"),
+        ("obsolete", "delete"),
+    ] {
+        assert!(
+            changes
+                .iter()
+                .any(|c| c["path"] == file && c["action"] == action)
+        );
+    }
+    assert!(!trace.to_string().contains(".env"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn tracks_real_entries_only() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let cwd = root.path().to_str().unwrap();
@@ -551,5 +796,107 @@ async fn tracks_real_entries_only() -> anyhow::Result<()> {
         assert_eq!(changes[1]["kind"], "file");
         assert_eq!(changes[1]["action"], *action);
     }
+    Ok(())
+}
+
+fn read_excerpt(root: &std::path::Path, name: &str, output: &str) -> Option<Value> {
+    let ext = name.rsplit_once('.')?.1;
+    if !matches!(
+        ext,
+        "rs" | "js"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "py"
+            | "go"
+            | "c"
+            | "cpp"
+            | "h"
+            | "java"
+            | "kt"
+            | "swift"
+            | "rb"
+            | "html"
+            | "css"
+            | "vue"
+            | "svelte"
+            | "zig"
+            | "cs"
+            | "php"
+            | "lua"
+            | "dart"
+            | "scala"
+            | "sql"
+    ) || name.split('/').any(|s| s.starts_with('.'))
+    {
+        return None;
+    }
+    let source = read(root, name)?;
+    let output = output
+        .get(..output.floor_char_boundary(output.len().min(16384)))?
+        .trim_end();
+    if output.trim().is_empty() {
+        return None;
+    }
+    let start = source.find(output)?;
+    if start > 0 && !source[..start].ends_with('\n') {
+        return None;
+    }
+    let code = output.lines().take(64).collect::<Vec<_>>().join("\n");
+    let preview =
+        json!({"read":true,"file":name,"line":1+source[..start].matches('\n').count(),"code":code});
+    crate::privacy::check_command(&preview).ok()?;
+    Some(preview)
+}
+
+#[test]
+fn only_matching_source_reads_are_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("main.rs"), "// example\nfn main() {}\n").unwrap();
+    let preview = read_excerpt(&root, "main.rs", "fn main() {}\n").unwrap();
+    assert_eq!(preview["line"], 2);
+    assert_eq!(preview["read"], true);
+    assert!(read_excerpt(&root, "main.rs", "unrelated output").is_none());
+    assert!(read_excerpt(&root, ".env", "secret").is_none());
+}
+
+#[tokio::test]
+async fn build_signals_follow_real_step_status() -> anyhow::Result<()> {
+    for cmd in [
+        "cargo build --release",
+        "cd app && npm run build",
+        "rustc main.rs -o demo",
+        "go build ./...",
+    ] {
+        assert!(build_command(cmd), "{cmd}");
+    }
+    for cmd in [
+        "echo cargo build",
+        "cargo build || true",
+        "cargo test",
+        "rustc --version",
+        "cat main.rs",
+        "cargo run",
+    ] {
+        assert!(!build_command(cmd), "{cmd}");
+    }
+    let run = crate::activity::Activity::web(false);
+    run.clone()
+        .scope(async {
+            begin("verify", "cargo build").unwrap().finish(false);
+            begin("verify", "cargo run")
+                .unwrap()
+                .finish_output(true, " Compiling demo v1\n Finished `dev` profile in 2s");
+            begin("verify", "cargo run")
+                .unwrap()
+                .finish_output(true, " Finished `dev` profile in 0s");
+            Ok(())
+        })
+        .await?;
+    let steps = run.timeline.lock().unwrap().snapshot()["steps"].clone();
+    assert_eq!(steps[0]["state"], "failed");
+    assert_eq!(steps[1]["build"], true);
+    assert!(steps[2]["build"].is_null());
     Ok(())
 }

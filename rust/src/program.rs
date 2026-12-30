@@ -43,25 +43,102 @@ pub(crate) fn example_launcher(cmd: &str) -> Option<&str> {
     }
 }
 
+// A bare rerun is not a new project selection. In particular, an earlier
+// mistaken "make run" must not replace the program the user was working on.
+fn recent_target(mut items: &[Value]) -> Option<String> {
+    while !items.is_empty() {
+        let start = items.iter().rposition(|v| v["role"] == "user").unwrap_or(0);
+        let turn = &items[start..];
+        items = &items[..start];
+        let request = crate::task::text(&turn[0]);
+        if turn[0]["role"] == "user"
+            && run_only(&request)
+            && !request.trim().eq_ignore_ascii_case("make")
+        {
+            continue;
+        }
+        let mut results = std::collections::HashMap::new();
+        for item in turn.iter().rev() {
+            let Some(id) = item["call_id"].as_str() else {
+                continue;
+            };
+            if item["type"] == "function_call_output" {
+                results.insert(id, item["output"].as_str()?.starts_with("exit status: 0\n"));
+                continue;
+            }
+            if item["type"] != "function_call" || item["name"].as_str().is_some_and(|s| s != "bash")
+            {
+                continue;
+            }
+            let args: Value = serde_json::from_str(item["arguments"].as_str()?).ok()?;
+            if args["phase"] == "inspect" {
+                continue;
+            }
+            if results.get(id) != Some(&true) {
+                return None;
+            }
+            let cmd = args["command"].as_str()?.trim();
+            if args["phase"] == "edit" {
+                // A single edited source can identify the target even before verification.
+                let mut files = cmd
+                    .lines()
+                    .next()?
+                    .split_whitespace()
+                    .map(|s| s.trim_matches(['>', '"', '\'', ';']))
+                    .filter(|s| {
+                        matches!(
+                            s.rsplit_once('.').map(|p| p.1),
+                            Some("rs" | "py" | "js" | "mjs" | "cjs" | "sh" | "rb" | "lua")
+                        )
+                    });
+                let file = files.next()?;
+                return files.next().is_none().then(|| file.to_owned());
+            }
+            if let Some(program) = example_launcher(cmd) {
+                return Some(program.to_owned());
+            }
+            // Extract only the entry point, never the old shell script, arguments,
+            // temporary output directory or test harness.
+            for line in cmd.lines().rev() {
+                let mut words = line.split_whitespace();
+                if words.next() == Some("rustc")
+                    && !test_command(line)
+                    && let Some(file) = words.find(|s| s.ends_with(".rs"))
+                {
+                    return Some(file.trim_start_matches("./").to_owned());
+                }
+            }
+            if !test_command(cmd) {
+                return Some(cmd.to_owned());
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn recent_launcher(items: &[Value], choices: &str) -> Option<String> {
-    let result = items.last()?;
-    if result["type"] != "function_call_output"
-        || !result["output"].as_str()?.starts_with("exit status: 0\n")
-    {
+    if choices.is_empty() {
         return None;
     }
-    let call = items
-        .iter()
-        .rev()
-        .find(|item| item["type"] == "function_call" && item["call_id"] == result["call_id"])?;
-    let args: Value = serde_json::from_str(call["arguments"].as_str()?).ok()?;
-    let cmd = args["command"].as_str()?.trim();
-    let candidate = example_launcher(cmd).unwrap_or(cmd);
-    // Select only an executable independently discovered in this project.
-    choices
-        .lines()
-        .find(|line| line.starts_with("./") && *line == candidate)
-        .map(str::to_owned)
+    let target = recent_target(items)?;
+    // Only replay an exact, independently discovered launcher in this workspace.
+    let offered = |cmd: &str| choices.lines().find(|line| *line == cmd).map(str::to_owned);
+    if let Some(stem) = target.strip_suffix(".rs") {
+        return offered(&format!(
+            "rustc --edition=2021 {target} -o {stem} && ./{stem}"
+        ))
+        .or_else(|| offered(&format!("./{stem}")));
+    }
+    offered(&target).or_else(|| {
+        choices
+            .lines()
+            .find(|cmd| {
+                matches!(cmd.split_once(' '),
+                    Some(("python3" | "node" | "bash" | "ruby" | "lua", file)) if file == target
+                )
+            })
+            .map(str::to_owned)
+    })
 }
 
 // Route bare run requests to every selected node. Each agent picks its own launcher.
@@ -85,11 +162,10 @@ pub(crate) fn run_only(text: &str) -> bool {
 // Discover launchers without running a build or printing a directory
 // listing in the terminal. Only a selected launch is sent as a tool call.
 pub(crate) const LAUNCHERS: &str = r#"if [ -f Cargo.toml ]; then echo 'cargo run'; echo 'cargo run --quiet'; fi
-make_launch=
 for f in GNUmakefile makefile Makefile; do
   if [ -f "$f" ]; then
-    if grep -Eq '^run[[:space:]]*:' "$f"; then make_launch=run; echo 'make run'
-    elif grep -Eq '^start[[:space:]]*:' "$f"; then make_launch=start; echo 'make start'
+    if grep -Eq '^run[[:space:]]*:' "$f"; then echo 'make run'
+    elif grep -Eq '^start[[:space:]]*:' "$f"; then echo 'make start'
     fi
     break
   fi
@@ -103,7 +179,7 @@ if [ -f go.mod ]; then echo 'go run .'; fi
 for f in *; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
   case "$f" in -*|*[!a-zA-Z0-9_.-]*|test*|*_test|*_tests|*_test.*|*_tests.*|checks|*.test.*|*-tests|*-test) continue;; esac
-  if [ -x "$f" ]; then echo "./$f"; fi
+  if [ -x "$f" ] && ! { [ -f "$f.rs" ] && [ "$f.rs" -nt "$f" ]; }; then echo "./$f"; fi
   case "$f" in
     *.py) echo "python3 $f";;
     *.js|*.mjs|*.cjs) echo "node $f";;
@@ -111,7 +187,7 @@ for f in *; do
     *.rb) echo "ruby $f";;
     *.lua) echo "lua $f";;
     *.rs)
-      if [ -z "$make_launch" ] && [ ! -f Cargo.toml ] && [ ! -e "${f%.rs}" ] && [ ! -L "${f%.rs}" ] &&
+      if [ ! -e "${f%.rs}" ] && [ ! -L "${f%.rs}" ] &&
          grep -Eq '^[[:space:]]*((pub|async|unsafe)[[:space:]]+)*fn[[:space:]]+main[[:space:]]*\(' "$f"; then
         echo "rustc --edition=2021 $f -o ${f%.rs} && ./${f%.rs}"
       fi;;

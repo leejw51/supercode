@@ -25,7 +25,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     notice = $('vibeNotice')
   const history = $('vibeHistory')
   let latest = 0
-  let version = 0
+  let version = null
   const springs = new WeakMap()
   // Impulse response of an underdamped spring, sampled at 60 Hz.
   const press = Array.from({ length: 37 }, (_, i) => {
@@ -252,7 +252,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     })
     animation.onfinish = () => p.remove()
   }
-  // Animate a copy of accepted operations. Never feed animation frames into xterm or SSH.
+  // Display each accepted command in full. Never feed preview text into SSH.
   function replay(card, record) {
     if (!record?.command || card.t.prompt) return
     if (card.preview?.step === record.step) {
@@ -274,16 +274,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     }
     card.preview = record
     showSurface(card)
-    const parts =
-      typeof Intl.Segmenter === 'function'
-        ? Array.from(
-            new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(record.command),
-            (v) => v.segment,
-          )
-        : Array.from(record.command)
     const start = performance.now()
-    let shown = 0,
-      output,
+    let output,
       elapsed
     const batch = card.batch
     function advance(now) {
@@ -295,40 +287,25 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       )
         return
       const item = card.preview
-      const speed = Math.min(60, (record.source ? 7200 : 2400) / Math.max(parts.length, 1))
-      const n = reduced.matches
-        ? parts.length
-        : Math.min(parts.length, Math.floor((now - start) / speed) + 1)
       const seconds = Math.floor((now - start) / 1000)
-      if (n !== shown || card.exit !== item.exit || output !== item.output || elapsed !== seconds) {
+      if (card.exit !== item.exit || output !== item.output || elapsed !== seconds) {
         output = item.output
         elapsed = seconds
-        shown = n
         card.exit = item.exit
         card.last = null
         card.screen.classList.add('vsReplay')
         card.screen.replaceChildren(
           node('span', 'vsResult', card.scrollback || ''),
-          document.createTextNode(
-            (record.source ? '' : card.prompt) + parts.slice(0, Math.max(0, n - 9)).join(''),
-          ),
+          document.createTextNode((record.source ? '' : card.prompt) + record.command),
         )
-        const trail = parts.slice(Math.max(0, n - 9), n)
-        if (reduced.matches || n === parts.length) card.screen.append(trail.join(''))
-        else
-          trail.forEach((letter, i) => {
-            const glow = node('span', 'vsGlow', letter)
-            glow.style.setProperty('--intensity', String((i + 1) / trail.length))
-            card.screen.append(glow)
-          })
-        if (n === parts.length && item.exit != null) {
+        if (item.exit != null) {
           card.screen.append(node('span', 'vsResult', '\n' + item.output + '\nexit ' + item.exit))
           card.finished = card.batch
           pulse(card.t, false)
         } else {
-          if (n === parts.length && output)
+          if (output)
             card.screen.append(node('span', 'vsResult', '\n' + output))
-          if (n === parts.length && seconds >= 2 && !output) {
+          if (seconds >= 2 && !output) {
             card.screen.append(
               node(
                 'span',
@@ -344,9 +321,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           card.screen.append(node('i', 'vsCaret', '▏'))
         }
         card.screen.scrollTop = card.screen.scrollHeight
-        if (n < parts.length) effects.follow(card)
       }
-      if (n < parts.length || item.exit == null) {
+      if (item.exit == null) {
         requestAnimationFrame(advance)
       }
     }
@@ -808,6 +784,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     }
   }
   function hide() {
+    watchBatch(null)
     grid.stopMotion()
     grid.end()
     $('vibeConfirm').close()
@@ -922,7 +899,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       goal.placeholder = ko
         ? '먼저 세션 추가를 눌러 SSH에 연결하세요.\n그다음 여기에 목표를 입력하세요.'
         : 'Add an SSH session to connect a computer. Then describe your goal here.'
-    run.textContent = ko ? '실행 ↑' : 'Run ↑'
+    const caption = ko ? '실행 ↑' : 'Run ↑'
+    if (run.textContent !== caption) run.textContent = caption
     run.title = ko
       ? '빈 입력 또는 run은 AI가 각 프로젝트에 맞는 실행 방법을 선택합니다'
       : 'For run or an empty prompt, AI chooses how to run each project'
@@ -941,7 +919,10 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       return
     if (framed && !framed.contains(e.target) && !inline?.host.contains(e.target)) frameNode()
   })
+  // WebKit can send a line break without a usable Enter keydown (IME or virtual keyboard).
+  let shiftEnter = false
   master.onkeydown = (e) => {
+    shiftEnter = e.key === 'Enter' && e.shiftKey
     if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault()
       e.stopPropagation()
@@ -949,16 +930,27 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       view.focus()
       return
     }
-    if (
-      e.target === goal &&
-      e.key === 'Enter' &&
-      !e.shiftKey &&
-      !e.isComposing &&
-      e.keyCode !== 229
-    ) {
-      e.preventDefault()
-      if (!e.repeat && goal.value.trim()) run.click()
-    }
+    if (e.target !== goal || e.key !== 'Enter' || shiftEnter || e.isComposing || e.keyCode === 229) return
+    e.preventDefault()
+    if (!e.repeat && goal.value.trim()) submitGoal()
+  }
+  goal.onkeyup = goal.onblur = () => { shiftEnter = false }
+  goal.onbeforeinput = (e) => {
+    if (e.isComposing || shiftEnter || !e.cancelable || !goal.value.trim()) return
+    if (e.inputType !== 'insertLineBreak' && e.inputType !== 'insertParagraph') return
+    e.preventDefault()
+    submitGoal()
+  }
+  function masterStatus(text) {
+    const status = $('vibeStatus')
+    delete status.dataset.result
+    status.textContent = text
+  }
+  goal.oninput = () => {
+    if (busy || !$('vibeStop').hidden) return
+    masterStatus(goal.value.trim()
+      ? (korean() ? 'Enter 또는 실행으로 시작 · Shift+Enter로 줄바꿈' : 'Press Enter or Run to start · Shift+Enter for a new line')
+      : (korean() ? '작업을 입력하세요' : 'Enter a task'))
   }
   const progress = node('span', 'vsProgress')
   const label = node('span', '')
@@ -1001,7 +993,9 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     submitting = true
     showProgress('ai')
     try {
-      return await api('vibe-start', request)
+      const result = await api('vibe-start', request)
+      if (!page.hidden) watchBatch(result.batch)
+      return result
     } catch (e) {
       showProgress()
       throw e
@@ -1009,7 +1003,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       submitting = false
     }
   }
-  run.onclick = async () => {
+  run.onclick = submitGoal
+  async function submitGoal() {
     const chosen = notice.value
     const targets = available().filter((t) => !chosen || t.id === chosen)
     const draft = goal.value.trim() || 'run'
@@ -1018,11 +1013,17 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       chosen && targets.length && !numbered && !/^\/retry(?:\s|$)/.test(draft)
         ? String(targets[0].slot).padStart(2, '0') + ': ' + draft
         : draft
-    if (busy || !targets.length) return
+    if (busy || !$('vibeStop').hidden) return
+    if (!targets.length) {
+      masterStatus(korean() ? 'SSH 노드를 연결하고 로그인하세요' : 'Connect and sign in to an SSH node first')
+      return
+    }
+    masterStatus(korean() ? '작업 전송 중…' : 'Submitting task…')
     busy = true
     run.disabled = notice.disabled = true
     try {
       const { selected } = await startBatch({ goal: text, targets })
+      masterStatus(korean() ? '작업 접수됨' : 'Task accepted')
       selected.forEach((id, i) => effects.start(cards.get(id), 260 + (i % 8) * 90))
       if (draft === (goal.value.trim() || 'run')) {
         goal.value = ''
@@ -1030,6 +1031,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       }
       await poll()
     } catch (e) {
+      masterStatus(e.message)
       warn(e)
     } finally {
       busy = false
@@ -1334,8 +1336,10 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           complete: 'Complete',
         }[state]
     const summary = title + ' · ' + done + '/' + rows.length + (answered ? (ko ? ' 완료' : ' finished') : (ko ? ' 검증 완료' : ' verified'))
-    if (outcome.textContent !== summary) outcome.textContent = summary
-    outcome.dataset.result = state
+    if (!submitting && (data.running || !goal.value.trim())) {
+      if (outcome.textContent !== summary) outcome.textContent = summary
+      outcome.dataset.result = state
+    }
     meter.firstChild.style.transform = 'scaleX(' + done / rows.length + ')'
     // Jump by terminal ID even if the visible grid has been reordered.
     const problem = [...failed, ...stopped].find((r) => cards.has(r.id))
@@ -1395,6 +1399,33 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     while (strip.children.length > index) strip.lastChild.remove()
     strip.hidden = !index
   }
+  let feedBatch, stopFeed
+  const nodeReplies = new Map()
+  function drawReply(card, fresh = false) {
+    const item = nodeReplies.get(card.t.id)
+    if (!item || (!fresh && card.button.dataset.phase !== 'thinking')) return
+    const caption = window.aiCaption(item)
+    if (caption) card.activity.textContent = caption + (item.text ? ' · ' + item.text.slice(-160) : '')
+  }
+  function watchBatch(batch) {
+    if (batch === feedBatch) return
+    stopFeed?.()
+    nodeReplies.clear()
+    feedBatch = batch
+    if (!batch || !window.watchAI) return
+    stopFeed = window.watchAI({ batch }, (nodes) => {
+      if (page.hidden || batch !== feedBatch) return
+      for (const [id, item] of Object.entries(nodes)) {
+        if (id === 'master' && master.dataset.progress === 'ai' && item.chars)
+          label.textContent = window.aiCaption(item)
+        const card = cards.get(id)
+        if (card) {
+          nodeReplies.set(id, item)
+          drawReply(card, true)
+        }
+      }
+    })
+  }
   async function poll() {
     clearTimeout(frame)
     const ticket = ++epoch
@@ -1441,13 +1472,14 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           : api('vibe-answer', { batch: data.batch, ...answer }),
       )
       if (data.version !== version) {
+        const initial = version === null
         version = data.version
         history.replaceChildren()
         history.hidden = true
-        if (!data.batch) {
+        if (!initial && !data.batch) {
           for (const t of tabs.values()) forgetOutput(t)
         }
-        $('vibeStatus').textContent = korean() ? '기록을 지웠습니다' : 'History cleared'
+        if (!initial && !goal.value.trim() && !submitting) masterStatus(korean() ? '기록을 지웠습니다' : 'History cleared')
       }
       window.shellMeter?.(data.usage,data.batch)
       const usage = $('vibeUsage')
@@ -1488,6 +1520,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       }
       latest = data.latest
       history.dataset.loading = String(data.history?.length === 100)
+      watchBatch(data.running ? data.batch : null)
       $('vibeStop').hidden = !data.running
       $('vibeQuick').disabled = busy || data.running
       updateOutcome(data)
@@ -1557,6 +1590,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
             ' · ' +
             (row.integration ? (korean() ? '통합 검증' : 'Integration') : c.task || row.step)
           c.button.dataset.phase = row.state
+          drawReply(c)
         }
         // A parent can finish without changing this worker's sequence number.
         if (row.state === 'waiting' || row.state === 'blocked') {
@@ -1607,7 +1641,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       saveTimer = null
       history.replaceChildren()
       history.hidden = true
-      version = 0
+      version = null
       generation++
       focusId = restored = null
       order = []

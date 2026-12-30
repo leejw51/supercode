@@ -455,6 +455,18 @@ pub(crate) fn scripted_model(
             let mut body = vec![0; len];
             reader.read_exact(&mut body)?;
             requests.push(serde_json::from_slice(&body)?);
+            if let Some(events) = output["mock_sse"].as_array() {
+                let response = events
+                    .iter()
+                    .map(|v| format!("data: {v}\n\n"))
+                    .collect::<String>();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )?;
+                continue;
+            }
             let (status, response) = if output["mock_overflow"] == true {
                 (
                     "400 Bad Request",
@@ -2811,5 +2823,95 @@ async fn context_next_request_uses_only_retained_turns() -> Result<()> {
         assert!(sent.contains(text));
     }
     assert!(!sent.contains("discarded-"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn quota_stream_error_is_actionable_and_not_retried() -> Result<()> {
+    let (api, mock) = scripted_model(vec![json!({"mock_sse":[
+        {"type":"response.created"},
+        {"type":"response.in_progress"},
+        {"type":"error","error":{"type":"insufficient_quota","code":"credit_balance_exhausted","message":"private detail"}}
+    ]})])?;
+    let err = api
+        .complete(json!({"tools":[],"input":[]}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("credit_balance_exhausted"), "{err}");
+    assert!(!err.contains("private detail"));
+    let requests = mock.join().unwrap()?;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["stream"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn retry_stream_without_replaying_partial_tool_and_show_tool_free_summary() -> Result<()> {
+    let (api, mock) = scripted_model(vec![
+        json!({"mock_sse":[
+            {"type":"response.function_call_arguments.delta","output_index":0,"delta":"partial"},
+            {"type":"response.failed","response":{"status":"failed","error":{"code":"server_error"}}}
+        ]}),
+        json!({"mock_sse":[
+            {"type":"response.output_text.delta","delta":"Rust "},
+            {"type":"response.output_text.delta","delta":"quiz"},
+            {"type":"response.completed","response":{"status":"completed","output":[reply("Rust quiz")],"usage":{"input_tokens":4,"output_tokens":2}}}
+        ]}),
+    ])?;
+    let run = activity::Activity::web(false);
+    let data = run
+        .clone()
+        .scope(api.request_model(json!({"input":[]}), false, true))
+        .await?;
+    assert_eq!(data["output"], json!([reply("Rust quiz")]));
+    assert_eq!(run.live.borrow()["coding"]["text"], "Rust quiz");
+    let requests = mock.join().unwrap()?;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_uses_recent_standalone_source_over_unrelated_makefile() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let work = tmp.path().join("work");
+    std::fs::create_dir(&work)?;
+    std::fs::write(work.join("Makefile"), "run:\n\t@echo fibonacci-55\n")?;
+    std::fs::write(
+        work.join("binary_tree.rs"),
+        r#"fn main() { println!("inverted-tree"); }"#,
+    )?;
+    let mut session = store::Session::open(tmp.path().join("db"), work.to_str().unwrap(), false)?;
+    let cmd = r#"set -e
+build_dir=$(mktemp -d ./binary_tree_build.XXXXXXXX)
+rustc --edition=2021 binary_tree.rs -o "$build_dir/binary_tree"
+"$build_dir/binary_tree"
+rustc --test binary_tree.rs -o "$build_dir/tests"
+"$build_dir/tests""#;
+    session.items = vec![
+        json!({"role":"user","content":"add print invert"}),
+        json!({"type":"function_call","name":"bash","call_id":"build","arguments":json!({"phase":"verify","command":cmd}).to_string()}),
+        json!({"type":"function_call_output","call_id":"build","output":"exit status: 0\nprevious tree"}),
+        json!({"role":"assistant","content":"The binary tree example ran successfully."}),
+        json!({"role":"user","content":"run"}),
+        step("old", "verify", "make run"),
+        json!({"type":"function_call_output","call_id":"old","output":"exit status: 0\nfibonacci-55"}),
+        json!({"role":"assistant","content":"Program exited successfully."}),
+    ];
+    session.save(0)?;
+    let (api, mock) = scripted_model(vec![])?;
+    mock.join().unwrap()?;
+    for request in ["run", "실행해줘"] {
+        let start = session.items.len();
+        let answer = api.turn(&mut session, request, &vec![]).await?;
+        let output = session.items[start..]
+            .iter()
+            .find_map(|item| item["output"].as_str())
+            .unwrap_or_default();
+        assert!(output.contains("inverted-tree"), "{output} {answer}");
+        assert!(work.join("binary_tree").is_file());
+    }
     Ok(())
 }
