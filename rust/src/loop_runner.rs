@@ -523,7 +523,8 @@ impl Api {
                     let mut data = if let Some(program) = replay.take() {
                         json!({"output":[{"type":"function_call","name":"bash","call_id":crate::album::guid(),"arguments":json!({"phase":"verify","command":program}).to_string()}]})
                     } else {
-                        self.complete(body).await?
+                        // Final summaries have no tools but are still user-facing.
+                        self.request_model(body, false, true).await?
                     };
                     if journal::stale(revision, false)? {
                         activity::show("📩 Updating the plan with your instructions");

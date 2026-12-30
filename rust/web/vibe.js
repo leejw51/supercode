@@ -252,7 +252,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     })
     animation.onfinish = () => p.remove()
   }
-  // Animate a copy of accepted operations. Never feed animation frames into xterm or SSH.
+  // Display each accepted command in full. Never feed preview text into SSH.
   function replay(card, record) {
     if (!record?.command || card.t.prompt) return
     if (card.preview?.step === record.step) {
@@ -274,16 +274,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     }
     card.preview = record
     showSurface(card)
-    const parts =
-      typeof Intl.Segmenter === 'function'
-        ? Array.from(
-            new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(record.command),
-            (v) => v.segment,
-          )
-        : Array.from(record.command)
     const start = performance.now()
-    let shown = 0,
-      output,
+    let output,
       elapsed
     const batch = card.batch
     function advance(now) {
@@ -295,40 +287,25 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       )
         return
       const item = card.preview
-      const speed = Math.min(60, (record.source ? 7200 : 2400) / Math.max(parts.length, 1))
-      const n = reduced.matches
-        ? parts.length
-        : Math.min(parts.length, Math.floor((now - start) / speed) + 1)
       const seconds = Math.floor((now - start) / 1000)
-      if (n !== shown || card.exit !== item.exit || output !== item.output || elapsed !== seconds) {
+      if (card.exit !== item.exit || output !== item.output || elapsed !== seconds) {
         output = item.output
         elapsed = seconds
-        shown = n
         card.exit = item.exit
         card.last = null
         card.screen.classList.add('vsReplay')
         card.screen.replaceChildren(
           node('span', 'vsResult', card.scrollback || ''),
-          document.createTextNode(
-            (record.source ? '' : card.prompt) + parts.slice(0, Math.max(0, n - 9)).join(''),
-          ),
+          document.createTextNode((record.source ? '' : card.prompt) + record.command),
         )
-        const trail = parts.slice(Math.max(0, n - 9), n)
-        if (reduced.matches || n === parts.length) card.screen.append(trail.join(''))
-        else
-          trail.forEach((letter, i) => {
-            const glow = node('span', 'vsGlow', letter)
-            glow.style.setProperty('--intensity', String((i + 1) / trail.length))
-            card.screen.append(glow)
-          })
-        if (n === parts.length && item.exit != null) {
+        if (item.exit != null) {
           card.screen.append(node('span', 'vsResult', '\n' + item.output + '\nexit ' + item.exit))
           card.finished = card.batch
           pulse(card.t, false)
         } else {
-          if (n === parts.length && output)
+          if (output)
             card.screen.append(node('span', 'vsResult', '\n' + output))
-          if (n === parts.length && seconds >= 2 && !output) {
+          if (seconds >= 2 && !output) {
             card.screen.append(
               node(
                 'span',
@@ -344,9 +321,8 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
           card.screen.append(node('i', 'vsCaret', '▏'))
         }
         card.screen.scrollTop = card.screen.scrollHeight
-        if (n < parts.length) effects.follow(card)
       }
-      if (n < parts.length || item.exit == null) {
+      if (item.exit == null) {
         requestAnimationFrame(advance)
       }
     }
@@ -808,6 +784,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     }
   }
   function hide() {
+    watchBatch(null)
     grid.stopMotion()
     grid.end()
     $('vibeConfirm').close()
@@ -1001,7 +978,9 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     submitting = true
     showProgress('ai')
     try {
-      return await api('vibe-start', request)
+      const result = await api('vibe-start', request)
+      if (!page.hidden) watchBatch(result.batch)
+      return result
     } catch (e) {
       showProgress()
       throw e
@@ -1395,6 +1374,33 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
     while (strip.children.length > index) strip.lastChild.remove()
     strip.hidden = !index
   }
+  let feedBatch, stopFeed
+  const nodeReplies = new Map()
+  function drawReply(card, fresh = false) {
+    const item = nodeReplies.get(card.t.id)
+    if (!item || (!fresh && card.button.dataset.phase !== 'thinking')) return
+    const caption = window.aiCaption(item)
+    if (caption) card.activity.textContent = caption + (item.text ? ' · ' + item.text.slice(-160) : '')
+  }
+  function watchBatch(batch) {
+    if (batch === feedBatch) return
+    stopFeed?.()
+    nodeReplies.clear()
+    feedBatch = batch
+    if (!batch || !window.watchAI) return
+    stopFeed = window.watchAI({ batch }, (nodes) => {
+      if (page.hidden || batch !== feedBatch) return
+      for (const [id, item] of Object.entries(nodes)) {
+        if (id === 'master' && master.dataset.progress === 'ai' && item.chars)
+          label.textContent = window.aiCaption(item)
+        const card = cards.get(id)
+        if (card) {
+          nodeReplies.set(id, item)
+          drawReply(card, true)
+        }
+      }
+    })
+  }
   async function poll() {
     clearTimeout(frame)
     const ticket = ++epoch
@@ -1488,6 +1494,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
       }
       latest = data.latest
       history.dataset.loading = String(data.history?.length === 100)
+      watchBatch(data.running ? data.batch : null)
       $('vibeStop').hidden = !data.running
       $('vibeQuick').disabled = busy || data.running
       updateOutcome(data)
@@ -1557,6 +1564,7 @@ export function vibeShell(tabs, select, openGrid, ensureConnected, defaultFolder
             ' · ' +
             (row.integration ? (korean() ? '통합 검증' : 'Integration') : c.task || row.step)
           c.button.dataset.phase = row.state
+          drawReply(c)
         }
         // A parent can finish without changing this worker's sequence number.
         if (row.state === 'waiting' || row.state === 'blocked') {

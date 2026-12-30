@@ -91,37 +91,14 @@ try {
   await p
     .locator('#input')
     .fill('Create a Go hello world, index.html and Makefile. Verify with make run.')
-  await p.evaluate(() => {
-    window.partial = []
-    function observe() {
-      const log = document.querySelector('#log').getBoundingClientRect()
-      for (const caret of document.querySelectorAll('#log .patchCaret')) {
-        const r = caret.getBoundingClientRect()
-        const file = caret.closest('details').querySelector('summary').innerText.split('\n')[0]
-        const len = caret.closest('details').querySelector('code').textContent.length
-        if (r.top >= log.top && r.bottom <= log.bottom && len > 0) window.partial.push([file, len])
-      }
-      requestAnimationFrame(observe)
-    }
-    observe()
-  })
   await p.click('#send')
   await p.waitForSelector('#send:disabled')
   await p.waitForSelector('#send:enabled', { timeout: 18000 })
-  await p.waitForSelector('.typingPatch,.queuedEdit', { state: 'detached', timeout: 18000 })
-  await p.waitForTimeout(350)
-  const partial = await p.evaluate(() => window.partial)
-  console.log(
-    'visible:',
-    [...new Set(partial.map((x) => x[0]))],
-    (await p.locator('#log').innerText()).slice(-160),
-  )
+  assert.equal(await p.locator('.typingPatch,.queuedEdit,.pendingCode').count(), 0)
   for (const file of ['src/main.go', 'index.html', 'Makefile']) {
     const first = readFileSync(join(work, file), 'utf8').split('\n')[0]
-    assert.ok(
-      partial.some(([path, n]) => path.startsWith(file) && n < first.length),
-      'No visible typing for ' + file,
-    )
+    const edit = p.locator('.fileEdit').filter({ has: p.locator('strong', { hasText: file }) })
+    assert.equal(await edit.locator('.insert code').first().textContent({timeout:3000}), first)
   }
   console.log('PASS actual workspace edits')
   await p.close()

@@ -234,7 +234,7 @@ gl_FragColor=vec4(col,(.84+.15*edge+.06*sky)*(1.-smoothstep(3.7,5.9,p.z)));
       pre.renderOrder = 1
       mesh.parent.add(pre)
     }
-    return (t) => {
+    return (t, sip) => {
       const events = hits.filter((e) => e.side === side)
       const origin = new V(side === 1 ? 4.19 : 3.95, 1.01 + 0.06 * Math.sin(4 * t + side), 5.91)
       let shift = new V(),
@@ -253,6 +253,11 @@ gl_FragColor=vec4(col,(.84+.15*edge+.06*sky)*(1.-smoothstep(3.7,5.9,p.z)));
       }
       origin.add(shift.divideScalar(weight))
       origin.x = Math.max(origin.x, 3.43)
+      if (side === 1 && sip) {
+        origin.x += 3.6 * sip
+        origin.y += 1.4 * sip
+        origin.z -= 1.5 * sip
+      }
       root.position.copy(origin).sub(center)
       for (let f = 0; f < 5; f++) {
         const i = 1 + 5 * f,
@@ -397,7 +402,7 @@ gl_FragColor=vec4(col,(.84+.15*edge+.06*sky)*(1.-smoothstep(3.7,5.9,p.z)));
   ).scene
   const hands = [hand(model, -1), hand(model, 1)]
 
-  function draw(t, tx, ty, power, velocity = 0, beam = null, boost = 0) {
+  function draw(t, tx, ty, power, velocity = 0, beam = null, boost = 0, sip = 0) {
     const last = hits.filter((e) => e.t <= t).at(-1),
       next = hits.find((e) => e.t > t)
     const point = (e) => {
@@ -432,11 +437,15 @@ gl_FragColor=vec4(col,(.84+.15*edge+.06*sky)*(1.-smoothstep(3.7,5.9,p.z)));
       } else key.top.material.color.setHex(0xeff2f5)
       key.base.material.emissive.copy(key.top.material.emissive)
     }
-    hands.forEach((f) => f(t))
+    hands.forEach((f) => f(t, sip))
     r.render(scene, cam)
 
     c.drawImage(r.domElement, 0, 0, W, H)
-    if (!power) return
+    // In the live console only a confirmed execution can energize the arc.
+    if (boost > 0) {
+      ribbon(t, ...screen(keys.a.p), ...screen(keys.return.p), boost, boost, 1)
+    }
+    if (!power || beam === false) return
     const stageInk = c
     if (beam) c = beam
     try {

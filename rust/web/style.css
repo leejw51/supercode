@@ -2315,6 +2315,15 @@ body,
 .composer:has(#send:disabled) #taskControls {
   display: flex;
 }
+#liveReply {
+  max-height: 6em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--mint);
+}
 #taskStatus {
   flex: 1;
   color: var(--mint);
@@ -4507,7 +4516,17 @@ body:has(#desk:not([hidden]) :is(#console:not([hidden]), #ssh:not([hidden]) #vib
   42%{opacity:.93}
   100%{stroke-dashoffset:-38;opacity:0;transform:translateY(-7px)}
 }
-.keyBeam {position:fixed;pointer-events:none;z-index:8;mix-blend-mode:screen}
+.coffeeMug {transform-box:fill-box;transform-origin:65% 65%}
+.taskKeys[data-scene="coffee"] .coffeeMug {animation:coffeeSip 1.9s ease-in-out}
+.taskKeys[data-scene="error"] .coffeeMug {animation:retrySip 1.9s ease-in-out}
+@keyframes coffeeSip {
+  0%,100% {transform:translate(0,0)}
+  40%,60% {transform:translate(-38%,-17%) rotate(-22deg)}
+}
+@keyframes retrySip {
+  0%,100% {transform:translate(0,0)}
+  40%,60% {transform:translate(-38%,-17%) rotate(-28deg)}
+}
 
 .taskKeys {container-type:inline-size}
 .taskKeys .keyStatus {position:relative;z-index:2}

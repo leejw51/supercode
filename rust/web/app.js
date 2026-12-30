@@ -226,9 +226,79 @@ window.showAgentChoice = (host, question, submit) => {
   host.hidden = false
 }
 const pendingRuns = new Set()
+// Read only. Reconnects never resubmit the user's prompt.
+window.watchAI = (fields, render, onEnd) => {
+  const controller = new AbortController()
+  const { signal } = controller
+  let retry
+  const connect = async () => {
+    let delay = 400
+    try {
+      const response = await fetch('api', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'progress-stream', ...fields }),
+        signal,
+      })
+      if ([401, 403, 404].includes(response.status)) return
+      if (response.headers.get('content-type')?.startsWith('application/x-ndjson')) {
+        const transport = response.headers.get('x-supercode-protocol')
+        if (transport && !signal.aborted) $('protocol').textContent = transport
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let pending = ''
+        try {
+          while (!signal.aborted) {
+            const { done, value } = await reader.read()
+            if (done || signal.aborted) break
+            const lines = (pending + decoder.decode(value, { stream: true })).split('\n')
+            pending = lines.pop()
+            for (const line of lines) if (line) render(JSON.parse(line))
+          }
+        } finally {
+          await reader.cancel().catch(() => {})
+        }
+      } else if (response.status !== 204) return
+      if (!signal.aborted) onEnd?.()
+    } catch {
+      delay = 1500
+    }
+    if (!signal.aborted) retry = setTimeout(connect, delay)
+  }
+  connect()
+  return () => {
+    clearTimeout(retry)
+    controller.abort()
+  }
+}
+window.aiCaption = (item) => {
+  const ko = document.documentElement.lang === 'ko'
+  if (item?.phase === 'waiting') return ko ? 'AI 응답 대기 중' : 'Waiting for AI'
+  if (item?.phase === 'connected') return ko ? 'AI 스트림 연결됨' : 'AI stream connected'
+  if (item?.phase === 'retry') return ko ? 'AI 스트림 재연결 중' : 'Reconnecting to AI'
+  if (item?.phase === 'tool' && !item.chars) return ko ? '작업 준비 중' : 'Preparing action'
+  if (!item?.chars) return ''
+  if (item.phase === 'cli') return 'CLI · ' + item.chars + ' B'
+  const action = item.phase === 'tool'
+    ? ko ? '코드 작성 중' : 'Preparing action'
+    : ko ? '응답 중' : 'Responding'
+  return action + ' · ' + item.chars + (ko ? '자' : ' chars')
+}
+const liveReply = document.createElement('div')
+liveReply.id = 'liveReply'
+liveReply.hidden = true
+$('taskProgress').before(liveReply)
+let stopCodingFeed
+function clearCodingFeed() {
+  stopCodingFeed?.()
+  stopCodingFeed = null
+  liveReply.hidden = true
+  liveReply.textContent = ''
+}
 let progressTimer,
   progressVersion = 0
-function showProgress(session) {
+function showProgress(session, deferFeed = false) {
+  clearCodingFeed()
   const version = ++progressVersion
   clearTimeout(progressTimer)
   $('bashApproval').hidden = true
@@ -239,6 +309,28 @@ function showProgress(session) {
   const provider = activeProvider
   const current = () =>
     version === progressVersion && session === activeSession && $('send').disabled
+  let draftRevision = 0, liveCaption = '', lastSeq = 0, lastUpdate = 0
+  const renderCoding = (coding) => {
+    if (!coding || (coding.seq && coding.seq <= lastSeq)) return
+    if (coding.seq) lastSeq = coding.seq
+    lastUpdate = performance.now()
+    liveCaption = window.aiCaption(coding)
+    if (liveCaption) $('taskStatus').textContent = liveCaption
+    liveReply.hidden = !coding.text
+    liveReply.textContent = coding.text || ''
+    liveReply.scrollTop = liveReply.scrollHeight
+  }
+  const subscribe = (onEnd) => {
+    if (!current()) return
+    stopCodingFeed = window.watchAI({ session, provider }, ({ coding, draft }) => {
+      if (!current()) return
+      if (draft !== undefined) draftRevision++
+      if (draft) window.showCode($('log'), draft)
+      else if (draft === null) window.stopCode()
+      renderCoding(coding)
+    }, onEnd)
+  }
+  if (!deferFeed) subscribe()
   let lastMeter = 0,
     waitingStep,
     waitingSince
@@ -250,6 +342,7 @@ function showProgress(session) {
     }
     let delay = 550
     try {
+      const revision = draftRevision
       const status = await api('progress', { session, provider })
       if (current()) {
         const controls = $('workerControls')
@@ -306,6 +399,7 @@ function showProgress(session) {
         }
       }
       if (current()) {
+        renderCoding(status.coding)
         const label = status.label || ''
         const ko = document.documentElement.lang === 'ko'
         const step = /^💻 Waiting for Glimmer · step (\d+)$/.exec(label)?.[1]
@@ -330,13 +424,23 @@ function showProgress(session) {
         } else if (label === '✅ Checking the result against your request') {
           statusText = ko ? '결과 확인 중…' : 'Checking results…'
         }
-        $('taskStatus').textContent = statusText
-        window.taskKeys($('log'), true, status.timeline?.steps?.at(-1),
-          !status.approval && !status.question && (step !== undefined || label.includes('Planning the next step') || label === 'Waiting' || !label))
+        const planning = !status.approval && !status.question && (
+          step || label.includes('Planning the next step') || label === 'Reconnecting to provider' ||
+          label === 'Waiting' || label.startsWith('Preparing Bash') || !label
+        )
+        const live = planning && liveCaption
+        $('taskStatus').textContent = live || statusText
+        const idle = Math.floor((performance.now() - lastUpdate) / 1000)
+        const dockStatus = live && idle >= 2
+          ? (ko ? `마지막 수신 후 ${idle}초` : `Last update ${idle}s ago`)
+          : live || planning
+        window.taskKeys($('log'), true, status.timeline?.steps?.at(-1), dockStatus)
         window.showSteps($('log'), status.timeline)
         const preview = status.source || (!status.timeline?.patches?.length && status.timeline?.preview)
-        if (preview) window.showCode($('log'), preview)
-        else if (status.timeline?.patches?.length) window.stopCode()
+        if (revision === draftRevision) {
+          if (preview) window.showCode($('log'), preview)
+          else if (status.timeline?.patches?.length) window.stopCode()
+        }
         delay = label.startsWith('Preparing Bash') ? 160 : 550
       }
     } catch {
@@ -345,6 +449,7 @@ function showProgress(session) {
     if (current()) progressTimer = setTimeout(update, delay)
   }
   progressTimer = setTimeout(update, 150)
+  return subscribe
 }
 async function cancelTask() {
   if (!$('send').disabled || !activeSession) return
@@ -425,6 +530,7 @@ async function api(action, fields = {}) {
   return response.json()
 }
 async function locked() {
+  clearCodingFeed()
   window.taskKeys($('log'), false)
   window.stopCode()
   clearTimeout(poll)
@@ -964,7 +1070,8 @@ $('send').onclick = async () => {
   $('send').disabled = true
   $('send').textContent = 'Working…'
   $('taskStatus').textContent = 'Starting…'
-  showProgress(session)
+  const background = !/^\s*[!/]/.test(input) || /^\s*\/parallel(?:\s|$)/.test(input)
+  const subscribe = showProgress(session, background)
   let result, restored
   try {
     result = await api('run', {
@@ -975,8 +1082,19 @@ $('send').onclick = async () => {
       input,
       images: sent.map((s) => s.split(',')[1]),
     })
+    // The run receipt guarantees the backend has registered the feed.
+    let wake
+    if (result.pending && background) subscribe?.(() => wake?.())
     while (result.pending) {
-      await new Promise((resolve) => setTimeout(resolve, 900))
+      // Read the final result on stream close. Poll only as a fallback.
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 900)
+        wake = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      wake = null
       if (session !== activeSession || provider !== activeProvider) return
       result = await api('run-result', { session, provider, requestId })
     }
@@ -1039,6 +1157,7 @@ $('send').onclick = async () => {
   } finally {
     pendingRuns.delete(session)
     if (activeSession === session && activeProvider === provider && !restored?.busy) {
+      clearCodingFeed()
       updateMeter()
       window.stopCode()
       $('bashApproval').hidden = true

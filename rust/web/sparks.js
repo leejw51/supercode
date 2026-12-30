@@ -294,55 +294,6 @@ const ink = stage.getContext('2d')
 ink.scale(0.6, 0.6)
 
 // Limit GPU work to one visible editor, including during rapid file changes.
-// A transparent layer connects the physical key to the live DOM caret,
-// including when the editor and keyboard are in different scroll containers.
-function beamLayer() {
-  const canvas = document.createElement('canvas')
-  canvas.className = 'keyBeam'
-  canvas.setAttribute('aria-hidden', 'true')
-  const ctx = canvas.getContext('2d')
-  return {
-    remove() {
-      canvas.remove()
-    },
-    place(rect, scale, target) {
-      const log = target?.closest('#log')
-      if (!log || !target.isConnected) return null
-      const box = log.getBoundingClientRect()
-      const cursor = target.getBoundingClientRect()
-      if (
-        cursor.bottom < box.top ||
-        cursor.top > box.bottom ||
-        cursor.left < box.left ||
-        cursor.left > box.right
-      )
-        return null
-      const left = Math.floor(Math.min(box.left, rect.left))
-      const top = Math.floor(Math.min(box.top, rect.top))
-      const width = Math.ceil(Math.max(box.right, rect.right) - left)
-      const height = Math.ceil(rect.bottom - top)
-      const ratio = Math.min(1.5, devicePixelRatio)
-      if (
-        canvas.width !== Math.ceil(width * ratio) ||
-        canvas.height !== Math.ceil(height * ratio)
-      ) {
-        canvas.width = Math.ceil(width * ratio)
-        canvas.height = Math.ceil(height * ratio)
-        canvas.style.width = width + 'px'
-        canvas.style.height = height + 'px'
-      }
-      canvas.style.left = left + 'px'
-      canvas.style.top = top + 'px'
-      if (!canvas.isConnected) document.body.append(canvas)
-      ctx.resetTransform()
-      ctx.clearRect(0, 0, canvas.width, canvas.height)
-      ctx.scale(ratio, ratio)
-      ctx.translate(rect.left - left, rect.top - top)
-      ctx.scale(1 / scale, 1 / scale)
-      return { ctx, cursor }
-    },
-  }
-}
 window.keyStroke = async (body, caret, chunk, target) => {
   const port = body.parentElement
   if (!port || !body.isConnected || !port.clientWidth || document.hidden) return
@@ -367,7 +318,6 @@ window.keyStroke = async (body, caret, chunk, target) => {
     }
     if (pinned) log.scrollTop = log.scrollHeight
     engine.hits.length = 0
-    const beam = persistent ? beamLayer() : null
     owner = {
       caret,
       last: 0,
@@ -375,7 +325,6 @@ window.keyStroke = async (body, caret, chunk, target) => {
       speed: 0,
       stop() {
         cancelAnimationFrame(keyFrame)
-        beam?.remove()
         stage.remove()
         pad.remove()
         owner = null
@@ -396,35 +345,22 @@ window.keyStroke = async (body, caret, chunk, target) => {
           matchMedia('(prefers-reduced-motion: reduce)').matches
         )
           return owner.stop()
-        const chargeAge = (now - Number(port.dataset.boost || -5000)) / 1000
-        const boost =
-          chargeAge >= 0 && chargeAge < 1.7
-            ? (port.dataset.scene === 'error' ? -1 : 1) *
-              (chargeAge < 0.85 ? chargeAge / 0.85 : (1.7 - chargeAge) / 0.85)
-            : 0
-        if (!boost && persistent && dt > 420 && now - owner.painted < 65) {
+        const chargeAge = (now - Number(port.dataset.boost)) / 1000
+        const boost = port.dataset.scene === 'power' && chargeAge >= 0 && chargeAge < 1.7
+          ? Math.sin(Math.PI * chargeAge / 1.7) : 0
+        const sipAge = (now - Number(port.dataset.sip)) / 1900
+        const sip = sipAge > 0 && sipAge < 1 ? Math.sin(Math.PI * sipAge) ** 2 : 0
+        if (!boost && !sip && persistent && dt > 420 && now - owner.painted < 65) {
           keyFrame = requestAnimationFrame(tick)
           return
         }
         owner.painted = now
-        const rect = stage.getBoundingClientRect()
-        const scale = 1920 / rect.width
-        const layer = dt < 380 && beam?.place(rect, scale, owner.target)
-        if (!layer) beam?.remove()
-        const cursor = layer?.cursor || caret.getBoundingClientRect()
         const t = now / 1000
         ink.clearRect(0, 0, 1920, 1200)
         const fade = persistent ? 1 : Math.max(0, Math.min(1, (1050 - dt) / 320))
         stage.style.opacity = fade
-        engine.draw(
-          t,
-          (cursor.left - rect.left) * scale,
-          (cursor.top + cursor.height / 2 - rect.top) * scale,
-          fade * Math.max(0, Math.min(1, (380 - dt) / 160)),
-          owner.speed,
-          layer?.ctx,
-          boost,
-        )
+        engine.draw(t, 0, 0, fade * Math.max(0, Math.min(1, (380 - dt) / 160)),
+          owner.speed, false, boost, sip)
         keyFrame = requestAnimationFrame(tick)
       } catch {
         owner?.stop()
@@ -434,7 +370,6 @@ window.keyStroke = async (body, caret, chunk, target) => {
   }
   // Mounting the keyboard is not a keystroke.
   if (!chunk) return
-  owner.target = target
   const now = performance.now()
   owner.speed =
     0.6 * owner.speed + 0.4 * Math.min(1, (chunk.length / Math.max(1, now - owner.last)) * 1.8)

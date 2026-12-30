@@ -195,21 +195,39 @@ async fn run(
         drop(stdin);
         Ok::<_, anyhow::Error>(())
     };
-    async fn read(pipe: impl tokio::io::AsyncRead + Unpin) -> Result<Vec<u8>> {
+    async fn read(mut pipe: impl tokio::io::AsyncRead + Unpin, progress: bool) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         let limit = 4 * 1024 * 1024;
-        pipe.take(limit + 1).read_to_end(&mut out).await?;
-        ensure!(out.len() <= limit as usize, "CLI response too large");
+        let mut chunk = [0; 8192];
+        loop {
+            let n = pipe.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            ensure!(out.len() + n <= limit, "CLI response too large");
+            out.extend_from_slice(&chunk[..n]);
+            if progress {
+                // CLI JSON may contain tool arguments. Expose only the received byte count.
+                crate::live::publish("cli", out.len(), "");
+            }
+        }
         Ok(out)
     }
     let diagnostics = async {
         match stderr {
-            Some(err) => read(err).await,
+            Some(err) => read(err, false).await,
             None => Ok(Vec::new()),
         }
     };
     let wait = async {
-        let (_, mut out, err) = tokio::try_join!(send, read(stdout), diagnostics)?;
+        let (_, mut out, err) = tokio::try_join!(
+            send,
+            read(
+                stdout,
+                !status && std::env::var("SUPERCODE_STREAM").as_deref() != Ok("0")
+            ),
+            diagnostics
+        )?;
         if !err.is_empty() {
             out.push(b'\n');
             out.extend(err);

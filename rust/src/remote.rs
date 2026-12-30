@@ -221,6 +221,7 @@ pub async fn serve(
         .context("missing home")?
         .join(".supercode/tailscale.jsonl");
     let tailnet = crate::network::tailscale_origin(&config)?;
+    let direct_web = tailnet.is_none();
     let addr = if tailnet.is_some() {
         "127.0.0.1:8743".parse()?
     } else {
@@ -292,6 +293,12 @@ pub async fn serve(
         auth,
         None,
     )?;
+    let app = if direct_web {
+        crate::web_h3::serve(app, addr, web.clone())?
+    } else {
+        // Tailscale terminates TLS and advertises its own public transport.
+        app
+    };
     eprintln!(
         "SUPERCODE • https://{addr} • {} • TCP web / UDP HTTP/3",
         current_folder(&agent).await?

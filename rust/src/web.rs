@@ -294,7 +294,7 @@ pub fn router(
 async fn api(State(app): State<App>, headers: HeaderMap, Json(v): Json<Value>) -> Response {
     if matches!(
         v["action"].as_str(),
-        Some("logs" | "progress" | "run-result")
+        Some("logs" | "progress" | "progress-stream" | "run-result")
     ) {
         return handle(app, headers, v).await;
     }
@@ -346,6 +346,30 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             _ if !auth.valid(token) => return StatusCode::UNAUTHORIZED.into_response(),
             _ => {}
         }
+    }
+    if action == "progress-stream" {
+        let run = if let Some(group) = v["batch"].as_str() {
+            app.auth
+                .lock()
+                .unwrap()
+                .workspace()
+                .ok()
+                .flatten()
+                .and_then(|owner| crate::vibe::live(owner, group))
+        } else {
+            let mut hub = app.agent.lock().await;
+            let Some(id) = v["session"].as_i64() else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            if !hub.attached() || v["provider"] != hub.provider.name() || hub.get(id).is_err() {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            hub.runs.get(&id).and_then(|r| r.upgrade())
+        };
+        return match run {
+            Some(run) => crate::live::response(&run, app.auth.clone(), token.to_owned()),
+            None => StatusCode::NO_CONTENT.into_response(),
+        };
     }
     if matches!(
         action,
@@ -630,7 +654,9 @@ async fn handle(app: App, headers: HeaderMap, v: Value) -> Response {
             {
                 run.cancel();
             }
-            return Ok(json!({"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"workers":run.as_ref().map(|r|r.workers()),"question":run.as_ref().and_then(|r|r.questions.as_ref()?.current()),"approval":run.as_ref().and_then(|r|r.approval()),"source":run.as_ref().and_then(|r|r.source.lock().unwrap().clone()),"timeline":run.as_ref().map(|r|r.timeline.lock().unwrap().snapshot())}));
+            // An intermediary may buffer the live response. Supply a catch-up snapshot on status reads.
+            let coding = run.as_ref().and_then(|r| r.live.borrow().get("coding").cloned());
+            return Ok(json!({"coding":coding.as_deref(),"busy":run.is_some(),"label":run.as_ref().map(|r|r.label()),"workers":run.as_ref().map(|r|r.workers()),"question":run.as_ref().and_then(|r|r.questions.as_ref()?.current()),"approval":run.as_ref().and_then(|r|r.approval()),"source":run.as_ref().and_then(|r|r.source.lock().unwrap().clone()),"timeline":run.as_ref().map(|r|r.timeline.lock().unwrap().snapshot())}));
         }
         let mut state = hub.snapshot()?;
         if action == "state" {

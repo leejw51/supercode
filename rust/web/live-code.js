@@ -20,14 +20,9 @@ async function renderKeys(body, caret, chunk = null, reading = false) {
   if (dock && body.closest('#log')) {
     if (document.querySelector('.typingPreview[open]')) return
     if (chunk) {
-      if (dock.actionTimer) {
-        if (reading) return
-        clearTimeout(dock.actionTimer)
-        dock.actionTimer = null
-      }
       dock.lastCode = performance.now()
       dock.codeTarget = caret
-      if (!showCoffee(false)) {
+      if (!showCoffee()) {
         const file = body.closest('.fileEdit,.liveCode')?.querySelector('strong')?.textContent
         dock.caption.textContent =
           (reading
@@ -129,8 +124,6 @@ function create(log) {
     shown: '',
     target: '',
     line: 0,
-    last: 0,
-    credit: 0,
   }
   try {
     if (!reduce.matches) state.fx = caretTrail(body, caret, reduce)
@@ -140,8 +133,7 @@ function create(log) {
   return state
 }
 
-// Use the same keystroke rhythm for live drafts, diffs and replay. Charge
-// elapsed milliseconds, not a percentage of the file per frame.
+// Only the explicitly opened typing demo simulates keystrokes.
 function typingEnd(clock, text, start, now) {
   if (reduce.matches) return text.length
   clock.credit += Math.max(0, Math.min(60, now - clock.last))
@@ -175,19 +167,18 @@ export function showCode(log, source) {
     s.file.textContent = source.file
     s.fx?.reset()
     s.body.replaceChildren()
-    s.credit = 0
     s.first = source.line
     s.shown = ''
   }
   s.target = source.code
   if (bottom) log.scrollTop = log.scrollHeight
   if (s.frame) return
-  function step(now) {
+  function step() {
     s.frame = 0
     if (live !== s || !s.panel.isConnected || s.paused) return
     const follow = s.body.scrollHeight - s.body.scrollTop - s.body.clientHeight < 36
     const pinned = log.scrollHeight - log.scrollTop - log.clientHeight < 60
-    const end = typingEnd(s, s.target, s.shown.length, now)
+    const end = s.target.length
     if (end > s.shown.length) {
       const chunk = s.target.slice(s.shown.length, end)
       const lines = chunk.split('\n')
@@ -218,7 +209,6 @@ export function showCode(log, source) {
       s.fx?.pulse()
       renderKeys(s.body, s.caret, chunk, s.latest.read)
     }
-    if (s.shown !== s.target) s.frame = requestAnimationFrame(step)
   }
   s.frame = requestAnimationFrame(step)
 }
@@ -257,7 +247,6 @@ export function showSteps(log, timeline, complete = false, retained = null) {
       body.append(row)
     }
     log.append(preview)
-    if (!source.read) typeEdit(preview, body)
   }
   if (!steps.length && !timeline?.patches?.length) return
   if (dock && log.id === 'log') {
@@ -269,7 +258,11 @@ export function showSteps(log, timeline, complete = false, retained = null) {
         dock.receipts.push(change)
       }
       const result =
-        step.state === 'failed' ? 'error' : step.state === 'done' && step.build ? 'power' : null
+        step.state === 'failed'
+          ? 'error'
+          : step.state === 'done' && (step.build || step.kind === 'run' || step.kind === 'test')
+            ? 'power'
+            : null
       if (!result || dock.seen.has(step.id)) continue
       dock.seen.add(step.id)
       coffeeResult(result)
@@ -317,7 +310,6 @@ export function showSteps(log, timeline, complete = false, retained = null) {
       )
       row.dataset.kind = step.kind
       list.append(row)
-      typeLabel(row.querySelector('strong'))
     }
     row.dataset.state = state
     row.lastElementChild.textContent = {
@@ -475,7 +467,7 @@ function typeEdit(details, body, done = () => {}) {
   frame = requestAnimationFrame(step)
 }
 
-function showChanges(feed, patches, korean) {
+function showChanges(feed, patches, korean, replay = false) {
   const previous = feed.querySelector('.edits')
   const key = JSON.stringify(patches)
   if (previous?.patchKey === key) return
@@ -539,10 +531,10 @@ function showChanges(feed, patches, korean) {
     viewport.append(body)
     details.append(title, viewport)
     edits.append(details)
-    if (plus && !reduce.matches && !document.hidden) details.classList.add('queuedEdit')
+    if (replay && plus && !reduce.matches && !document.hidden) details.classList.add('queuedEdit')
     else details.open = true
   }
-  playNextEdit(edits)
+  if (replay) playNextEdit(edits)
 }
 
 function playNextEdit(edits) {
@@ -590,16 +582,6 @@ async function revealIcon(icon, img, remove) {
   }
 }
 
-// Reveal labels in character steps without changing link text or layout.
-function typeLabel(el) {
-  if (!el || reduce.matches || document.hidden) return
-  const count = Math.max(1, Array.from(el.textContent).length)
-  el.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }], {
-    duration: Math.min(900, Math.max(300, 38 * count)),
-    easing: 'steps(' + count + ', end)',
-  })
-}
-
 function fileEvents(feed, steps, korean, complete) {
   const changes = steps.flatMap((step) =>
     (step.changes || []).map((change) => ({ ...change, id: step.id })),
@@ -634,8 +616,6 @@ function fileEvents(feed, steps, korean, complete) {
     text.append(node('span', '', label), node('code', '', change.path))
     tile.append(icon, text)
     strip.append(tile)
-    typeLabel(text.querySelector('span'))
-    typeLabel(text.querySelector('code'))
     if (!complete && !reduce.matches) {
       animate(tile, { opacity: [0, 1], y: [7, 0] }, { duration: 0.36 })
       animate(
@@ -733,6 +713,7 @@ fn main() {
                 sample.replaceAll('\n', '\n+'),
             ],
         ko,
+        true,
       )
     }
     dialog.showModal()
@@ -753,6 +734,7 @@ function coffeeArt() {
     </defs>
     <ellipse cx="61" cy="106" rx="50" ry="13" fill="#163944" stroke="#66dada"/>
     <ellipse cx="61" cy="104" rx="43" ry="9" fill="#081d2a" stroke="#3b8a95"/>
+    <g class="coffeeMug">
     <path d="M91 60C129 48 116 92 89 88" stroke="url(#porcelain)" stroke-width="8"/>
     <path d="M23 54Q24 106 61 106T99 54" fill="url(#porcelain)"/>
     <ellipse cx="61" cy="54" rx="38" ry="12" fill="#e3fff8"/>
@@ -762,94 +744,62 @@ function coffeeArt() {
     <path d="M53 79l-7 5 7 5m16-10 7 5-7 5m-5-13-6 16" stroke="#155269" stroke-width="3" stroke-linejoin="round"/>
     <g class="coffeeSteam" stroke-linecap="round" stroke-width="3.3">
       <path d="M44 41C27 26 56 28 44 12"/><path d="M60 43C80 26 44 28 64 7"/><path d="M78 39C67 30 91 25 79 16"/>
-    </g>
+    </g></g>
   </svg>`
   return cup
 }
+// Visual feedback is independent of the text stream and never queues work.
 export function coffeeResult(kind = 'error') {
   if (!dock || document.hidden || reduce.matches) return
   if (kind === 'error' && dock.panel.dataset.scene === 'error' && dock.until > performance.now())
     return
-  clearTimeout(dock.actionTimer)
-  dock.actionTimer = null
-  dock.until = performance.now() + 2100
-  dock.panel.dataset.boost = String(performance.now())
-  dock.panel.dataset.scene = kind
+  const now = performance.now()
   const ko = document.documentElement.lang === 'ko'
-  dock.caption.textContent =
-    kind === 'power'
-      ? ko
-        ? '빌드 성공 · 카페인 충전!'
-        : 'Build passed · Caffeine Power!'
-      : ko
-        ? '오류 발생 · 커피가 필요해요'
-        : 'Error · Need coffee'
-  animate(dock.caption, { opacity: [0.3, 1] }, { duration: 0.32 })
+  dock.until = now + 2100
+  dock.nextSip = now + 12000
+  dock.panel.dataset.scene = kind
+  delete dock.panel.dataset.boost
+  delete dock.panel.dataset.sip
+  if (kind === 'power') {
+    dock.panel.dataset.boost = String(now)
+    dock.caption.textContent = ko ? '실행 성공' : 'Execution passed'
+  } else {
+    dock.panel.dataset.sip = String(now)
+    dock.caption.textContent = kind === 'error'
+      ? ko ? '실행 실패 · 커피 한 모금' : 'Execution failed · Coffee break'
+      : ko ? '잠깐 커피 한 모금' : 'Coffee break'
+  }
 }
 
-function showCoffee(waiting) {
+function showCoffee() {
   if (dock.until > performance.now()) return true
-  const scene = waiting ? 'coffee' : 'work'
-  if (dock.panel.dataset.scene !== scene) {
-    dock.panel.dataset.scene = scene
-    if (waiting)
-      dock.caption.textContent =
-        document.documentElement.lang === 'ko'
-          ? '커피 타임 · AI 응답 대기 중'
-          : 'Coffee time · Waiting for AI'
+  if (dock.panel.dataset.scene !== 'work') {
+    dock.panel.dataset.scene = 'work'
+    delete dock.panel.dataset.boost
+    delete dock.panel.dataset.sip
+    dock.caption.textContent = dock.status || (document.documentElement.lang === 'ko' ? '작업 중' : 'Working')
   }
-  return waiting
+  return false
 }
 
 function playReceipts(state) {
-  if (state !== dock || state.receiptTimer || !state.receipts.length) return
-  const { action, path } = state.receipts.shift()
-  const chars = Array.from(action + ' ' + path)
-  let n = 0
-  function next() {
-    if (state !== dock) return
-    const end = Math.min(chars.length, n + Math.ceil(chars.length / 24))
-    const part = n === end ? '\n' : chars.slice(n, end).join('')
-    state.receipt.textContent = chars.slice(0, end).join('') + (n === end ? ' ↵' : '▍')
-    if (!state.actionTimer && performance.now() - (state.lastCode ?? -Infinity) > 160)
-      renderKeys(state.label, state.anchor, part)
-    state.receiptTimer =
-      n === end
-        ? setTimeout(() => {
-            state.receiptTimer = null
-            state.receipt.textContent = ''
-            playReceipts(state)
-          }, 350)
-        : setTimeout(next, 37)
-    n = end
-  }
-  next()
+  if (!state.receipts.length) return
+  const { action, path } = state.receipts.at(-1)
+  state.receipts.length = 0
+  state.receipt.textContent = action + ' ' + path
+  clearTimeout(state.receiptTimer)
+  state.receiptTimer = setTimeout(() => {
+    state.receipt.textContent = ''
+    state.receiptTimer = null
+  }, 1200)
 }
 
-// A visual action receipt. No synthetic command is sent to a shell.
 function typeAction(state, step) {
   const name = (actions[step.kind] || actions.search)[0].toLowerCase()
   const path = step.files?.[0]
   state.codeTarget = null
-  const title = name
-  let i = 0
-  clearTimeout(state.actionTimer)
-  const next = () => {
-    if (state !== dock) return
-    const done = i === title.length
-    const end = Math.min(title.length, i + 1)
-    const part = done ? '\n' : title.slice(i, end)
-    state.caption.textContent =
-      title.slice(0, end) + (done ? ' ↵' + (path ? '  ·  ' + path : '') : '▍')
-    renderKeys(state.label, state.anchor, part)
-    i = end
-    state.actionTimer = done
-      ? setTimeout(() => {
-          state.actionTimer = null
-        }, 300)
-      : setTimeout(next, 65)
-  }
-  next()
+  state.caption.textContent = name + ' ↵' + (path ? '  ·  ' + path : '')
+  renderKeys(state.label, state.anchor, name + '\n')
 }
 export function taskKeys(log, busy, step, waiting = !step, preserve = false) {
   if (dock?.closeTimer && busy) {
@@ -869,7 +819,6 @@ export function taskKeys(log, busy, step, waiting = !step, preserve = false) {
     !document.hidden &&
     (dock.until > performance.now() ||
       dock.receiptTimer ||
-      dock.actionTimer ||
       log.querySelector('.typingPatch,.queuedEdit'))
   ) {
     clearTimeout(dock.closeTimer)
@@ -880,8 +829,6 @@ export function taskKeys(log, busy, step, waiting = !step, preserve = false) {
     if (dock) {
       clearInterval(dock.timer)
       clearTimeout(dock.receiptTimer)
-      clearTimeout(dock.actionTimer)
-      dock.actionTimer = null
       clearTimeout(dock.closeTimer)
       const { panel, anchor } = dock
       dock = null
@@ -910,21 +857,16 @@ export function taskKeys(log, busy, step, waiting = !step, preserve = false) {
     log.after(panel)
     if (pinned) log.scrollTop = log.scrollHeight
     animate(panel, { opacity: [0, 1] }, { duration: 0.28, ease: [0.15, 0.87, 0.18, 1] })
-    dock = { panel, label, anchor, caption, receipt, receipts: [], seen: new Set() }
+    dock = { panel, label, anchor, caption, receipt, receipts: [], seen: new Set(), nextSip: performance.now() + 6500 }
     dock.timer = setInterval(() => {
       if (!panel.isConnected || reduce.matches) return taskKeys(log, false)
       if (document.hidden || !panel.offsetWidth || document.querySelector('.typingPreview[open]'))
         return
-      if (
-        !dock.actionTimer &&
-        !dock.closeTimer &&
-        performance.now() - (dock.lastCode ?? -Infinity) >= 350
-      )
-        showCoffee(dock.waiting)
+      if (!dock.closeTimer && performance.now() >= dock.nextSip) coffeeResult('coffee')
+      showCoffee()
       if (
         dock.codeTarget &&
         (!dock.codeTarget.isConnected || performance.now() - dock.lastCode > 500) &&
-        !dock.actionTimer &&
         dock.panel.dataset.scene === 'work'
       ) {
         dock.codeTarget = null
@@ -936,7 +878,6 @@ export function taskKeys(log, busy, step, waiting = !step, preserve = false) {
     }, 500)
     renderKeys(label, anchor)
   }
-  dock.waiting = waiting
   dock.status = actions[step?.kind]?.[document.documentElement.lang === 'ko' ? 1 : 0]
   if (dock.until > performance.now()) return
   if (log.querySelector('.typingPatch')) {
@@ -945,16 +886,20 @@ export function taskKeys(log, busy, step, waiting = !step, preserve = false) {
   }
   if (step?.id && step.id !== dock.lastStep) {
     dock.lastStep = step.id
-    showCoffee(false)
+    showCoffee()
     typeAction(dock, step)
     return
   }
-  if (dock.actionTimer || performance.now() - (dock.lastCode ?? -Infinity) < 350) return
-  if (showCoffee(waiting)) return
+  if (performance.now() - (dock.lastCode ?? -Infinity) < 350) return
+  if (showCoffee()) return
   const ko = document.documentElement.lang === 'ko'
   const action = actions[step?.kind]?.[ko ? 1 : 0]
   const name = step?.files?.[0]
-  dock.caption.textContent = action
+  dock.caption.textContent = typeof waiting === 'string'
+    ? waiting
+    : waiting
+    ? ko ? 'AI 응답 대기 중' : 'Waiting for AI'
+    : action
     ? [action, name].filter(Boolean).join(' · ')
     : ko
       ? '작업 중'

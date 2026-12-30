@@ -215,6 +215,12 @@ fn routing_history(db: &Connection, batch: &str, id: &str, limit: usize) -> Resu
     Ok(history)
 }
 
+pub fn live(owner: Workspace, group: &str) -> Option<crate::activity::Run> {
+    let runs = RUNS.lock().ok()?;
+    let batch = runs.get(&owner.dir.join("vibeshell/queue.sqlite"))?;
+    (batch.group == group).then(|| batch.approvals.clone())
+}
+
 #[cfg(test)]
 pub fn handle(owner: Workspace, v: &Value) -> Result<Value> {
     handle_with_provider(owner, v, None)
@@ -456,7 +462,7 @@ pub fn handle_with_provider(
         let state = tokio::select! {
             biased;
             _=batch.stop.cancelled()=>"interrupted",
-            result=dispatch_selected(&batch,targets,goal,direct,provider)=>if result.is_err(){"planning failed"}else{"interrupted"}
+            result=crate::live::NODE.scope((batch.approvals.live.clone(),"master".into()),dispatch_selected(&batch,targets,goal,direct,provider))=>if result.is_err(){"planning failed"}else{"interrupted"}
         };
         let _ = batch.finish(state);
         if let Ok(db) = open(&file)
@@ -467,6 +473,7 @@ pub fn handle_with_provider(
                 [done["summary"].as_str().unwrap_or_default()],
             );
         }
+        batch.approvals.live.send_modify(|map| map.clear());
         LAST.lock().unwrap().insert(file.clone(), batch.clone());
         RUNS.lock().unwrap().remove(&file);
         tokio::time::sleep(Duration::from_secs(90)).await;
@@ -664,7 +671,7 @@ async fn infer(api: &crate::Api, instruction: &str, data: Value) -> Result<Value
     let client = &api.client;
     let origin = api.url.trim_end_matches("/v1/responses");
     let request = json!({
-        "model":api.model,"format":schema,"stream":false,"think":false,
+        "model":api.model,"format":schema,"stream":std::env::var("SUPERCODE_STREAM").as_deref()!=Ok("0"),"think":false,
         "options":{"temperature":0,"num_ctx":16384,"num_predict":2048},
         "messages":[{"role":"system","content":format!("{}\n{instruction}",crate::privacy::RULE)},{"role":"user","content":data.to_string()}]
     });
@@ -672,14 +679,13 @@ async fn infer(api: &crate::Api, instruction: &str, data: Value) -> Result<Value
     let _gate = budget::gate().await?;
     let _slot = crate::ollama::schedule(crate::ollama::glimmer(api.provider, &api.model)).await?;
     crate::journal::reserve(Some("local:ollama"))?;
-    let reply: Value = client
+    let response = client
         .post(format!("{origin}/api/chat"))
         .json(&request)
         .send()
         .await?
-        .error_for_status()?
-        .json()
-        .await?;
+        .error_for_status()?;
+    let reply = crate::stream::read(response, false, true).await?;
     crate::usage::report(
         &json!({"usage":{"input_tokens":reply["prompt_eval_count"],"output_tokens":reply["eval_count"]}}),
         Some("local:ollama"),
@@ -1333,12 +1339,15 @@ async fn worker(
     let mut session = node_session(&dir, &t.id)?;
     session.batch = Some(b.group.clone());
     b.mark(&t.id, "thinking", 0)?;
-    let answer = api
-        .turn_in(
-            &mut session,
-            assignment,
-            &vec![],
-            crate::executor::Workspace::Ssh(&mut shell),
+    let answer = crate::live::NODE
+        .scope(
+            (b.approvals.live.clone(), t.id.clone()),
+            api.turn_in(
+                &mut session,
+                assignment,
+                &vec![],
+                crate::executor::Workspace::Ssh(&mut shell),
+            ),
         )
         .await?;
     ensure!(shell.completed, "Task blocked: {answer}");

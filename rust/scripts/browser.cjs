@@ -814,9 +814,25 @@ const assert = require('node:assert')
         decision = { prompt_eval_count: 8, eval_count: 2, message: { content: JSON.stringify(plan) } }
       }
       parallel = Math.max(++inFlight, parallel)
+      assert.equal(body.stream, true)
+      const output = decision.output?.[0]
+      if (output) {
+        res.setHeader('content-type', 'text/event-stream')
+        const event = output.type === 'function_call'
+          ? { type: 'response.function_call_arguments.delta', output_index: 0, delta: output.arguments }
+          : { type: 'response.output_text.delta', delta: output.content[0].text }
+        res.write('data: ' + JSON.stringify(event) + '\n\n')
+      } else {
+        res.setHeader('content-type', 'application/x-ndjson')
+        res.write(JSON.stringify({ message: decision.message, done: false }) + '\n')
+      }
       await new Promise((resolve) => setTimeout(resolve, 450))
       inFlight--
-      res.end(JSON.stringify(decision))
+      if (output) {
+        res.end('data: ' + JSON.stringify({ type: 'response.completed', response: decision }) + '\n\n')
+      } else {
+        res.end(JSON.stringify({ ...decision, message: { content: '' }, done: true }) + '\n')
+      }
     })
     await new Promise((resolve) => planner.listen(18850, '127.0.0.1', resolve))
     try {
@@ -856,6 +872,16 @@ const assert = require('node:assert')
       assert(await p.evaluate(() => document.activeElement.id === 'vibeGoal'))
       console.log('PASS Master inline typing and independent title zoom')
       assert(Math.abs(master.width - master.height) < 1)
+      await p.evaluate(() => {
+        window.sawWorkerFeed = false
+        const observer = new MutationObserver(() => {
+          if ([...document.querySelectorAll('.vsActivity')].some(el => /[0-9]+( chars|자)/.test(el.textContent))) {
+            window.sawWorkerFeed = true
+            observer.disconnect()
+          }
+        })
+        observer.observe(document.getElementById('vibe'), { childList: true, subtree: true })
+      })
       await p.fill('#vibeGoal', '두 노드를 골라 프로젝트를 검사하고 오류가 있으면 고쳐줘')
       await p.press('#vibeGoal', 'Enter')
       await p.waitForSelector('.vsMaster[data-progress="ai"] .vsProgress:visible')
@@ -873,6 +899,7 @@ const assert = require('node:assert')
       assert.equal(phases.filter((s) => s === 'verify').length, 3)
       assert.equal(phases.filter((s) => s === 'review').length, 2)
       assert.equal(parallel, 2)
+      assert(await p.evaluate(() => window.sawWorkerFeed), 'no streamed worker progress')
       const shortcuts = p.locator('#workerStrip button')
       assert.equal(await shortcuts.count(), 2)
       assert.deepEqual(await shortcuts.allTextContents(), ['01', '02'])
@@ -1104,7 +1131,8 @@ const assert = require('node:assert')
         await p.waitForTimeout(640)
         await p.locator('#vibe').screenshot({ path: 'target/vibe-shell-preview/rain.png' })
       }
-      await p.waitForSelector('.vsGlow', { timeout: 5000 })
+      await p.waitForSelector('.vsReplay', { timeout: 5000 })
+      assert.equal(await p.locator('.vsGlow').count(), 0)
       const masterFont = await p
         .locator('#vibeGoal')
         .evaluate((el) => getComputedStyle(el).fontSize)

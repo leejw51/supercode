@@ -18,6 +18,7 @@ mod hooks;
 mod images;
 mod journal;
 mod library;
+mod live;
 mod mcp;
 mod network;
 mod ollama;
@@ -58,6 +59,7 @@ mod terminal;
 mod vibe;
 mod web;
 mod web_check;
+mod web_h3;
 mod workspace;
 mod event_capnp {
     include!(concat!(env!("OUT_DIR"), "/event_capnp.rs"));
@@ -134,7 +136,10 @@ impl Api {
     async fn complete(&self, body: Value) -> Result<Value> {
         self.complete_inner(body, false).await
     }
-    async fn complete_inner(&self, mut body: Value, once: bool) -> Result<Value> {
+    async fn complete_inner(&self, body: Value, once: bool) -> Result<Value> {
+        self.request_model(body, once, false).await
+    }
+    async fn request_model(&self, mut body: Value, once: bool, public: bool) -> Result<Value> {
         if let Some(instructions) = body["instructions"].as_str() {
             body["instructions"] = json!(format!("{}\n{instructions}", privacy::RULE));
         }
@@ -168,12 +173,13 @@ impl Api {
                 "max_output_tokens"
             }] = json!(1536);
         }
-        if !once
-            && self.provider == Provider::Openai
-            && body.get("tools").is_some()
-            && std::env::var("SUPERCODE_STREAM").as_deref() != Ok("0")
-        {
+        let public = public || body.get("tools").is_some();
+        if !once && std::env::var("SUPERCODE_STREAM").as_deref() != Ok("0") {
             body["stream"] = json!(true);
+            if self.provider.chat() {
+                body["stream_options"] = json!({"include_usage":true});
+            }
+            live::publish("waiting", 0, "");
         }
         if self.provider.chat() || native {
             privacy::check(&body, self.key.as_deref())?;
@@ -193,21 +199,56 @@ impl Api {
         ensure!(!activity::cancelled(), "Cancelled");
         let queue_ms = queued.elapsed().as_millis();
         let inference = std::time::Instant::now();
-        let response = if once {
-            journal::reserve(price_model)?;
-            req.send().await?
-        } else {
-            retry::send(req, price_model).await?
+        let mut retried = false;
+        let (status, remaining, mut data) = loop {
+            let request = req.try_clone().context("cannot clone model request")?;
+            let response = if once {
+                journal::reserve(price_model)?;
+                request.send().await?
+            } else {
+                retry::send(request, price_model).await?
+            };
+            let remaining = response
+                .headers()
+                .get("x-ratelimit-remaining-tokens")
+                .and_then(|x| x.to_str().ok()?.parse::<u64>().ok());
+            let status = response.status();
+            let tools = body.get("tools").is_some() || body.get("format").is_some();
+            if status.as_u16() == 413 && tools {
+                return Ok(json!({"overflow":true}));
+            }
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+            match stream::read(response, public, body.get("format").is_some()).await {
+                Ok(data) => break (status, remaining, data),
+                Err(error) => {
+                    let Some(failure) = error.downcast_ref::<stream::Failure>() else {
+                        return Err(error);
+                    };
+                    journal::record("stream_error", json!({"code":failure.0}))?;
+                    if tools && failure.0 == "context_length_exceeded" {
+                        return Ok(json!({"overflow":true}));
+                    }
+                    if once || retried || !failure.transient() || activity::cancelled() {
+                        return Err(error);
+                    }
+                    // Retry this inference only. A new decoder cannot append to partial arguments.
+                    retried = true;
+                    code_preview::discard_draft();
+                    live::publish("retry", 0, "");
+                    activity::show("Reconnecting to provider");
+                    let wait = retry_after.unwrap_or(if failure.0 == "rate_limit_exceeded" {
+                        5
+                    } else {
+                        1
+                    });
+                    tokio::time::sleep(Duration::from_secs(wait.min(900))).await;
+                    ensure!(!activity::cancelled(), "Cancelled");
+                }
+            }
         };
-        let remaining = response
-            .headers()
-            .get("x-ratelimit-remaining-tokens")
-            .and_then(|x| x.to_str().ok()?.parse::<u64>().ok());
-        let status = response.status();
-        if status.as_u16() == 413 && (body.get("tools").is_some() || body.get("format").is_some()) {
-            return Ok(json!({"overflow":true}));
-        }
-        let mut data = stream::read(response).await?;
         journal::record(
             "timing",
             json!({"ai_ms":inference.elapsed().as_millis(),"queue_ms":queue_ms}),

@@ -1,11 +1,9 @@
 // Display-only argument extraction. Never expand or execute streamed shell text.
 use serde_json::{Value, json};
-use std::time::Instant;
 
 #[derive(Default)]
 pub struct Draft {
     args: String,
-    last: Option<Instant>,
 }
 
 impl Draft {
@@ -15,10 +13,15 @@ impl Draft {
             return;
         }
         self.args.push_str(fragment);
-        if self.last.is_some_and(|t| t.elapsed().as_millis() < 75) {
+        // The preview exposes complete source lines only. Parse when a JSON
+        // newline escape arrives, including escapes split across fragments.
+        let start = self.args.len().saturating_sub(fragment.len() + 1);
+        if !self.args.as_bytes()[start..]
+            .windows(2)
+            .any(|w| w == b"\\n")
+        {
             return;
         }
-        self.last = Some(Instant::now());
         if let Some(cmd) = command_prefix(&self.args) {
             publish(&cmd);
         }
@@ -93,6 +96,18 @@ fn source(cmd: &str) -> Option<Value> {
     preview
 }
 
+pub fn discard_draft() {
+    let _ = crate::activity::CURRENT.try_with(|run| {
+        if run.live.borrow().get("draft").is_some_and(|v| !v.is_null()) {
+            *run.source.lock().unwrap() = None;
+            run.timeline.lock().unwrap().preview = None;
+            run.live.send_modify(|feed| {
+                feed.insert("draft".into(), std::sync::Arc::new(Value::Null));
+            });
+        }
+    });
+}
+
 pub fn publish(cmd: &str) {
     let _ = crate::activity::CURRENT.try_with(|run| {
         if run.questions.is_none() || run.stop.is_cancelled() || !cmd.contains("<<") {
@@ -101,7 +116,15 @@ pub fn publish(cmd: &str) {
         if let Some(value) = source(cmd)
             && crate::privacy::check_command(&value).is_ok()
         {
-            *run.source.lock().unwrap() = Some(value.clone());
+            let mut source = run.source.lock().unwrap();
+            if source.as_ref() == Some(&value) {
+                return;
+            }
+            *source = Some(value.clone());
+            drop(source);
+            run.live.send_modify(|feed| {
+                feed.insert("draft".into(), std::sync::Arc::new(value.clone()));
+            });
             run.timeline.lock().unwrap().preview = Some(value);
         }
     });
@@ -536,6 +559,9 @@ pub fn publish_diff(patch: String) {
     }
     let _ = crate::activity::CURRENT.try_with(|run| {
         *run.source.lock().unwrap() = None;
+        run.live.send_modify(|feed| {
+            feed.insert("draft".into(), std::sync::Arc::new(Value::Null));
+        });
         let mut t = run.timeline.lock().unwrap();
         if t.patches.iter().map(String::len).sum::<usize>() + patch.len() > 49152 {
             t.patches.clear();

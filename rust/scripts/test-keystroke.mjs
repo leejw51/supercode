@@ -90,23 +90,18 @@ try {
   }, patchLines)
   const count = () => p.locator('.insert:not(.pendingCode)').count()
   await p.waitForFunction(() => document.querySelectorAll('.insert:not(.pendingCode)').length >= 2)
-  const a = await count()
-  assert.ok(a < 20)
+  assert.equal(await count(), 20)
   await p.evaluate(() => {
     const log = document.getElementById('log')
     const retained = log.querySelector('.edits')
     log.replaceChildren()
     showSteps(log, window.timeline, true, retained)
   })
-  const beforeTyping = await p.evaluate(() => window.typed.join('').length)
-  await p.waitForTimeout(1000)
-  const characters = (await p.evaluate(() => window.typed.join('').length)) - beforeTyping
-  console.log('Measured characters per second:', characters)
-  assert.ok(characters >= 10 && characters <= 42)
-  assert.ok((await count()) < 20)
-  await p.waitForSelector('.typingPatch', { state: 'detached', timeout: 26000 })
+  assert.equal(await count(), 20)
   assert.deepEqual(await p.locator('.insert code').allTextContents(), patchLines)
-  assert.equal(await p.evaluate(() => window.typed.join('')), patchLines.join('\n'))
+  assert.equal(await p.locator('.typingPatch,.queuedEdit,.pendingCode').count(), 0)
+  await p.waitForSelector('[data-scene="coffee"][data-sip]', {timeout:8000})
+  assert.equal(await p.locator('[data-boost]').count(), 0)
   await p.evaluate(() => {
     window.typed = []
     document.getElementById('log').replaceChildren()
@@ -116,13 +111,16 @@ try {
   await p.evaluate(() => {
     const log = document.getElementById('log')
     const test = (step) => showSteps(log, { steps: [{ files: [], kind: 'run', ...step }] })
-    test({ id: 3, state: 'done' })
+    test({ id: 3, state: 'active' })
     if (document.querySelector('.taskKeys').dataset.scene === 'power')
-      throw Error('ordinary run triggered power')
+      throw Error('unfinished run triggered power')
     test({ id: 4, state: 'done', build: true })
   })
   await p.waitForSelector('[data-scene="power"]', { timeout: 1200 })
   assert.deepEqual(await layout(), fixed)
+  await p.waitForTimeout(300)
+  assert.ok(await p.locator('.taskKeys .keyStage').isVisible())
+  assert.equal(await p.locator('[data-sip]').count(), 0)
   const boost = await p.locator('.taskKeys').getAttribute('data-boost')
   await p.evaluate(() =>
     showSteps(document.getElementById('log'), {
@@ -137,6 +135,9 @@ try {
   )
   await p.waitForSelector('[data-scene="error"]', { timeout: 1200 })
   assert.deepEqual(await layout(), fixed)
+  assert.ok(boost)
+  assert.equal(await p.locator('[data-boost]').count(), 0)
+  assert.equal(await p.locator('[data-sip]').count(), 1)
   await p.evaluate(() => taskKeys(document.getElementById('log'), false))
   await p.waitForSelector('.taskKeys', { state: 'detached', timeout: 1800 })
   const code = 'fn main() { println!("Hello ✨"); }\n'.repeat(45)
@@ -175,7 +176,7 @@ try {
     })
   }, code)
   await p.waitForSelector('.fileShard', { state: 'attached', timeout: 1200 })
-  await p.waitForSelector('.keyDeck', { timeout: 1200 })
+  assert.equal(await p.locator('.pendingCode').count(), 0)
   await p.locator('.diffBody').dispatchEvent('pointerdown')
   assert.equal(
     await p
@@ -208,40 +209,18 @@ try {
     const timeline = { steps: [{ id: 1, kind: 'edit', files: [] }], patches: [diffs[0] + diffs[1]] }
     showSteps(log, timeline)
     const edits = log.querySelector('.edits')
-    const caret = log.querySelector('.patchCaret')
+    const first = log.querySelector('.fileEdit')
     timeline.patches.push(diffs[2])
     showSteps(log, timeline)
     log.replaceChildren()
     showSteps(log, timeline, true, edits)
-    if (!caret || caret !== log.querySelector('.patchCaret')) throw Error('lost first file')
+    if (!first || first !== log.querySelector('.fileEdit')) throw Error('lost first file')
     taskKeys(log, false, null, false, true)
   }, files)
-  for (const [path, text] of files) {
-    await p.waitForFunction(
-      ([path, text]) => {
-        const current = document.querySelector('.typingPatch')
-        const length = current?.querySelector('.diffBody')?.querySelector('code')
-          ?.textContent.length
-        return (
-          current?.querySelector('strong')?.textContent === path &&
-          length > 0 &&
-          length < text.length
-        )
-      },
-      [path, text],
-      { timeout: 3500 },
-    )
-    assert.ok(await p.locator('.taskKeys .keyStage').isVisible())
-  }
+  assert.deepEqual(await p.locator('.fileEdit[open] strong').allTextContents(),files.map(([path])=>path))
+  assert.deepEqual(await p.locator('.fileEdit[open] .insert code').allTextContents(),files.flatMap(([,s])=>s.split('\n')))
   await p.waitForSelector('.taskKeys', { state: 'detached', timeout: 4000 })
-  assert.equal(
-    await p.evaluate(() => window.typed.join('')),
-    files.map(([, code]) => code).join(''),
-  )
-  assert.equal(await p.locator('.fileEdit[open]').count(), files.length)
-  console.log(
-    'PASS multi-file source typing, incremental progress, final refresh and keyboard lifetime',
-  )
+  console.log('PASS immediate multi-file changes, success sparks and coffee breaks')
   await p.emulateMedia({ reducedMotion: 'reduce' })
   await p.evaluate(
     (code) => showCode(document.querySelector('#log'), { file: 'main.rs', line: 1, code }),
