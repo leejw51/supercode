@@ -61,6 +61,20 @@ def shutdown():
     raise SystemExit("Shutdown timed out. Check .supercode/run/supervisor.log")
 
 
+def print_tailscale_urls():
+    # Supervisor appends multiple server runs to the same log.
+    try:
+        log = (RUN / "server.log").read_text(errors="replace")
+    except OSError:
+        return
+    _, banner, startup = log.rpartition("SUPERCODE • https://")
+    if banner:
+        for line in startup.splitlines()[1:3]:
+            if not line.startswith(("Tailscale HTTPS: https://", "Tailscale IP: https://")):
+                break
+            print(line)
+
+
 def manage(action):
     os.environ["SUPERCODE_WORK"] = str(ROOT)
     if (RUN / "control.sock").exists() and control("pid").returncode == 0:
@@ -70,6 +84,7 @@ def manage(action):
             return
         if control("status", "supercode").returncode == 0:
             print("Supercode already running. Use make stop before restarting.")
+            print_tailscale_urls()
             return
         shutdown()
     elif action == "stop":
@@ -92,6 +107,7 @@ def manage(action):
             "Supercode failed to start. Check .supercode/run/server.log and the server port."
         )
     print("Supercode started. Log: .supercode/run/server.log")
+    print_tailscale_urls()
 
 
 if __name__ == "__main__":

@@ -16,10 +16,10 @@ endif
 endif
 export RUSTFLAGS := --cfg reqwest_unstable
 .DEFAULT_GOAL := help
-.PHONY: help cert build web format test test-unit test-integration test-ci test-phonebook-live test-agent-live test-remote test-shutdown test-browser install wasm package package-build package-bundle test-desktop
+.PHONY: help cert build release web format test test-unit test-integration test-ci test-phonebook-live test-agent-live test-remote test-shutdown test-browser install wasm package package-build package-bundle test-desktop
 
 help:
-	@printf '%s\n' 'SUPERCODE' '  make cert              Configure private Tailscale HTTPS (port 9443)' '  make build             Build the debug binary' '  make package           Package Tauri desktop and supercode CLI for this host' '  make web               Bundle the web client (npm ci first)' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-ci           Run offline CLI and CI safety checks' '  make compareai         Mac only: Glimmer, hybrid and OpenAI benchmark (billable)' '  make benchai           Mac only: Glimmer multi-file benchmark over Bash and SSH' '  make testai            Mac only: local Bash + SSH with Glimmer and OpenAI (billable)' '  make test-ollama       Local Glimmer edit and verification' '  make test-ollama-phonebook  Local Glimmer Rust acceptance test' '  make test-model-openai Run the billable arithmetic smoke test' '  make test-agent-live   Run billable OpenAI coding test' '  make test-phonebook-live  Build and test a Rust phonebook via OpenAI (billable)' '  make test-unit         Run Rust tests' '  make test-integration  Test HTTP/3, web, SQLite and shutdown' '  make test-browser      Run Playwright and local mock SSH (Chrome)' '  make install           Install release to ~/bin/supercode'
+	@printf '%s\n' 'SUPERCODE' '  make cert              Configure private Tailscale HTTPS (port 9443)' '  make build             Build the debug binary' '  make release           Build the optimized release binary' '  make package           Package Tauri desktop and supercode CLI for this host' '  make web               Bundle the web client (npm ci first)' '  make format            Format Rust, web, Python and shell sources' '  make test              Run unit and integration tests' '  make test-ci           Run offline CLI and CI safety checks' '  make compareai         Mac only: Glimmer, hybrid and OpenAI benchmark (billable)' '  make benchai           Mac only: Glimmer multi-file benchmark over Bash and SSH' '  make testai            Mac only: local Bash + SSH with Glimmer and OpenAI (billable)' '  make test-ollama       Local Glimmer edit and verification' '  make test-ollama-phonebook  Local Glimmer Rust acceptance test' '  make test-model-openai Run the billable arithmetic smoke test' '  make test-agent-live   Run billable OpenAI coding test' '  make test-phonebook-live  Build and test a Rust phonebook via OpenAI (billable)' '  make test-unit         Run Rust tests' '  make test-integration  Test HTTP/3, web, SQLite and shutdown' '  make test-browser      Run Playwright and local mock SSH (Chrome)' '  make install           Install release to ~/bin/supercode'
 
 cert:
 	python3 scripts/tailscale-cert.py
@@ -60,8 +60,10 @@ test-browser: build
 	bash scripts/test-browser.sh
 test-shutdown: build
 	python3 scripts/test-shutdown.py
-install: wasm
+release: wasm
 	cargo build --release --locked
+
+install: release
 	mkdir -p "$(HOME)/bin"
 	install -m 755 target/release/supercode "$(HOME)/bin/supercode"
 

@@ -17,8 +17,11 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     (root / ".supercode").mkdir()
     for name in ("Makefile", "supervisord.conf", "rust/scripts/manage-server.py"):
         shutil.copy(repo / name, root / name)
-    (root / "rust/Makefile").write_text("build:\n\ttest -x target/debug/supercode\n")
-    (root / "rust/target").symlink_to(repo / "rust/target")
+    # CI prebuilds the debug binary. Expose it only at the expected release path.
+    (root / "rust/Makefile").write_text("release:\n\ttest -x target/release/supercode\n")
+    binary = root / "rust/target/release/supercode"
+    binary.parent.mkdir(parents=True)
+    binary.symlink_to(repo / "rust/target/debug/supercode")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         addr = "127.0.0.1:" + str(sock.getsockname()[1])
@@ -29,7 +32,6 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         SUPERCODE_ADVISOR="off",
         CI="true",
     )
-    binary = repo / "rust/target/debug/supercode"
 
     def make(action, ok=True):
         result = subprocess.run(["make", action], cwd=root, env=env, timeout=60)
